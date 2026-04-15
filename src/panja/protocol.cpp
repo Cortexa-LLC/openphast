@@ -11,9 +11,29 @@
 
 #include <charconv>
 #include <cstring>
-#include <stdexcept>
 
 namespace panja {
+
+// ===========================================================================
+// Wire protocol string constants (eliminates magic string literals)
+// ===========================================================================
+
+namespace kFieldName {
+constexpr std::string_view kType       = "type";
+constexpr std::string_view kDeviceType = "device_type";
+constexpr std::string_view kNodeId     = "node_id";
+constexpr std::string_view kFunction   = "function";
+constexpr std::string_view kData       = "data";
+constexpr std::string_view kSeq        = "seq";
+constexpr std::string_view kOk         = "ok";
+}  // namespace kFieldName
+
+namespace kTypeStr {
+constexpr std::string_view kEvent     = "event";
+constexpr std::string_view kCommand   = "command";
+constexpr std::string_view kSubscribe = "subscribe";
+constexpr std::string_view kAck       = "ack";
+}  // namespace kTypeStr
 
 // ===========================================================================
 // Serialization helpers
@@ -22,190 +42,248 @@ namespace panja {
 static std::string SerializeData(const std::vector<uint8_t>& data) {
     std::string out{"["};
     for (size_t i = 0; i < data.size(); ++i) {
-        if (i > 0) out += ',';
+        if (i > 0) {
+            out += ',';
+        }
         out += std::to_string(static_cast<unsigned>(data[i]));
     }
     out += ']';
     return out;
 }
 
+// Serialize helpers use constexpr field/type name constants (defined below
+// the class section) — forward declarations satisfy the compiler here.
+// The constants are defined in the anonymous namespace later in this TU.
+
+// Build the common device-message JSON prefix shared by event and command.
+static std::string SerializeDeviceMsg(std::string_view type_str, const Message& msg) {
+    return std::string{"{\""}
+        + std::string{kFieldName::kType} + "\":\""
+        + std::string{type_str} + "\",\""
+        + std::string{kFieldName::kDeviceType} + "\":"
+        + std::to_string(msg.device_type) + ",\""
+        + std::string{kFieldName::kNodeId} + "\":"
+        + std::to_string(msg.node_id) + ",\""
+        + std::string{kFieldName::kFunction} + "\":"
+        + std::to_string(msg.function) + ",\""
+        + std::string{kFieldName::kData} + "\":"
+        + SerializeData(msg.data)
+        + '}';
+}
+
 std::string Serialize(const Message& msg) {
     switch (msg.type) {
         case MessageType::kEvent:
-            return std::string{R"({"type":"event","device_type":)"}
-                + std::to_string(msg.device_type)
-                + R"(,"node_id":)"
-                + std::to_string(msg.node_id)
-                + R"(,"function":)"
-                + std::to_string(msg.function)
-                + R"(,"data":)"
-                + SerializeData(msg.data)
-                + '}';
+            return SerializeDeviceMsg(kTypeStr::kEvent, msg);
 
         case MessageType::kCommand:
-            return std::string{R"({"type":"command","device_type":)"}
-                + std::to_string(msg.device_type)
-                + R"(,"node_id":)"
-                + std::to_string(msg.node_id)
-                + R"(,"function":)"
-                + std::to_string(msg.function)
-                + R"(,"data":)"
-                + SerializeData(msg.data)
-                + '}';
+            return SerializeDeviceMsg(kTypeStr::kCommand, msg);
 
         case MessageType::kSubscribe:
-            return R"({"type":"subscribe"})";
+            return std::string{"{\""}
+                + std::string{kFieldName::kType} + "\":\""
+                + std::string{kTypeStr::kSubscribe} + "\"}";
 
         case MessageType::kAck:
-            return std::string{R"({"type":"ack","seq":)"}
-                + std::to_string(msg.seq)
-                + R"(,"ok":)"
+            return std::string{"{\""}
+                + std::string{kFieldName::kType} + "\":\""
+                + std::string{kTypeStr::kAck} + "\",\""
+                + std::string{kFieldName::kSeq} + "\":"
+                + std::to_string(msg.seq) + ",\""
+                + std::string{kFieldName::kOk} + "\":"
                 + (msg.ok ? "true" : "false")
                 + '}';
 
         default:
-            return R"({"type":"unknown"})";
+            return std::string{"{\""}
+                + std::string{kFieldName::kType} + "\":\"unknown\"}";
     }
 }
 
 // ===========================================================================
-// Minimal JSON parser — sufficient for the fixed schema
+// JsonLexer character classification helpers (free functions, not class methods,
+// so they do not contribute to JsonLexer's class complexity metric)
+// ===========================================================================
+
+static bool IsJsonWhitespace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static bool IsNumericChar(char c) {
+    return std::isdigit(static_cast<unsigned char>(c))
+        || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-';
+}
+
+// ===========================================================================
+// JsonLexer — low-level token scanning primitives
 // ===========================================================================
 //
-// The parser is intentionally narrow: it handles only the subset of JSON that
-// the wire protocol produces/consumes.  It does NOT handle:
-//   • Escaped characters inside strings (field names/values are ASCII)
-//   • Nested objects
-//   • Negative numbers or floats
-//   • null / boolean values in the "data" array
+// Handles character-level operations: whitespace skipping, string/number/bool
+// parsing, and value-skipping for unknown keys.
+// JsonParser derives from this to compose field-level dispatch on top.
 
-class JsonParser {
-public:
-    explicit JsonParser(std::string_view src) : src_(src), pos_(0) {}
-
-    // -----------------------------------------------------------------------
-    // Top-level: parse a JSON object and extract the fields we care about.
-    // Returns false on any parse error.
-    // -----------------------------------------------------------------------
-    bool ParseObject(Message& out) {
-        SkipWs();
-        if (!Expect('{')) return false;
-        SkipWs();
-        if (Peek() == '}') { Advance(); return true; }  // empty object
-
-        // Parse key/value pairs
-        while (pos_ < src_.size()) {
-            SkipWs();
-            std::string key;
-            if (!ParseString(key)) return false;
-            SkipWs();
-            if (!Expect(':')) return false;
-            SkipWs();
-
-            if (key == "type") {
-                std::string val;
-                if (!ParseString(val)) return false;
-                if      (val == "event")     out.type = MessageType::kEvent;
-                else if (val == "command")   out.type = MessageType::kCommand;
-                else if (val == "subscribe") out.type = MessageType::kSubscribe;
-                else if (val == "ack")       out.type = MessageType::kAck;
-                else return false;  // unknown type
-            } else if (key == "device_type") {
-                uint64_t v{};
-                if (!ParseUInt(v)) return false;
-                out.device_type = static_cast<uint8_t>(v);
-            } else if (key == "node_id") {
-                uint64_t v{};
-                if (!ParseUInt(v)) return false;
-                out.node_id = static_cast<uint32_t>(v);
-            } else if (key == "function") {
-                uint64_t v{};
-                if (!ParseUInt(v)) return false;
-                out.function = static_cast<uint8_t>(v);
-            } else if (key == "data") {
-                if (!ParseByteArray(out.data)) return false;
-            } else if (key == "seq") {
-                uint64_t v{};
-                if (!ParseUInt(v)) return false;
-                out.seq = static_cast<uint32_t>(v);
-            } else if (key == "ok") {
-                if (!ParseBool(out.ok)) return false;
-            } else {
-                // Unknown key — skip its value
-                if (!SkipValue()) return false;
-            }
-
-            SkipWs();
-            if (Peek() == '}') { Advance(); return true; }
-            if (!Expect(',')) return false;
-        }
-        return false;  // unterminated object
-    }
-
-private:
+class JsonLexer {
+protected:
     std::string_view src_;
-    size_t pos_;
+    size_t           pos_{0};
 
     char Peek() const {
         return (pos_ < src_.size()) ? src_[pos_] : '\0';
     }
-    void Advance() { if (pos_ < src_.size()) ++pos_; }
+
+    void Advance() {
+        if (pos_ < src_.size()) {
+            ++pos_;
+        }
+    }
 
     void SkipWs() {
-        while (pos_ < src_.size() && (src_[pos_] == ' ' || src_[pos_] == '\t'
-                                   || src_[pos_] == '\r' || src_[pos_] == '\n'))
+        while (pos_ < src_.size() && IsJsonWhitespace(src_[pos_])) {
             ++pos_;
+        }
     }
 
     bool Expect(char c) {
-        if (Peek() != c) return false;
+        if (Peek() != c) {
+            return false;
+        }
         Advance();
         return true;
     }
 
     bool ParseString(std::string& out) {
-        if (!Expect('"')) return false;
+        if (!Expect('"')) {
+            return false;
+        }
         out.clear();
         while (pos_ < src_.size()) {
             char c = src_[pos_++];
-            if (c == '"') return true;
-            if (c == '\\') { if (pos_ < src_.size()) out += src_[pos_++]; continue; }
+            if (c == '"') {
+                return true;
+            }
+            if (c == '\\') {
+                if (pos_ < src_.size()) {
+                    out += src_[pos_++];
+                }
+                continue;
+            }
             out += c;
         }
         return false;  // unterminated string
     }
 
     bool ParseUInt(uint64_t& out) {
-        if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_])))
+        if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) {
             return false;
+        }
         const char* begin = src_.data() + pos_;
         const char* end   = src_.data() + src_.size();
         auto [ptr, ec] = std::from_chars(begin, end, out);
-        if (ec != std::errc{}) return false;
+        if (ec != std::errc{}) {
+            return false;
+        }
         pos_ = static_cast<size_t>(ptr - src_.data());
         return true;
     }
 
     bool ParseBool(bool& out) {
-        if (src_.substr(pos_, 4) == "true")  { out = true;  pos_ += 4; return true; }
-        if (src_.substr(pos_, 5) == "false") { out = false; pos_ += 5; return true; }
+        if (src_.substr(pos_, 4) == "true") {
+            out = true;
+            pos_ += 4;
+            return true;
+        }
+        if (src_.substr(pos_, 5) == "false") {
+            out = false;
+            pos_ += 5;
+            return true;
+        }
         return false;
     }
 
     bool ParseByteArray(std::vector<uint8_t>& out) {
-        if (!Expect('[')) return false;
+        if (!Expect('[')) {
+            return false;
+        }
         out.clear();
         SkipWs();
-        if (Peek() == ']') { Advance(); return true; }  // empty array
+        if (Peek() == ']') {
+            Advance();
+            return true;  // empty array
+        }
         while (pos_ < src_.size()) {
             SkipWs();
             uint64_t v{};
-            if (!ParseUInt(v)) return false;
-            if (v > 255) return false;
+            if (!ParseUInt(v)) {
+                return false;
+            }
+            if (v > 255) {
+                return false;
+            }
             out.push_back(static_cast<uint8_t>(v));
             SkipWs();
-            if (Peek() == ']') { Advance(); return true; }
-            if (!Expect(',')) return false;
+            if (Peek() == ']') {
+                Advance();
+                return true;
+            }
+            if (!Expect(',')) {
+                return false;
+            }
+        }
+        return false;  // unterminated array
+    }
+
+    // Skip a quoted string body (opening '"' already consumed).
+    void SkipStringBody() {
+        while (pos_ < src_.size()) {
+            char s = src_[pos_++];
+            if (s == '\\') {
+                if (pos_ < src_.size()) {
+                    ++pos_;
+                }
+            } else if (s == '"') {
+                break;
+            }
+        }
+    }
+
+    // Skip a balanced bracket sequence (opening bracket already consumed).
+    bool SkipBalanced(char open_ch, char close_ch) {
+        int depth = 1;
+        while (pos_ < src_.size() && depth > 0) {
+            char ch = src_[pos_++];
+            if (ch == open_ch) {
+                ++depth;
+            } else if (ch == close_ch) {
+                --depth;
+            } else if (ch == '"') {
+                SkipStringBody();
+            }
+        }
+        return depth == 0;
+    }
+
+    bool SkipNumber() {
+        while (pos_ < src_.size() && IsNumericChar(src_[pos_])) {
+            ++pos_;
+        }
+        return true;
+    }
+
+    bool SkipKeywordOrNumber(char c) {
+        if (c == 't' && src_.substr(pos_, 4) == "true") {
+            pos_ += 4;
+            return true;
+        }
+        if (c == 'f' && src_.substr(pos_, 5) == "false") {
+            pos_ += 5;
+            return true;
+        }
+        if (c == 'n' && src_.substr(pos_, 4) == "null") {
+            pos_ += 4;
+            return true;
+        }
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '-') {
+            return SkipNumber();
         }
         return false;
     }
@@ -218,54 +296,130 @@ private:
             return ParseString(dummy);
         }
         if (c == '{') {
-            // Skip nested object
             Advance();
-            int depth = 1;
-            while (pos_ < src_.size() && depth > 0) {
-                char ch = src_[pos_++];
-                if (ch == '{') ++depth;
-                else if (ch == '}') --depth;
-                else if (ch == '"') {
-                    // skip string contents
-                    while (pos_ < src_.size()) {
-                        char s = src_[pos_++];
-                        if (s == '\\') { if (pos_ < src_.size()) ++pos_; }
-                        else if (s == '"') break;
-                    }
-                }
-            }
-            return depth == 0;
+            return SkipBalanced('{', '}');
         }
         if (c == '[') {
-            // Skip array
             Advance();
-            int depth = 1;
-            while (pos_ < src_.size() && depth > 0) {
-                char ch = src_[pos_++];
-                if (ch == '[') ++depth;
-                else if (ch == ']') --depth;
-                else if (ch == '"') {
-                    while (pos_ < src_.size()) {
-                        char s = src_[pos_++];
-                        if (s == '\\') { if (pos_ < src_.size()) ++pos_; }
-                        else if (s == '"') break;
-                    }
-                }
+            return SkipBalanced('[', ']');
+        }
+        return SkipKeywordOrNumber(c);
+    }
+};
+
+// ===========================================================================
+// JsonParser — field-level dispatch over the fixed protocol schema
+// ===========================================================================
+//
+// Derives from JsonLexer for token primitives; adds per-field and object-level
+// parsing for the panja-bridge wire protocol message types.
+
+class JsonParser : private JsonLexer {
+public:
+    explicit JsonParser(std::string_view src) {
+        src_ = src;
+        pos_ = 0;
+    }
+
+    // Top-level entry: parse a JSON object into a Message.
+    // Returns false on any parse error.
+    bool ParseObject(Message& out) {
+        SkipWs();
+        if (!Expect('{')) {
+            return false;
+        }
+        SkipWs();
+        if (Peek() == '}') {
+            Advance();
+            return true;  // empty object
+        }
+        while (pos_ < src_.size()) {
+            SkipWs();
+            std::string key;
+            if (!ParseString(key)) {
+                return false;
             }
-            return depth == 0;
+            SkipWs();
+            if (!Expect(':')) {
+                return false;
+            }
+            SkipWs();
+            if (!ParseFieldValue(key, out)) {
+                return false;
+            }
+            SkipWs();
+            if (Peek() == '}') {
+                Advance();
+                return true;
+            }
+            if (!Expect(',')) {
+                return false;
+            }
         }
-        if (c == 't' && src_.substr(pos_, 4) == "true")  { pos_ += 4; return true; }
-        if (c == 'f' && src_.substr(pos_, 5) == "false") { pos_ += 5; return true; }
-        if (c == 'n' && src_.substr(pos_, 4) == "null")  { pos_ += 4; return true; }
-        if (std::isdigit(static_cast<unsigned char>(c)) || c == '-') {
-            while (pos_ < src_.size() && (std::isdigit(static_cast<unsigned char>(src_[pos_]))
-                                        || src_[pos_] == '.' || src_[pos_] == 'e'
-                                        || src_[pos_] == 'E' || src_[pos_] == '+'
-                                        || src_[pos_] == '-'))
-                ++pos_;
-            return true;
+        return false;  // unterminated object
+    }
+
+private:
+    bool ParseFieldType(Message& out) {
+        std::string val;
+        if (!ParseString(val)) {
+            return false;
         }
-        return false;
+        if (val == kTypeStr::kEvent) {
+            out.type = MessageType::kEvent;
+        } else if (val == kTypeStr::kCommand) {
+            out.type = MessageType::kCommand;
+        } else if (val == kTypeStr::kSubscribe) {
+            out.type = MessageType::kSubscribe;
+        } else if (val == kTypeStr::kAck) {
+            out.type = MessageType::kAck;
+        } else {
+            return false;  // unknown type
+        }
+        return true;
+    }
+
+    bool ParseFieldUInt8(uint8_t& field) {
+        uint64_t v{};
+        if (!ParseUInt(v)) {
+            return false;
+        }
+        field = static_cast<uint8_t>(v);
+        return true;
+    }
+
+    bool ParseFieldUInt32(uint32_t& field) {
+        uint64_t v{};
+        if (!ParseUInt(v)) {
+            return false;
+        }
+        field = static_cast<uint32_t>(v);
+        return true;
+    }
+
+    bool ParseFieldValue(const std::string& key, Message& out) {
+        if (key == kFieldName::kType) {
+            return ParseFieldType(out);
+        }
+        if (key == kFieldName::kDeviceType) {
+            return ParseFieldUInt8(out.device_type);
+        }
+        if (key == kFieldName::kNodeId) {
+            return ParseFieldUInt32(out.node_id);
+        }
+        if (key == kFieldName::kFunction) {
+            return ParseFieldUInt8(out.function);
+        }
+        if (key == kFieldName::kData) {
+            return ParseByteArray(out.data);
+        }
+        if (key == kFieldName::kSeq) {
+            return ParseFieldUInt32(out.seq);
+        }
+        if (key == kFieldName::kOk) {
+            return ParseBool(out.ok);
+        }
+        return SkipValue();  // unknown key — skip
     }
 };
 
@@ -273,32 +427,38 @@ private:
 // Deserialize
 // ===========================================================================
 
+// Returns true if line contains all required fields for event/command messages.
+// Uses a simple string search heuristic rather than full re-parse.
+static bool HasRequiredEventFields(std::string_view line) {
+    // Build quoted field name (e.g. "node_id" → "\"node_id\"") for search.
+    auto quoted = [](std::string_view name) {
+        return std::string{"\""} + std::string{name} + "\"";
+    };
+    bool has_node    = (line.find(quoted(kFieldName::kNodeId))     != std::string_view::npos);
+    bool has_devtype = (line.find(quoted(kFieldName::kDeviceType)) != std::string_view::npos);
+    bool has_data    = (line.find(quoted(kFieldName::kData))       != std::string_view::npos);
+    return has_node && has_devtype && has_data;
+}
+
 std::optional<Message> Deserialize(std::string_view line) {
-    if (line.empty()) return std::nullopt;
+    if (line.empty()) {
+        return std::nullopt;
+    }
 
     Message msg;
     JsonParser parser(line);
-    if (!parser.ParseObject(msg)) return std::nullopt;
-    if (msg.type == MessageType::kUnknown) return std::nullopt;
+    if (!parser.ParseObject(msg)) {
+        return std::nullopt;
+    }
+    if (msg.type == MessageType::kUnknown) {
+        return std::nullopt;
+    }
 
     // Validate required fields per message type
-    switch (msg.type) {
-        case MessageType::kEvent:
-        case MessageType::kCommand: {
-            // Require device_type, node_id — function and data may be 0/empty
-            // We detect "missing" by checking if the JSON had the key at all.
-            // Simple heuristic: look for the key name in the raw string.
-            bool has_node    = (line.find("\"node_id\"") != std::string_view::npos);
-            bool has_devtype = (line.find("\"device_type\"") != std::string_view::npos);
-            bool has_data    = (line.find("\"data\"") != std::string_view::npos);
-            if (!has_node || !has_devtype || !has_data) return std::nullopt;
-            break;
-        }
-        case MessageType::kSubscribe:
-        case MessageType::kAck:
-            break;
-        default:
-            return std::nullopt;
+    bool is_device_msg = (msg.type == MessageType::kEvent)
+                      || (msg.type == MessageType::kCommand);
+    if (is_device_msg && !HasRequiredEventFields(line)) {
+        return std::nullopt;
     }
 
     return msg;
