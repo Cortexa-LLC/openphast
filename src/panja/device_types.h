@@ -235,10 +235,11 @@ enum class FunctionCodeDMS : std::uint8_t {
     DisplayInformation = 0x06,
     TimeTempMode       = 0x08,
     FillScreen         = 0x09,
-    WriteMemory        = 0x0a,
-    BargraphMode       = 0x0b,
-    SetupKeypad        = 0x0c,
-    KeypadSettings     = 0x0d,
+    KeyState           = 0x0a, ///< Inbound: key press/release event from keypad.
+    WriteMemory        = 0x10, ///< Write to keypad display memory.
+    BargraphMode       = 0x19,
+    SetupKeypad        = 0x28,
+    KeypadSettings     = 0x29,
 };
 
 /// Temperature display format for DMS/IMS keypads
@@ -259,7 +260,8 @@ enum class FunctionCodeIMS : std::uint8_t {
     DisplayInformation = 0x06,
     TimeTempMode       = 0x08,
     FillScreen         = 0x09,
-    SetupKeypad        = 0x0c,
+    KeyState           = 0x0a, ///< Inbound: key press/release event from keypad.
+    SetupKeypad        = 0x28,
 };
 
 // ---------------------------------------------------------------------------
@@ -399,5 +401,18 @@ enum class ProntoSource : std::uint16_t {
     NEC1D            = 0x900d,
     NEC1E            = 0x900e,
 };
+
+// ---------------------------------------------------------------------------
+// Wire-format device-type byte values (as they appear in link->Subnet).
+// These differ from PhastDeviceType, which is used only for device registry.
+// ---------------------------------------------------------------------------
+namespace kWireDeviceType {
+    inline constexpr std::uint8_t AS16 =  2; ///< Audio switcher 16-zone.
+    inline constexpr std::uint8_t IMS  =  3; ///< Intelligent multi-bus switch keypad.
+    inline constexpr std::uint8_t RL8  =  5; ///< 8-relay box.
+    inline constexpr std::uint8_t DMS  = 20; ///< Display keypad.
+    inline constexpr std::uint8_t AS8  = 23; ///< Audio switcher 8-zone.
+    inline constexpr std::uint8_t RL6  = 27; ///< 6-relay box.
+} // namespace kWireDeviceType
 
 } // namespace panja

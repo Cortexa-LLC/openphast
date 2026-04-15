@@ -54,7 +54,7 @@ void PanjaBridge::Run() {
         const auto now = Clock::now();
 
         // Tick the IpxPort state machine (drives timers, retries, heartbeats).
-        port_.tick(now);
+        port_.Tick(now);
 
         // Poll IpxSocket for inbound frames (non-blocking if kPollTimeoutMs=0).
         PollIpxSocket(0);
@@ -98,7 +98,7 @@ void PanjaBridge::PollIpxSocket(int timeout_ms) {
             break;
         }
         // Deliver the PHAST payload (after the Ethernet+IPX headers) to IpxPort.
-        port_.onReceive(frame->payload);
+        port_.OnReceive(frame->payload);
     }
 }
 

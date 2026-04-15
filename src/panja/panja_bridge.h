@@ -118,8 +118,8 @@ public:
     // Observers (for testing / introspection)
     // -----------------------------------------------------------------------
 
-    TcpServer& tcp_server() noexcept { return tcp_; }
-    IpxPort&   ipx_port()   noexcept { return port_; }
+    TcpServer& GetTcpServer() noexcept { return tcp_; }
+    IpxPort&   GetIpxPort()   noexcept { return port_; }
 
 private:
     // -----------------------------------------------------------------------

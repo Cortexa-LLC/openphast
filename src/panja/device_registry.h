@@ -69,23 +69,23 @@ public:
 
     /// Insert or update a device entry.
     /// If an entry for the same key already exists it is replaced.
-    void upsert(DeviceEntry entry);
+    void Upsert(DeviceEntry entry);
 
     /// Mark a device as offline.  Does nothing if the device is unknown.
-    void markOffline(DeviceKey key);
+    void MarkOffline(DeviceKey key);
 
     /// Retrieve a device entry by key.
     /// @return std::nullopt if the key is not found.
-    std::optional<DeviceEntry> find(DeviceKey key) const;
+    std::optional<DeviceEntry> Find(DeviceKey key) const;
 
     /// Return all known device entries (online and offline).
-    std::vector<DeviceEntry> all() const;
+    std::vector<DeviceEntry> All() const;
 
     /// Return the number of entries (online and offline) in the registry.
-    std::size_t size() const noexcept;
+    std::size_t Size() const noexcept;
 
     /// Remove all entries.
-    void clear();
+    void Clear();
 
 private:
     std::unordered_map<DeviceKey, DeviceEntry> entries_;

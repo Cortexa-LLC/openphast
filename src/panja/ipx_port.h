@@ -9,13 +9,13 @@
 //
 //   Uninit → Broadcasting → Initialized
 //
-//  • Uninit:       Initial state.  Waits for the first tick() to start.
+//  • Uninit:       Initial state.  Waits for the first Tick() to start.
 //  • Broadcasting: Sends CLIENT_PRESENT broadcast every kBroadcastInterval.
 //                  Transitions to Initialized when an MCU_PRESENT is received.
 //  • Initialized:  MCU acknowledged.  Sends heartbeat every kHeartbeatInterval.
 //                  Tracks ACK/sequence numbers with 3-retry timeout detection.
 //
-// Callers must invoke tick(now) regularly (e.g., from an event loop) to drive
+// Callers must invoke Tick(now) regularly (e.g., from an event loop) to drive
 // timers and retransmissions.
 //
 // IpxPort depends on the ISocket abstraction so that unit tests can inject a
@@ -108,30 +108,30 @@ public:
     ///
     /// Internally advances broadcasting and heartbeat timers and handles
     /// ACK-pending retransmissions.
-    void tick(std::chrono::steady_clock::time_point now);
+    void Tick(std::chrono::steady_clock::time_point now);
 
     /// Deliver a raw inbound PHAST packet received from the network.
     ///
     /// Parses the packet type and dispatches to the appropriate handler.
     /// @param payload  Complete raw packet bytes (PacketHeader + body).
-    void onReceive(std::span<const std::uint8_t> payload);
+    void OnReceive(std::span<const std::uint8_t> payload);
 
     // -----------------------------------------------------------------------
     // Observers
     // -----------------------------------------------------------------------
 
-    PortState state() const noexcept { return state_; }
+    PortState State() const noexcept { return state_; }
 
     /// The MCU's 6-byte address (valid only when state == Initialized).
-    const std::array<std::uint8_t, 6>& mcuAddress() const noexcept {
+    const std::array<std::uint8_t, 6>& McuAddress() const noexcept {
         return mcuAddress_;
     }
 
     /// The port number advertised by the MCU (valid only when Initialized).
-    std::uint16_t mcuPort() const noexcept { return mcuPort_; }
+    std::uint16_t McuPort() const noexcept { return mcuPort_; }
 
     /// Number of consecutive ACK timeouts detected since last successful ACK.
-    int timeoutCount() const noexcept { return timeoutCount_; }
+    int TimeoutCount() const noexcept { return timeoutCount_; }
 
     // -----------------------------------------------------------------------
     // Event callback
@@ -151,41 +151,50 @@ public:
     /// The callback is invoked on each inbound SendMessage packet from the MCU.
     void SetEventCallback(EventCallback cb) { eventCallback_ = std::move(cb); }
 
+    /// Send a kCommand message to the MCU as a PHAST SendMessage packet.
+    /// The Message must have type == kCommand.  Silently ignores other types.
+    /// Only valid once the port has reached the Initialized state.
+    void SendCommand(const Message& msg);
+
     // -----------------------------------------------------------------------
     // Packet builders (public for test access)
     // -----------------------------------------------------------------------
 
     /// Build a raw CLIENT_PRESENT broadcast packet.
     /// Returns the full byte vector (PacketHeader, no body).
-    std::vector<std::uint8_t> buildClientPresent() const;
+    std::vector<std::uint8_t> BuildClientPresent() const;
 
     /// Build a raw MCU_ACK reply packet directed at the given MCU address/port.
-    std::vector<std::uint8_t> buildMcuAck(
+    std::vector<std::uint8_t> BuildMcuAck(
         const std::array<std::uint8_t, 6>& mcuAddr,
         std::uint16_t                      mcuPort) const;
 
     /// Build a raw NETWORK_HEARTBEAT packet.
     /// Constructs a minimal PhastSimplePacket heartbeat (management message).
-    std::vector<std::uint8_t> buildHeartbeat() const;
+    std::vector<std::uint8_t> BuildHeartbeat() const;
 
 private:
     // -----------------------------------------------------------------------
     // Internal helpers
     // -----------------------------------------------------------------------
 
-    void sendClientPresent();
-    void sendMcuAck();
-    void sendHeartbeat();
+    void SendClientPresent();
+    void SendMcuAck();
+    void SendHeartbeat();
 
     /// Send payload immediately and queue it for ACK tracking.
-    void sendWithAck(std::vector<std::uint8_t> payload);
+    void SendWithAck(std::vector<std::uint8_t> payload);
 
-    void handleMcuPresent(std::span<const std::uint8_t> body);
-    void handleDeviceOffline(std::span<const std::uint8_t> body);
-    void handleAckMessage(std::span<const std::uint8_t> body);
-    void handleSendMessage(std::span<const std::uint8_t> body);
+    void HandleMcuPresent(std::span<const std::uint8_t> body);
+    void HandleDeviceOffline(std::span<const std::uint8_t> body);
+    void HandleAckMessage(std::span<const std::uint8_t> body);
+    void HandleSendMessage(std::span<const std::uint8_t> body);
 
-    std::uint16_t nextSequence();
+    /// Dispatch on device type and function code; populate and fire the callback.
+    void DispatchDeviceEvent(std::uint8_t device_type,
+                             std::span<const std::uint8_t> phast_data);
+
+    std::uint16_t NextSequence();
 
     // -----------------------------------------------------------------------
     // State

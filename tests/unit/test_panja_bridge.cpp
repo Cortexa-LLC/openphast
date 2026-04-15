@@ -161,7 +161,7 @@ TEST(IpxPortEventCallback, NoCallbackDropsEvent) {
 
     // No callback set — should not crash.
     auto pkt = BuildSendMessagePacket(0x01, 0x03, 0x05);
-    EXPECT_NO_THROW(port.onReceive(pkt));
+    EXPECT_NO_THROW(port.OnReceive(pkt));
 }
 
 TEST(IpxPortEventCallback, CallbackFiredOnSendMessage) {
@@ -178,7 +178,7 @@ TEST(IpxPortEventCallback, CallbackFiredOnSendMessage) {
     });
 
     auto pkt = BuildSendMessagePacket(0x01, 0x03, 0x05);
-    port.onReceive(pkt);
+    port.OnReceive(pkt);
 
     EXPECT_EQ(callCount, 1);
     EXPECT_EQ(received.type, MessageType::kEvent);
@@ -197,7 +197,7 @@ TEST(IpxPortEventCallback, CallbackReceivesSubnetAndNode) {
     });
 
     auto pkt = BuildSendMessagePacket(/*subnet=*/0x02, /*node=*/0x07, /*fn=*/0x0A);
-    port.onReceive(pkt);
+    port.OnReceive(pkt);
 
     // Subnet encoded in device_type; node in node_id (see handleSendMessage).
     EXPECT_EQ(received.type, MessageType::kEvent);
@@ -216,7 +216,7 @@ TEST(IpxPortEventCallback, CallbackReceivesDataBytes) {
     });
 
     auto pkt = BuildSendMessagePacket(0x01, 0x02, 0x03, {0xDE, 0xAD, 0xBE});
-    port.onReceive(pkt);
+    port.OnReceive(pkt);
 
     ASSERT_EQ(received.data.size(), 3u);
     EXPECT_EQ(received.data[0], 0xDE);
@@ -238,7 +238,7 @@ TEST(IpxPortEventCallback, TooShortPacketDoesNotFireCallback) {
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
     hdr->PacketType = static_cast<std::uint8_t>(PacketType::SendMessage);
 
-    port.onReceive(pkt);
+    port.OnReceive(pkt);
     EXPECT_EQ(callCount, 0);
 }
 
@@ -252,12 +252,12 @@ TEST(IpxPortEventCallback, CallbackCanBeCleared) {
     port.SetEventCallback([&](const Message&) { ++callCount; });
 
     auto pkt = BuildSendMessagePacket(0x01, 0x02, 0x03);
-    port.onReceive(pkt);
+    port.OnReceive(pkt);
     EXPECT_EQ(callCount, 1);
 
     // Clear the callback.
     port.SetEventCallback(nullptr);
-    port.onReceive(pkt);
+    port.OnReceive(pkt);
     EXPECT_EQ(callCount, 1);  // Not called again.
 }
 
@@ -288,7 +288,7 @@ TEST(EventRouting, IpxEventBroadcastToTcpClient) {
 
     // Inject a device event via IpxPort.
     auto pkt = BuildSendMessagePacket(0x05, 0x03, 0x01);
-    ipxPort.onReceive(pkt);
+    ipxPort.OnReceive(pkt);
 
     // Give the TCP layer a chance to flush.
     tcp.Poll(0);
@@ -319,7 +319,7 @@ TEST(EventRouting, IpxEventWithDataBroadcastToTcpClient) {
     tcp.Poll(50);
 
     auto pkt = BuildSendMessagePacket(0x05, 0x03, 0x02, {0x01, 0x02});
-    ipxPort.onReceive(pkt);
+    ipxPort.OnReceive(pkt);
     tcp.Poll(0);
 
     const std::string line = RecvLine(clientFd);

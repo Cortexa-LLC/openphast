@@ -751,6 +751,18 @@ static_assert(offsetof(FunctionDmsSetupKeypad, Ignore)                    == 18)
 // IMS (intelligent multi-bus switch/keypad) message payloads
 // ===========================================================================
 
+/// FUNCTION_CODE_IMS_KEY_STATE — inbound key press/release event.
+/// The IMS sends this packet when a key is pressed or released.
+struct PANJA_PACKED FunctionImsKeyState {
+    byte_t KeyMask;     ///< Bitmask of currently pressed keys.
+    byte_t LedLevel;    ///< Current LED brightness level.
+    byte_t ReleaseMask; ///< Bitmask of keys recently released.
+};
+static_assert(sizeof(FunctionImsKeyState) == 3, "FunctionImsKeyState must be 3 bytes");
+static_assert(offsetof(FunctionImsKeyState, KeyMask)     == 0);
+static_assert(offsetof(FunctionImsKeyState, LedLevel)    == 1);
+static_assert(offsetof(FunctionImsKeyState, ReleaseMask) == 2);
+
 /// FUNCTION_CODE_IMS_SETUP_KEYPAD — IMS display configuration.
 struct PANJA_PACKED FunctionImsSetupKeypad {
     byte_t   KeyUp;           ///< Key assignment for up.

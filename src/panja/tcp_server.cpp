@@ -24,7 +24,9 @@ namespace panja {
 // ---------------------------------------------------------------------------
 static void SetNonBlocking(int fd) {
     int flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0) flags = 0;
+    if (flags < 0) {
+        flags = 0;
+    }
     ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
@@ -36,9 +38,13 @@ TcpServer::TcpServer() = default;
 
 TcpServer::~TcpServer() {
     for (auto& c : clients_) {
-        if (c.fd >= 0) ::close(c.fd);
+        if (c.fd >= 0) {
+            ::close(c.fd);
+        }
     }
-    if (listen_fd_ >= 0) ::close(listen_fd_);
+    if (listen_fd_ >= 0) {
+        ::close(listen_fd_);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -100,7 +106,9 @@ void TcpServer::SetMessageCallback(MessageCallback cb) {
 // ---------------------------------------------------------------------------
 
 void TcpServer::Poll(int timeout_ms) {
-    if (listen_fd_ < 0) return;
+    if (listen_fd_ < 0) {
+        return;
+    }
 
     // Build pollfd array: [listen_fd, client_0, client_1, ...]
     const size_t n_clients = clients_.size();
@@ -112,7 +120,9 @@ void TcpServer::Poll(int timeout_ms) {
         fds.push_back({c.fd, POLLIN, 0});
 
     int rc = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout_ms);
-    if (rc <= 0) return;
+    if (rc <= 0) {
+        return;
+    }
 
     // Check listen socket first
     if (fds[0].revents & POLLIN)
@@ -123,7 +133,9 @@ void TcpServer::Poll(int timeout_ms) {
     // iterate up to n_clients (the count before poll).
     for (size_t i = n_clients; i > 0; --i) {
         size_t idx = i - 1;
-        if (idx >= clients_.size()) continue;  // safety check
+        if (idx >= clients_.size()) {
+            continue;  // safety check
+        }
 
         short revents = fds[1 + idx].revents;
         if (revents & (POLLIN | POLLHUP | POLLERR))
@@ -136,7 +148,9 @@ void TcpServer::Poll(int timeout_ms) {
 // ---------------------------------------------------------------------------
 
 void TcpServer::Broadcast(const Message& msg) {
-    if (clients_.empty()) return;
+    if (clients_.empty()) {
+        return;
+    }
 
     std::string line = Serialize(msg);
     line += '\n';
@@ -156,10 +170,18 @@ void TcpServer::Broadcast(const Message& msg) {
 // Observers
 // ---------------------------------------------------------------------------
 
-bool     TcpServer::IsListening()  const { return listen_fd_ >= 0; }
-uint16_t TcpServer::Port()         const { return port_; }
-int      TcpServer::ListenFd()     const { return listen_fd_; }
-size_t   TcpServer::ClientCount()  const { return clients_.size(); }
+bool     TcpServer::IsListening()  const {
+    return listen_fd_ >= 0;
+}
+uint16_t TcpServer::Port()         const {
+    return port_;
+}
+int      TcpServer::ListenFd()     const {
+    return listen_fd_;
+}
+size_t   TcpServer::ClientCount()  const {
+    return clients_.size();
+}
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -172,7 +194,9 @@ void TcpServer::AcceptPending() {
         int cfd = ::accept(listen_fd_,
                            reinterpret_cast<sockaddr*>(&peer),
                            &len);
-        if (cfd < 0) break;  // EAGAIN / EWOULDBLOCK — no more pending connections
+        if (cfd < 0) {
+            break;  // EAGAIN / EWOULDBLOCK — no more pending connections
+        }
         SetNonBlocking(cfd);
         clients_.push_back({cfd, {}});
     }
@@ -200,7 +224,9 @@ void TcpServer::ReadClient(size_t idx) {
     size_t start = 0;
     while (true) {
         size_t nl = rbuf.find('\n', start);
-        if (nl == std::string::npos) break;
+        if (nl == std::string::npos) {
+            break;
+        }
 
         std::string_view line{rbuf.data() + start, nl - start};
         if (!line.empty())
@@ -218,8 +244,12 @@ void TcpServer::RemoveClient(size_t idx) {
 
 void TcpServer::ProcessLine(std::string_view line) {
     auto msg = Deserialize(line);
-    if (!msg.has_value()) return;      // silently drop invalid JSON
-    if (callback_) callback_(*msg);
+    if (!msg.has_value()) {
+        return;      // silently drop invalid JSON
+    }
+    if (callback_) {
+        callback_(*msg);
+    }
 }
 
 } // namespace panja

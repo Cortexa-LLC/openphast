@@ -4,3 +4,4 @@ premise/
 .dolt/
 *.db
 .beads-credential-key
+sonar.env

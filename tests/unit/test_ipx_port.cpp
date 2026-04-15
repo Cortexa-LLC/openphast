@@ -137,7 +137,7 @@ protected:
 
     void sendMcuPresent() {
         auto pkt = buildMcuPresentPayload(kMcuMac, kMcuPort);
-        port.onReceive(pkt);
+        port.OnReceive(pkt);
     }
 };
 
@@ -146,7 +146,7 @@ protected:
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, InitialStateIsUninit) {
-    EXPECT_EQ(port.state(), PortState::Uninit);
+    EXPECT_EQ(port.State(), PortState::Uninit);
 }
 
 // ---------------------------------------------------------------------------
@@ -154,12 +154,12 @@ TEST_F(IpxPortTest, InitialStateIsUninit) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, FirstTickTransitionsToBroadcasting) {
-    port.tick(t0);
-    EXPECT_EQ(port.state(), PortState::Broadcasting);
+    port.Tick(t0);
+    EXPECT_EQ(port.State(), PortState::Broadcasting);
 }
 
 TEST_F(IpxPortTest, FirstTickSendsClientPresent) {
-    port.tick(t0);
+    port.Tick(t0);
     ASSERT_EQ(sock.sendCount(), 1u);
     EXPECT_EQ(sock.lastPacketType(),
               static_cast<std::uint8_t>(PacketType::ClientPresent));
@@ -170,17 +170,17 @@ TEST_F(IpxPortTest, FirstTickSendsClientPresent) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, BroadcastingDoesNotResendBeforeInterval) {
-    port.tick(t0);
+    port.Tick(t0);
     sock.clearSends();
     // One millisecond later — should NOT resend.
-    port.tick(t0 + 1ms);
+    port.Tick(t0 + 1ms);
     EXPECT_EQ(sock.sendCount(), 0u);
 }
 
 TEST_F(IpxPortTest, BroadcastingResendsAfterInterval) {
-    port.tick(t0);
+    port.Tick(t0);
     sock.clearSends();
-    port.tick(t0 + std::chrono::milliseconds(kBroadcastIntervalMs));
+    port.Tick(t0 + std::chrono::milliseconds(kBroadcastIntervalMs));
     ASSERT_EQ(sock.sendCount(), 1u);
     EXPECT_EQ(sock.lastPacketType(),
               static_cast<std::uint8_t>(PacketType::ClientPresent));
@@ -191,7 +191,7 @@ TEST_F(IpxPortTest, BroadcastingResendsAfterInterval) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, ClientPresentHasCorrectPacketType) {
-    auto pkt = port.buildClientPresent();
+    auto pkt = port.BuildClientPresent();
     ASSERT_GE(pkt.size(), sizeof(PacketHeader));
     const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
     EXPECT_EQ(hdr->PacketType,
@@ -199,7 +199,7 @@ TEST_F(IpxPortTest, ClientPresentHasCorrectPacketType) {
 }
 
 TEST_F(IpxPortTest, ClientPresentHasCorrectHostMac) {
-    auto pkt = port.buildClientPresent();
+    auto pkt = port.BuildClientPresent();
     const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
     std::array<std::uint8_t, 6> mac{};
     std::copy(hdr->OriginAddress.id, hdr->OriginAddress.id + 6, mac.begin());
@@ -207,13 +207,13 @@ TEST_F(IpxPortTest, ClientPresentHasCorrectHostMac) {
 }
 
 TEST_F(IpxPortTest, ClientPresentHasZeroSequenceNumber) {
-    auto pkt = port.buildClientPresent();
+    auto pkt = port.BuildClientPresent();
     const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
     EXPECT_EQ(hdr->SequenceNumber, 0);
 }
 
 TEST_F(IpxPortTest, ClientPresentSizeEqualsHeaderOnly) {
-    auto pkt = port.buildClientPresent();
+    auto pkt = port.BuildClientPresent();
     EXPECT_EQ(pkt.size(), sizeof(PacketHeader));
 }
 
@@ -222,19 +222,19 @@ TEST_F(IpxPortTest, ClientPresentSizeEqualsHeaderOnly) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, McuPresentTransitionsToInitialized) {
-    port.tick(t0);
+    port.Tick(t0);
     sendMcuPresent();
-    EXPECT_EQ(port.state(), PortState::Initialized);
+    EXPECT_EQ(port.State(), PortState::Initialized);
 }
 
 TEST_F(IpxPortTest, McuPresentStoresAddress) {
-    port.tick(t0);
+    port.Tick(t0);
     sendMcuPresent();
-    EXPECT_EQ(port.mcuAddress(), kMcuMac);
+    EXPECT_EQ(port.McuAddress(), kMcuMac);
 }
 
 TEST_F(IpxPortTest, McuPresentSendsAck) {
-    port.tick(t0);
+    port.Tick(t0);
     sock.clearSends();
     sendMcuPresent();
     // Expect at least one MCU_ACK reply.
@@ -257,11 +257,11 @@ TEST_F(IpxPortTest, McuPresentSendsAck) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, InitializedDoesNotSendHeartbeatImmediately) {
-    port.tick(t0);
+    port.Tick(t0);
     sendMcuPresent();
     sock.clearSends();
     // Tick just after becoming initialized — heartbeat not yet due.
-    port.tick(t0 + 1ms);
+    port.Tick(t0 + 1ms);
     // No heartbeat yet.
     bool gotHB = false;
     for (const auto& s : sock.sends()) {
@@ -278,11 +278,11 @@ TEST_F(IpxPortTest, InitializedDoesNotSendHeartbeatImmediately) {
 }
 
 TEST_F(IpxPortTest, InitializedSendsHeartbeatAfterInterval) {
-    port.tick(t0);
+    port.Tick(t0);
     sendMcuPresent();
     sock.clearSends();
     // Advance past heartbeat interval.
-    port.tick(t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100));
+    port.Tick(t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100));
     bool gotHB = false;
     for (const auto& s : sock.sends()) {
         if (s.payload.size() >= sizeof(PacketHeader)) {
@@ -302,47 +302,47 @@ TEST_F(IpxPortTest, InitializedSendsHeartbeatAfterInterval) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, AckReceivedClearsTimeoutCount) {
-    port.tick(t0);
+    port.Tick(t0);
     sendMcuPresent();
     sock.clearSends();
 
     // Force a heartbeat send.
-    port.tick(t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100));
+    port.Tick(t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100));
 
     // Send back an ACK.
     auto ack = buildAckPayload(1);
-    port.onReceive(ack);
-    EXPECT_EQ(port.timeoutCount(), 0);
+    port.OnReceive(ack);
+    EXPECT_EQ(port.TimeoutCount(), 0);
 }
 
 TEST_F(IpxPortTest, TimeoutIncrementsAfterMaxRetries) {
-    port.tick(t0);
+    port.Tick(t0);
     sendMcuPresent();
 
     // Force a heartbeat — triggers ACK-pending entry.
     auto hbTime = t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100);
-    port.tick(hbTime);
+    port.Tick(hbTime);
 
     // Exhaust all retries by advancing the ACK timeout repeatedly.
     for (int i = 0; i < kMaxRetries; ++i) {
         hbTime += std::chrono::milliseconds(kAckTimeoutMs + 1);
-        port.tick(hbTime);
+        port.Tick(hbTime);
     }
 
-    EXPECT_GT(port.timeoutCount(), 0);
+    EXPECT_GT(port.TimeoutCount(), 0);
 }
 
 TEST_F(IpxPortTest, RetryResendsPacket) {
-    port.tick(t0);
+    port.Tick(t0);
     sendMcuPresent();
 
     auto hbTime = t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100);
-    port.tick(hbTime);
+    port.Tick(hbTime);
     const std::size_t beforeRetry = sock.sendCount();
 
     // One ACK timeout → one retry.
     hbTime += std::chrono::milliseconds(kAckTimeoutMs + 1);
-    port.tick(hbTime);
+    port.Tick(hbTime);
 
     EXPECT_GT(sock.sendCount(), beforeRetry);
 }
@@ -352,20 +352,20 @@ TEST_F(IpxPortTest, RetryResendsPacket) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, AckAfterRetryResetsTimeoutCount) {
-    port.tick(t0);
+    port.Tick(t0);
     sendMcuPresent();
 
     auto hbTime = t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100);
-    port.tick(hbTime);
+    port.Tick(hbTime);
 
     // One retry.
     hbTime += std::chrono::milliseconds(kAckTimeoutMs + 1);
-    port.tick(hbTime);
+    port.Tick(hbTime);
 
     // Now ACK arrives.
     auto ack = buildAckPayload(1);
-    port.onReceive(ack);
-    EXPECT_EQ(port.timeoutCount(), 0);
+    port.OnReceive(ack);
+    EXPECT_EQ(port.TimeoutCount(), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -373,20 +373,20 @@ TEST_F(IpxPortTest, AckAfterRetryResetsTimeoutCount) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, DeviceOfflinePacketMarksDeviceOffline) {
-    registry.upsert({{2, 7}, PhastDeviceType::IMS, true});
+    registry.Upsert({{2, 7}, PhastDeviceType::IMS, true});
 
     auto pkt = buildDeviceOfflinePayload(2, 7);
-    port.onReceive(pkt);
+    port.OnReceive(pkt);
 
-    auto found = registry.find({2, 7});
+    auto found = registry.Find({2, 7});
     ASSERT_TRUE(found.has_value());
     EXPECT_FALSE(found->online);
 }
 
 TEST_F(IpxPortTest, DeviceOfflineForUnknownDeviceIsNoOp) {
     auto pkt = buildDeviceOfflinePayload(99, 99);
-    EXPECT_NO_THROW(port.onReceive(pkt));
-    EXPECT_EQ(registry.find({99, 99}), std::nullopt);
+    EXPECT_NO_THROW(port.OnReceive(pkt));
+    EXPECT_EQ(registry.Find({99, 99}), std::nullopt);
 }
 
 // ---------------------------------------------------------------------------
@@ -395,11 +395,11 @@ TEST_F(IpxPortTest, DeviceOfflineForUnknownDeviceIsNoOp) {
 
 TEST_F(IpxPortTest, ShortPacketIgnoredGracefully) {
     std::vector<std::uint8_t> short_pkt(4, 0);
-    EXPECT_NO_THROW(port.onReceive(short_pkt));
+    EXPECT_NO_THROW(port.OnReceive(short_pkt));
 }
 
 TEST_F(IpxPortTest, EmptyPacketIgnoredGracefully) {
-    EXPECT_NO_THROW(port.onReceive({}));
+    EXPECT_NO_THROW(port.OnReceive({}));
 }
 
 // ---------------------------------------------------------------------------
@@ -411,7 +411,7 @@ TEST_F(IpxPortTest, UnknownPacketTypeIsIgnored) {
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
     hdr->PacketType = 0xFE;  // Not a known type.
     sock.clearSends();
-    EXPECT_NO_THROW(port.onReceive(pkt));
+    EXPECT_NO_THROW(port.OnReceive(pkt));
     EXPECT_EQ(sock.sendCount(), 0u);
 }
 
@@ -432,7 +432,7 @@ TEST_F(IpxPortTest, McuPresentBeforeFirstTickIsIgnored) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, BuildMcuAckHasCorrectPacketType) {
-    auto pkt = port.buildMcuAck(kMcuMac, kMcuPort);
+    auto pkt = port.BuildMcuAck(kMcuMac, kMcuPort);
     ASSERT_GE(pkt.size(), sizeof(PacketHeader));
     const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
     EXPECT_EQ(hdr->PacketType,
@@ -440,7 +440,7 @@ TEST_F(IpxPortTest, BuildMcuAckHasCorrectPacketType) {
 }
 
 TEST_F(IpxPortTest, BuildMcuAckContainsMcuAddress) {
-    auto pkt = port.buildMcuAck(kMcuMac, kMcuPort);
+    auto pkt = port.BuildMcuAck(kMcuMac, kMcuPort);
     ASSERT_GE(pkt.size(), sizeof(PacketHeader) + sizeof(PacketMcuAck));
     const auto* body = reinterpret_cast<const PacketMcuAck*>(
         pkt.data() + sizeof(PacketHeader));
@@ -454,7 +454,7 @@ TEST_F(IpxPortTest, BuildMcuAckContainsMcuAddress) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, BuildHeartbeatHasSendMessagePacketType) {
-    auto pkt = port.buildHeartbeat();
+    auto pkt = port.BuildHeartbeat();
     ASSERT_GE(pkt.size(), sizeof(PacketHeader));
     const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
     EXPECT_EQ(hdr->PacketType,
@@ -462,7 +462,7 @@ TEST_F(IpxPortTest, BuildHeartbeatHasSendMessagePacketType) {
 }
 
 TEST_F(IpxPortTest, BuildHeartbeatHasCorrectMinimumSize) {
-    auto pkt = port.buildHeartbeat();
+    auto pkt = port.BuildHeartbeat();
     const std::size_t expected =
         sizeof(PacketHeader) + sizeof(PacketSendMessage) +
         sizeof(PhastSimplePacket);
@@ -470,7 +470,7 @@ TEST_F(IpxPortTest, BuildHeartbeatHasCorrectMinimumSize) {
 }
 
 TEST_F(IpxPortTest, BuildHeartbeatHasManagementFlag) {
-    auto pkt = port.buildHeartbeat();
+    auto pkt = port.BuildHeartbeat();
     ASSERT_GE(pkt.size(),
               sizeof(PacketHeader) + sizeof(PacketSendMessage) +
                   sizeof(PhastSimplePacket));
