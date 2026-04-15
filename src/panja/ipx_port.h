@@ -1,0 +1,197 @@
+#pragma once
+
+// =============================================================================
+// panja/ipx_port.h
+// Per-MCU connection state machine for the panja-bridge daemon.
+//
+// One IpxPort instance exists per discovered MCU.  It drives the three-phase
+// connection lifecycle:
+//
+//   Uninit → Broadcasting → Initialized
+//
+//  • Uninit:       Initial state.  Waits for the first tick() to start.
+//  • Broadcasting: Sends CLIENT_PRESENT broadcast every kBroadcastInterval.
+//                  Transitions to Initialized when an MCU_PRESENT is received.
+//  • Initialized:  MCU acknowledged.  Sends heartbeat every kHeartbeatInterval.
+//                  Tracks ACK/sequence numbers with 3-retry timeout detection.
+//
+// Callers must invoke tick(now) regularly (e.g., from an event loop) to drive
+// timers and retransmissions.
+//
+// IpxPort depends on the ISocket abstraction so that unit tests can inject a
+// mock without opening a real AF_PACKET socket.
+// =============================================================================
+
+#include "panja/device_registry.h"
+#include "panja/device_types.h"
+#include "panja/i_socket.h"
+#include "panja/packet.h"
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace panja {
+
+// ---------------------------------------------------------------------------
+// IpxPort configuration / timing constants
+// ---------------------------------------------------------------------------
+
+/// How often (in milliseconds) CLIENT_PRESENT broadcasts are sent while
+/// waiting for an MCU to respond.
+inline constexpr int kBroadcastIntervalMs   = 5'000;
+
+/// How often (in milliseconds) the network heartbeat is sent while
+/// in the Initialized state.
+inline constexpr int kHeartbeatIntervalMs   = 30'000;
+
+/// How long (in milliseconds) to wait for an ACK before retrying.
+inline constexpr int kAckTimeoutMs          = 3'000;
+
+/// Maximum number of send attempts before declaring timeout.
+inline constexpr int kMaxRetries            = 3;
+
+// ---------------------------------------------------------------------------
+// PortState — the three states of the connection lifecycle
+// ---------------------------------------------------------------------------
+
+enum class PortState : std::uint8_t {
+    Uninit       = 0,  ///< Not yet initialised.
+    Broadcasting = 1,  ///< Sending CLIENT_PRESENT, waiting for MCU_PRESENT.
+    Initialized  = 2,  ///< MCU acknowledged; heartbeat active.
+};
+
+// ---------------------------------------------------------------------------
+// AckPending — an outstanding send waiting for acknowledgement
+// ---------------------------------------------------------------------------
+
+struct AckPending {
+    std::uint16_t              sequenceNumber{};
+    std::vector<std::uint8_t>  payload{};
+    int                        retriesLeft{kMaxRetries};
+    std::chrono::steady_clock::time_point sentAt{};
+};
+
+// ---------------------------------------------------------------------------
+// IpxPort
+// ---------------------------------------------------------------------------
+
+/// Manages the connection lifecycle for one PHAST MCU.
+///
+/// Thread-safety: NOT thread-safe.  All calls must be made from the same
+/// thread (the panja-bridge event loop).
+class IpxPort {
+public:
+    // -----------------------------------------------------------------------
+    // Construction
+    // -----------------------------------------------------------------------
+
+    /// Construct an IpxPort for the given host MAC address and socket.
+    ///
+    /// @param hostMac      6-byte host MAC (used as OriginAddress in packets).
+    /// @param socket       Socket used to transmit packets.  Must outlive this object.
+    /// @param registry     Device registry to populate on MCU discovery.
+    explicit IpxPort(std::array<std::uint8_t, 6> hostMac,
+                     ISocket&                    socket,
+                     DeviceRegistry&             registry);
+
+    // -----------------------------------------------------------------------
+    // Event-loop interface
+    // -----------------------------------------------------------------------
+
+    /// Drive timers and retransmissions.  Must be called periodically.
+    ///
+    /// Internally advances broadcasting and heartbeat timers and handles
+    /// ACK-pending retransmissions.
+    void tick(std::chrono::steady_clock::time_point now);
+
+    /// Deliver a raw inbound PHAST packet received from the network.
+    ///
+    /// Parses the packet type and dispatches to the appropriate handler.
+    /// @param payload  Complete raw packet bytes (PacketHeader + body).
+    void onReceive(std::span<const std::uint8_t> payload);
+
+    // -----------------------------------------------------------------------
+    // Observers
+    // -----------------------------------------------------------------------
+
+    PortState state() const noexcept { return state_; }
+
+    /// The MCU's 6-byte address (valid only when state == Initialized).
+    const std::array<std::uint8_t, 6>& mcuAddress() const noexcept {
+        return mcuAddress_;
+    }
+
+    /// The port number advertised by the MCU (valid only when Initialized).
+    std::uint16_t mcuPort() const noexcept { return mcuPort_; }
+
+    /// Number of consecutive ACK timeouts detected since last successful ACK.
+    int timeoutCount() const noexcept { return timeoutCount_; }
+
+    // -----------------------------------------------------------------------
+    // Packet builders (public for test access)
+    // -----------------------------------------------------------------------
+
+    /// Build a raw CLIENT_PRESENT broadcast packet.
+    /// Returns the full byte vector (PacketHeader, no body).
+    std::vector<std::uint8_t> buildClientPresent() const;
+
+    /// Build a raw MCU_ACK reply packet directed at the given MCU address/port.
+    std::vector<std::uint8_t> buildMcuAck(
+        const std::array<std::uint8_t, 6>& mcuAddr,
+        std::uint16_t                      mcuPort) const;
+
+    /// Build a raw NETWORK_HEARTBEAT packet.
+    /// Constructs a minimal PhastSimplePacket heartbeat (management message).
+    std::vector<std::uint8_t> buildHeartbeat() const;
+
+private:
+    // -----------------------------------------------------------------------
+    // Internal helpers
+    // -----------------------------------------------------------------------
+
+    void sendClientPresent();
+    void sendMcuAck();
+    void sendHeartbeat();
+
+    /// Send payload immediately and queue it for ACK tracking.
+    void sendWithAck(std::vector<std::uint8_t> payload);
+
+    void handleMcuPresent(std::span<const std::uint8_t> body);
+    void handleDeviceOffline(std::span<const std::uint8_t> body);
+    void handleAckMessage(std::span<const std::uint8_t> body);
+
+    std::uint16_t nextSequence();
+
+    // -----------------------------------------------------------------------
+    // State
+    // -----------------------------------------------------------------------
+
+    std::array<std::uint8_t, 6>            hostMac_{};
+    ISocket&                               socket_;
+    DeviceRegistry&                        registry_;
+    PortState                              state_{PortState::Uninit};
+
+    // MCU address and port (set on MCU_PRESENT)
+    std::array<std::uint8_t, 6>            mcuAddress_{};
+    std::uint16_t                          mcuPort_{0};
+
+    // Sequence number counter
+    std::uint16_t                          nextSeq_{1};
+
+    // Timer tracking
+    std::chrono::steady_clock::time_point  lastBroadcastAt_{};
+    std::chrono::steady_clock::time_point  lastHeartbeatAt_{};
+
+    // ACK-pending table (one entry per outstanding packet)
+    std::optional<AckPending>              ackPending_;
+
+    // Accumulated timeout counter
+    int                                    timeoutCount_{0};
+};
+
+} // namespace panja
