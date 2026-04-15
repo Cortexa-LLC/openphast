@@ -1,0 +1,75 @@
+---
+# HomeControl — panja-bridge C++20 daemon
+#
+# Base check set defined in .ai-pack/quality/clean-code/lang-cpp-basics.md
+# Project-specific disabled checks documented below.
+
+Checks: >
+  clang-diagnostic-*,
+  clang-analyzer-*,
+  bugprone-*,
+  modernize-*,
+  performance-*,
+  readability-*,
+  cppcoreguidelines-*,
+  -modernize-use-trailing-return-type,
+  -readability-magic-numbers,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-identifier-length,
+  -bugprone-easily-swappable-parameters,
+  -readability-else-after-return,
+  -readability-implicit-bool-conversion,
+  -modernize-return-braced-init-list,
+  -readability-convert-member-functions-to-static,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-avoid-c-arrays,
+  -modernize-avoid-c-arrays
+
+# Project-specific disabled checks rationale:
+#
+# -cppcoreguidelines-pro-bounds-pointer-arithmetic
+# -cppcoreguidelines-pro-bounds-constant-array-index
+# -cppcoreguidelines-avoid-c-arrays
+# -modernize-avoid-c-arrays
+#   Packet structs use #pragma pack(1) C arrays to exactly match the Panja PHAST
+#   wire format. AF_PACKET raw socket buffers require pointer arithmetic for
+#   walking Ethernet/IPX/PHAST headers. These are intentional low-level operations.
+#
+# -readability-else-after-return
+#   Symmetric if/else blocks are preferred in packet dispatch code for clarity.
+#
+# -readability-implicit-bool-conversion
+#   Common in bitmask/flag checks for protocol byte fields.
+#
+# -modernize-return-braced-init-list
+#   Can obscure return types in packet builder functions.
+#
+# -readability-convert-member-functions-to-static
+#   Overzealous in state machine classes where future state access is expected.
+
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*'
+CheckOptions:
+  - key: readability-identifier-naming.ClassCase
+    value: CamelCase
+  - key: readability-identifier-naming.StructCase
+    value: CamelCase
+  - key: readability-identifier-naming.FunctionCase
+    value: CamelCase
+  - key: readability-identifier-naming.VariableCase
+    value: lower_case
+  - key: readability-identifier-naming.ParameterCase
+    value: lower_case
+  - key: readability-identifier-naming.PrivateMemberSuffix
+    value: '_'
+  - key: readability-identifier-naming.ConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.ConstantPrefix
+    value: k
+  - key: readability-function-cognitive-complexity.Threshold
+    value: 25
+  - key: readability-function-size.LineThreshold
+    value: 100
+  - key: readability-function-size.StatementThreshold
+    value: 50

@@ -1,0 +1,82 @@
+# clang-format style for panja-bridge
+# Consistent with xasm++ project style (Google base, adjusted for this project)
+---
+Language:        Cpp
+BasedOnStyle:    Google
+
+# Column limit
+ColumnLimit:     100
+
+# Indentation
+IndentWidth:     4
+ContinuationIndentWidth: 4
+ConstructorInitializerIndentWidth: 4
+AccessModifierOffset: -4
+
+# Brace style: Allman (opening braces on their own line)
+BreakBeforeBraces: Allman
+
+# Namespaces
+NamespaceIndentation: None
+CompactNamespaces: false
+
+# Includes
+SortIncludes:           CaseSensitive
+IncludeBlocks:          Regroup
+IncludeCategories:
+  # Project headers (quoted)
+  - Regex:           '^"'
+    Priority:        1
+  # System C++ headers
+  - Regex:           '^<[a-z_]+>'
+    Priority:        2
+  # Other angle-bracket headers
+  - Regex:           '^<'
+    Priority:        3
+
+# Alignment
+AlignConsecutiveMacros:      AcrossEmptyLines
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+AlignAfterOpenBracket:       Align
+AlignTrailingComments:       true
+AlignOperands:               Align
+
+# Spacing
+SpaceBeforeParens:        ControlStatements
+SpaceAfterCStyleCast:     false
+SpaceInEmptyParentheses:  false
+SpacesInAngles:           Never
+SpacesInContainerLiterals: false
+SpacesInParentheses:      false
+SpacesInSquareBrackets:   false
+
+# Pointers and references
+DerivePointerAlignment:   false
+PointerAlignment:         Left
+
+# Function declarations
+AllowShortFunctionsOnASingleLine:  Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine:       false
+AllowShortLambdasOnASingleLine:     All
+
+# Line breaking
+BreakBeforeTernaryOperators:       true
+BreakConstructorInitializers:      BeforeComma
+BreakInheritanceList:              BeforeComma
+PackConstructorInitializers:       Never
+
+# Penalties
+PenaltyBreakBeforeFirstCallParameter: 1
+PenaltyBreakComment: 300
+PenaltyBreakFirstLessLess: 120
+PenaltyBreakString: 1000
+PenaltyExcessCharacter: 1000000
+PenaltyReturnTypeOnItsOwnLine: 200
+
+# Misc
+Cpp11BracedListStyle: true
+FixNamespaceComments: true
+ReflowComments: true
+SortUsingDeclarations: true
