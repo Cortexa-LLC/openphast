@@ -1,8 +1,7 @@
 ---
 # HomeControl — panja-bridge C++20 daemon
-#
-# Base check set defined in .ai-pack/quality/clean-code/lang-cpp-basics.md
-# Project-specific disabled checks documented below.
+# Inherits xasm++ base configuration; adds project-specific disabled checks
+# for AF_PACKET raw socket and #pragma pack(1) packet struct patterns.
 
 Checks: >
   clang-diagnostic-*,
@@ -13,18 +12,18 @@ Checks: >
   readability-*,
   cppcoreguidelines-*,
   -modernize-use-trailing-return-type,
+  -readability-else-after-return,
   -readability-magic-numbers,
   -cppcoreguidelines-avoid-magic-numbers,
-  -readability-identifier-length,
-  -bugprone-easily-swappable-parameters,
-  -readability-else-after-return,
-  -readability-implicit-bool-conversion,
   -modernize-return-braced-init-list,
-  -readability-convert-member-functions-to-static,
+  -readability-implicit-bool-conversion,
   -cppcoreguidelines-pro-bounds-pointer-arithmetic,
   -cppcoreguidelines-pro-bounds-constant-array-index,
   -cppcoreguidelines-avoid-c-arrays,
-  -modernize-avoid-c-arrays
+  -modernize-avoid-c-arrays,
+  -readability-identifier-length,
+  -readability-convert-member-functions-to-static,
+  -bugprone-easily-swappable-parameters
 
 # Project-specific disabled checks rationale:
 #
@@ -37,7 +36,7 @@ Checks: >
 #   walking Ethernet/IPX/PHAST headers. These are intentional low-level operations.
 #
 # -readability-else-after-return
-#   Symmetric if/else blocks are preferred in packet dispatch code for clarity.
+#   Symmetric if/else blocks preferred in packet dispatch code for clarity.
 #
 # -readability-implicit-bool-conversion
 #   Common in bitmask/flag checks for protocol byte fields.
@@ -50,6 +49,7 @@ Checks: >
 
 WarningsAsErrors: ''
 HeaderFilterRegex: '.*'
+FormatStyle: none
 CheckOptions:
   - key: readability-identifier-naming.ClassCase
     value: CamelCase
