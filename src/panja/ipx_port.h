@@ -26,6 +26,7 @@
 #include "panja/device_types.h"
 #include "panja/i_socket.h"
 #include "panja/packet.h"
+#include "panja/protocol.h"
 
 #include <array>
 #include <chrono>
@@ -133,6 +134,24 @@ public:
     int timeoutCount() const noexcept { return timeoutCount_; }
 
     // -----------------------------------------------------------------------
+    // Event callback
+    // -----------------------------------------------------------------------
+
+    /// Callback type invoked when the MCU sends a device event (SendMessage).
+    ///
+    /// The callback receives a fully-populated Message with:
+    ///   type        = kEvent
+    ///   device_type = Subnet from PhastLinkPacket (routing key)
+    ///   node_id     = 0 (not parsed in current implementation)
+    ///   function    = FunctionCode from the PhastSimplePacket
+    ///   data        = any trailing bytes after the PhastSimplePacket header
+    using EventCallback = std::function<void(const Message&)>;
+
+    /// Register (or clear) the device-event callback.
+    /// The callback is invoked on each inbound SendMessage packet from the MCU.
+    void SetEventCallback(EventCallback cb) { eventCallback_ = std::move(cb); }
+
+    // -----------------------------------------------------------------------
     // Packet builders (public for test access)
     // -----------------------------------------------------------------------
 
@@ -164,6 +183,7 @@ private:
     void handleMcuPresent(std::span<const std::uint8_t> body);
     void handleDeviceOffline(std::span<const std::uint8_t> body);
     void handleAckMessage(std::span<const std::uint8_t> body);
+    void handleSendMessage(std::span<const std::uint8_t> body);
 
     std::uint16_t nextSequence();
 
@@ -192,6 +212,8 @@ private:
 
     // Accumulated timeout counter
     int                                    timeoutCount_{0};
+
+    EventCallback                          eventCallback_;
 };
 
 } // namespace panja

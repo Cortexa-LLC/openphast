@@ -9,6 +9,7 @@ add_library(panja-bridge-lib STATIC
     panja/ipx_port.cpp
     panja/protocol.cpp
     panja/tcp_server.cpp
+    panja/panja_bridge.cpp
 )
 
 target_include_directories(panja-bridge-lib

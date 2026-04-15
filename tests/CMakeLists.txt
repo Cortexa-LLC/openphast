@@ -11,6 +11,7 @@ add_executable(panja-bridge-tests
     unit/test_ipx_port.cpp
     unit/test_protocol.cpp
     unit/test_tcp_server.cpp
+    unit/test_panja_bridge.cpp
 )
 
 target_link_libraries(panja-bridge-tests

@@ -104,6 +104,9 @@ void IpxPort::onReceive(std::span<const std::uint8_t> payload) {
     case PacketType::AckMessage:
         handleAckMessage(body);
         break;
+    case PacketType::SendMessage:
+        handleSendMessage(body);
+        break;
     default:
         break;  // Ignore other packet types.
     }
@@ -297,6 +300,46 @@ std::uint16_t IpxPort::nextSequence() {
         nextSeq_ = 1;  // Skip zero; sequence numbers are always non-zero.
     }
     return seq;
+}
+
+// ---------------------------------------------------------------------------
+// handleSendMessage — inbound device event from MCU
+// ---------------------------------------------------------------------------
+
+void IpxPort::handleSendMessage(std::span<const std::uint8_t> body) {
+    if (!eventCallback_) {
+        return;  // No listener registered; discard.
+    }
+
+    // body layout: PacketSendMessage (3) + PhastLinkPacket (3) +
+    //              PhastSimplePacket (5) + optional data bytes.
+    constexpr std::size_t kMinSize =
+        sizeof(PacketSendMessage) +
+        sizeof(PhastLinkPacket) +
+        sizeof(PhastSimplePacket);
+    if (body.size() < kMinSize) {
+        return;
+    }
+
+    const auto* link = reinterpret_cast<const PhastLinkPacket*>(
+        body.data() + sizeof(PacketSendMessage));
+    const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
+        body.data() + sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
+
+    Message msg;
+    msg.type        = MessageType::kEvent;
+    msg.device_type = link->Subnet;   // Subnet used as device-type routing key.
+    msg.node_id     = 0;              // Node not yet parsed (Type-dependent).
+    msg.function    = phast->FunctionCode;
+
+    // Any bytes after the fixed headers are payload data.
+    const std::size_t dataOffset = kMinSize;
+    if (body.size() > dataOffset) {
+        const auto dataSpan = body.subspan(dataOffset);
+        msg.data.assign(dataSpan.begin(), dataSpan.end());
+    }
+
+    eventCallback_(msg);
 }
 
 } // namespace panja
