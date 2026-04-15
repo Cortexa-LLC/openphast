@@ -1,5 +1,10 @@
 premise/
 
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
 # Beads / Dolt files (added by bd init)
 .dolt/
 *.db
