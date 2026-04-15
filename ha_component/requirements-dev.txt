@@ -1,0 +1,7 @@
+# Requirements for panja_bridge HA component development and testing
+
+# Home Assistant development testing framework
+pytest-homeassistant-custom-component
+
+# Async testing support (included via pytest-homeassistant-custom-component)
+pytest-asyncio
