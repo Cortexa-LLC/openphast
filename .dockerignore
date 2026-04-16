@@ -1,0 +1,48 @@
+# =============================================================================
+# .dockerignore — files excluded from the Docker build context
+#
+# Keep the context small: only CMakeLists.txt and src/ are needed to build.
+# =============================================================================
+
+# Build artifacts
+build/
+build_*/
+*.o
+*.a
+*.so
+*.dylib
+
+# CMake cache files that might conflict with a clean Docker build
+CMakeCache.txt
+CMakeFiles/
+
+# Test and tooling directories (not needed inside the builder stage)
+tests/
+test_detail.json
+sonar-project.properties
+sonar.env
+
+# Python / HA component (not needed in C++ build)
+ha_component/
+config/
+docs/
+reference/
+premise/
+
+# Editor and OS clutter
+.git/
+.gitignore
+.DS_Store
+*.swp
+*.swo
+*.orig
+
+# Task / AI artefacts
+.ai/
+AGENTS.md
+CLAUDE.md
+
+# Docker files themselves (avoid context recursion)
+Dockerfile
+docker-compose.yml
+.dockerignore

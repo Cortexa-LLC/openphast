@@ -1,0 +1,22 @@
+# =============================================================================
+# Home Assistant configuration.yaml
+#
+# Minimal seed configuration for the Docker Compose integration stack.
+# The panja_bridge integration is discovered via its config_flow; this file
+# enables the default_config bundle and the logger so startup issues are
+# visible in `docker-compose logs homeassistant`.
+# =============================================================================
+
+# Core HA component bundle (includes frontend, history, logbook, etc.)
+default_config:
+
+# Logging — set to info globally; debug for panja_bridge during dev
+logger:
+  default: info
+  logs:
+    custom_components.panja_bridge: debug
+
+# HTTP binding (listens on all interfaces so host-net port 8123 is reachable)
+http:
+  server_host: "0.0.0.0"
+  server_port: 8123

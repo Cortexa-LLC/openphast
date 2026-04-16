@@ -1,0 +1,95 @@
+# =============================================================================
+# docker-compose.yml — panja-bridge + Home Assistant integration stack
+#
+# Usage:
+#   docker-compose up --build
+#
+# Services:
+#   panja-bridge  — C++ daemon (CAP_NET_RAW, network_mode: host)
+#   homeassistant — Official HA image with panja_bridge custom component
+#
+# After startup:
+#   Home Assistant UI: http://localhost:8123
+#   panja-bridge TCP:  localhost:4196
+# =============================================================================
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # panja-bridge daemon
+  # ---------------------------------------------------------------------------
+  panja-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: panja-bridge
+
+    # AF_PACKET raw sockets require access to the host network stack.
+    # network_mode: host is the only way to receive raw Ethernet frames
+    # without a MACVLAN shim; it also means the TCP server is immediately
+    # reachable at localhost:4196 from the HA container (also on host net).
+    network_mode: host
+
+    cap_add:
+      - NET_RAW
+
+    # Override CMD to specify the Ethernet interface and MAC.
+    # Set PANJA_IFACE and PANJA_MAC environment variables, or edit directly.
+    environment:
+      PANJA_IFACE: ${PANJA_IFACE:-eth0}
+      PANJA_MAC:   ${PANJA_MAC:-00:00:00:00:00:00}
+
+    # Bridge arguments: <interface> <host-mac> <tcp-addr> <tcp-port>
+    command: ["sh", "-c", "/usr/local/bin/panja-bridge $$PANJA_IFACE $$PANJA_MAC 0.0.0.0 4196"]
+
+    restart: unless-stopped
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------------------------------------------------------------------------
+  # Home Assistant
+  # ---------------------------------------------------------------------------
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: homeassistant
+
+    # Host networking so HA can reach panja-bridge on localhost:4196
+    network_mode: host
+
+    privileged: false
+
+    volumes:
+      # HA configuration and persistent data
+      - ha-config:/config
+
+      # Mount the panja_bridge custom component directly from source.
+      # This avoids copying files and allows live editing during development.
+      - ./ha_component/panja_bridge:/config/custom_components/panja_bridge:ro
+
+      # Pre-seed configuration.yaml so the integration is discoverable.
+      - ./config/configuration.yaml:/config/configuration.yaml:ro
+
+    environment:
+      TZ: America/Chicago
+
+    restart: unless-stopped
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # HA takes ~30 s to start; the bridge should be ready before HA tries
+    # to connect.  This is best-effort — the integration retries on its own.
+    depends_on:
+      - panja-bridge
+
+volumes:
+  ha-config:
+    driver: local
