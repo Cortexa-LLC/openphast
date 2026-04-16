@@ -9,142 +9,159 @@
 //   1. Broadcasts MCU_PRESENT on start-up.
 //   2. Responds to CLIENT_PRESENT with MCU_PRESENT.
 //   3. Announces each configured simulated device via SendMessage/Version.
+//   4. Emits periodic device state-change events (RL8 GetState every ~5 s,
+//      IMS KeyState every ~10 s, AS16 Settings every ~8 s).
+//   5. Handles inbound SetState/SwitchChannel commands from the daemon.
 //
-// Intended for integration tests only.  The test must have CAP_NET_RAW
-// (typically: run as root) to open AF_PACKET sockets.  Tests should call
-// IsAvailable() and GTEST_SKIP() if the simulator cannot be opened.
-//
-// Thread safety: Start()/Stop() are not re-entrant; call them from a single
-// test thread.  The simulator thread only writes to internal state behind a
-// mutex; the public API only reads after Stop().
-//
-// Linux only — AF_PACKET is a Linux-specific API.
+// Intended for integration tests and the standalone panja-sim binary.
+// The implementation is Linux-only (AF_PACKET sockets).  On non-Linux
+// platforms IsAvailable() returns false and Start() throws std::runtime_error.
 // =============================================================================
-
-#include <array>
-#include <atomic>
-#include <cstdint>
-#include <span>
-#include <string>
-#include <thread>
-#include <vector>
 
 #include "panja/device_types.h"
 #include "panja/packet.h"
 
-namespace panja::test {
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
 
 // ---------------------------------------------------------------------------
-// SimulatedDevice — one logical PHAST device attached to the simulated MCU
+// SimulatedDevice — one device entry for the simulator
 // ---------------------------------------------------------------------------
-
 struct SimulatedDevice {
-    PhastDeviceType type;        ///< Device class (e.g. PhastDeviceType::MSP).
-    std::uint8_t    subnet{1};   ///< PHAST subnet (non-zero).
-    std::uint8_t    node{1};     ///< PHAST node within the subnet.
+    panja::PhastDeviceType type;       ///< Device class (RL8, IMS, AS16, …)
+    std::uint8_t           subnet;     ///< Physical subnet address (1..255)
+    std::uint8_t           node;       ///< Physical node address (1..255)
+    std::uint8_t           wireType;   ///< kWireDeviceType byte (link->Subnet); 0 = auto-detect
+
+    /// Convenience ctor for 3-field aggregate init used by existing tests.
+    SimulatedDevice(panja::PhastDeviceType t,
+                    std::uint8_t           sn,
+                    std::uint8_t           nd,
+                    std::uint8_t           wt = 0)
+        : type(t), subnet(sn), node(nd), wireType(wt) {}
+};
+
+// ---------------------------------------------------------------------------
+// SimDeviceState — per-device mutable state
+// ---------------------------------------------------------------------------
+struct SimDeviceState {
+    // RL8 relay box state
+    std::uint8_t relayMask = 0x00;   ///< Relay bitmask (bit N = relay N+1 on)
+
+    // IMS keypad state
+    std::uint8_t keyMask     = 0x00; ///< Pressed keys bitmask
+    std::uint8_t ledLevel    = 0x00; ///< LED brightness
+    std::uint8_t releaseMask = 0x00; ///< Released keys bitmask
+
+    // AS16 audio switcher state
+    std::uint8_t outputChannel  = 1;   ///< Output zone (1-indexed)
+    std::uint8_t inputChannel   = 1;   ///< Left input source
+    std::uint8_t inputChannelR  = 1;   ///< Right input source
+    std::uint8_t volume         = 50;  ///< Volume 0..100
+    std::uint8_t balance        = 50;  ///< Balance 0..100
+    std::uint8_t channelVolL    = 50;  ///< Per-channel volume L
+    std::uint8_t channelVolR    = 50;  ///< Per-channel volume R
+    std::uint8_t bass           = 50;  ///< Bass 0..100
+    std::uint8_t treble         = 50;  ///< Treble 0..100
+    std::uint8_t loudness       = 0;   ///< Loudness on/off
+    std::uint8_t muteL          = 0;   ///< Left mute
+    std::uint8_t muteR          = 0;   ///< Right mute
 };
 
 // ---------------------------------------------------------------------------
 // PanjaSimulator
 // ---------------------------------------------------------------------------
-
 class PanjaSimulator {
 public:
-    // -----------------------------------------------------------------------
-    // Construction / destruction
-    // -----------------------------------------------------------------------
-
-    /// Create a simulator that will open AF_PACKET on @p iface (e.g. "lo").
-    ///
-    /// @param iface      Network interface name.
-    /// @param devices    Devices this MCU should announce.
-    explicit PanjaSimulator(std::string iface, std::vector<SimulatedDevice> devices);
-
-    ~PanjaSimulator();
-
-    // Non-copyable, non-movable (owns a running thread + socket).
-    PanjaSimulator(const PanjaSimulator&)            = delete;
-    PanjaSimulator& operator=(const PanjaSimulator&) = delete;
-    PanjaSimulator(PanjaSimulator&&)                 = delete;
-    PanjaSimulator& operator=(PanjaSimulator&&)      = delete;
-
-    // -----------------------------------------------------------------------
-    // Privilege check
-    // -----------------------------------------------------------------------
-
-    /// Return true if this process has the privilege required to open an
-    /// AF_PACKET socket (i.e. it is running as root or has CAP_NET_RAW).
-    /// Always returns false on non-Linux platforms.
+    /// Returns true only on Linux (where AF_PACKET sockets are available).
     static bool IsAvailable() noexcept;
 
-    // -----------------------------------------------------------------------
-    // Lifecycle
-    // -----------------------------------------------------------------------
+    /// @param iface  Network interface name, e.g. "lo".
+    /// @param devices  Devices to announce and simulate.
+    /// @throws std::runtime_error on non-Linux or if socket creation fails.
+    PanjaSimulator(std::string iface, std::vector<SimulatedDevice> devices);
+    ~PanjaSimulator();
 
-    /// Open the socket and start the simulator background thread.
-    ///
-    /// @throws std::runtime_error  if the socket cannot be opened, or on
-    ///                             non-Linux platforms.
+    // Non-copyable, non-movable
+    PanjaSimulator(const PanjaSimulator&)            = delete;
+    PanjaSimulator& operator=(const PanjaSimulator&) = delete;
+
+    /// Start the background thread (idempotent — only starts once).
     void Start();
 
-    /// Signal the background thread to stop and join it.
-    /// Safe to call even if Start() was never called.
+    /// Stop the background thread and close the socket.
     void Stop() noexcept;
 
-    // -----------------------------------------------------------------------
-    // Accessors (safe to call after Start(), before Stop())
-    // -----------------------------------------------------------------------
+    // ---- Test-observation counters -----------------------------------------
+    int McuPresentCount()     const noexcept;
+    int ClientPresentCount()  const noexcept;
+    int DeviceEventCount()    const noexcept; ///< Total events emitted
 
-    /// The MAC address the simulator uses as its source address.
-    [[nodiscard]] std::array<uint8_t, 6> Mac() const noexcept { return src_mac_; }
+    // ---- Build helpers (public for unit testing) ---------------------------
+    /// Build a PHAST payload with the given PacketType wrapper and body.
+    static std::vector<std::uint8_t> BuildPhastPayload(
+        panja::PacketType              pkt_type,
+        std::span<const std::uint8_t>  body);
 
-    /// Number of CLIENT_PRESENT packets received since Start().
-    [[nodiscard]] int ClientPresentCount() const noexcept {
-        return client_present_count_.load(std::memory_order_relaxed);
-    }
+    /// Map PhastDeviceType to the kWireDeviceType byte (link->Subnet field).
+    static std::uint8_t WireTypeFor(panja::PhastDeviceType t) noexcept;
 
-    /// Number of MCU_PRESENT packets sent since Start().
-    [[nodiscard]] int McuPresentSentCount() const noexcept {
-        return mcu_present_sent_count_.load(std::memory_order_relaxed);
-    }
+    // Import PacketType into scope for callers using BuildPhastPayload
+    using PacketType = panja::PacketType;
 
 private:
-    // -----------------------------------------------------------------------
-    // Internal helpers (Linux-only implementations)
-    // -----------------------------------------------------------------------
+    std::string                    iface_;
+    std::vector<SimulatedDevice>   devices_;
+    std::vector<SimDeviceState>    states_;   ///< Per-device mutable state
 
-#if defined(__linux__)
+    std::atomic<bool>   running_{false};
+    std::thread         thread_;
+    int                 fd_{-1};
+
+    std::uint8_t        src_mac_[6]{0x02, 0x00, 0x00, 0x00, 0xde, 0xad};
+
+    // ---- Test-observation counters ----
+    std::atomic<int>    mcu_present_count_{0};
+    std::atomic<int>    client_present_count_{0};
+    std::atomic<int>    device_event_count_{0};
+
+    // ---- Timer state ----
+    using Clock     = std::chrono::steady_clock;
+    using TimePoint = Clock::time_point;
+
+    TimePoint           last_relay_at_{};    ///< Last RL8 GetState emit
+    TimePoint           last_key_at_{};      ///< Last IMS KeyState emit
+    TimePoint           last_audio_at_{};    ///< Last AS16 Settings emit
+
+    static constexpr std::chrono::seconds kRelayInterval{5};
+    static constexpr std::chrono::seconds kKeyInterval{10};
+    static constexpr std::chrono::seconds kAudioInterval{8};
+
+    // ---- Private implementation ----
     void RunLoop();
     void SendMcuPresent();
     void AnnounceDevices();
-    static std::vector<uint8_t> BuildPhastPayload(
-        PacketType               pkt_type,
-        std::span<const uint8_t> body);
-#endif
+    void EmitPeriodicEvents();
+    void EmitRL8State(std::size_t devIdx);
+    void EmitIMSKeyState(std::size_t devIdx);
+    void EmitAS16Settings(std::size_t devIdx);
 
-    // -----------------------------------------------------------------------
-    // Configuration
-    // -----------------------------------------------------------------------
-    std::string                  iface_;
-    std::vector<SimulatedDevice> devices_;
+    /// Handle an inbound SendMessage payload (SetState / SwitchChannel).
+    void HandleInboundMessage(std::span<const std::uint8_t> body);
 
-    // Stable MAC / socket numbers used for the simulated MCU.
-    // "PANJA" — locally-administered unicast MAC.
-    std::array<uint8_t, 6> src_mac_{0x02, 0x50, 0x41, 0x4e, 0x4a, 0x41};
-
-    // Destination IPX port for all MCU communication.
-    static constexpr uint16_t kSimSocket = 0x1111;  // PANJA_PORT
-
-    // -----------------------------------------------------------------------
-    // Runtime state (populated by Start())
-    // -----------------------------------------------------------------------
-    int             fd_{-1};       ///< Raw AF_PACKET socket fd (Linux only).
-    std::thread     thread_;
-    std::atomic<bool> running_{false};
-
-    // Statistics (updated by simulator thread, read by test thread after Stop).
-    std::atomic<int> client_present_count_{0};
-    std::atomic<int> mcu_present_sent_count_{0};
+    /// Send a raw AF_PACKET frame carrying the given PHAST payload.
+    void SendDeviceEvent(std::size_t             devIdx,
+                         std::uint8_t            functionCode,
+                         std::span<const std::uint8_t> data);
 };
 
-}  // namespace panja::test
+// Inline accessors
+inline int PanjaSimulator::McuPresentCount()    const noexcept { return mcu_present_count_.load(std::memory_order_relaxed); }
+inline int PanjaSimulator::ClientPresentCount() const noexcept { return client_present_count_.load(std::memory_order_relaxed); }
+inline int PanjaSimulator::DeviceEventCount()   const noexcept { return device_event_count_.load(std::memory_order_relaxed); }

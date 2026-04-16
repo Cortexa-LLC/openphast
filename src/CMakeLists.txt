@@ -33,3 +33,41 @@ target_link_libraries(panja-bridge
     PRIVATE
         panja-bridge-lib
 )
+
+# ---------------------------------------------------------------------------
+# panja-sim — standalone simulator binary
+# Reuses the PanjaSimulator library from tests/simulator/ so the same code
+# is exercised by unit/integration tests and by the binary.
+# ---------------------------------------------------------------------------
+add_executable(panja-sim
+    simulator/main.cpp
+)
+
+target_include_directories(panja-sim
+    PRIVATE
+        ${CMAKE_SOURCE_DIR}/src       # panja/... headers
+        ${CMAKE_SOURCE_DIR}/tests     # simulator/panja_simulator.h
+)
+
+# panja-sim depends on panja-simulator (built in tests/) — only when
+# BUILD_TESTING is ON.  If testing is off we compile the simulator sources
+# directly into the binary so the simulator remains usable standalone.
+if(BUILD_TESTING)
+    target_link_libraries(panja-sim
+        PRIVATE
+            panja-simulator   # provides libpanja-simulator.a
+            panja-bridge-lib  # transitive via panja-simulator, but explicit
+            panja_warnings
+    )
+else()
+    # Compile simulator sources directly when tests are disabled.
+    target_sources(panja-sim PRIVATE
+        ${CMAKE_SOURCE_DIR}/tests/simulator/panja_simulator.cpp
+    )
+    target_link_libraries(panja-sim
+        PRIVATE
+            panja-bridge-lib
+            panja_warnings
+    )
+endif()
+
