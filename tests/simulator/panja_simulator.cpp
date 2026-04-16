@@ -9,6 +9,8 @@
 
 #include "simulator/panja_simulator.h"
 
+#include "panja/constants.h"
+
 #include <cstring>
 #include <stdexcept>
 
@@ -67,10 +69,10 @@ uint8_t PanjaSimulator::WireTypeFor(PhastDeviceType) noexcept {
 // ---------------------------------------------------------------------------
 // Wire constants (must match IpxSocket / PanjaBridge expectations)
 // ---------------------------------------------------------------------------
-static constexpr uint16_t PANJA_PORT     = 0x1111;
+// Use panja::PANJA_PORT from constants.h (included via panja_simulator.h →
+// device_types.h → indirectly, or directly via the include above).
+// Do NOT redefine here — causes ambiguity with 'using namespace panja'.
 static constexpr uint8_t  kBroadcastMac[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-// A second MAC for our simulated client socket (different from src_mac_)
-static constexpr uint8_t  kSimSocket[6]    = {0x02, 0x00, 0x00, 0x00, 0xca, 0xfe};
 
 // ---------------------------------------------------------------------------
 // Little-endian / big-endian helpers
@@ -263,7 +265,6 @@ void PanjaSimulator::AnnounceDevices() {
         ver.DeviceType  = static_cast<uint8_t>(dev.type);
         ver.Subnet      = dev.subnet;
         ver.Node        = dev.node;
-        ver.Channel     = 0;
 
         send_msg.MessageLength = static_cast<uint8_t>(
             sizeof(PhastLinkPacket) +

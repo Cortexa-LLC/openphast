@@ -16,8 +16,10 @@ build_*/
 CMakeCache.txt
 CMakeFiles/
 
-# Test and tooling directories (not needed inside the builder stage)
-tests/
+# Test executables and unit/integration test sources not needed in Docker build.
+# tests/simulator/ IS needed — panja-sim links against it when BUILD_TESTING=OFF.
+tests/unit/
+tests/integration/
 test_detail.json
 sonar-project.properties
 sonar.env

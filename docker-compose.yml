@@ -2,18 +2,64 @@
 # docker-compose.yml — panja-bridge + Home Assistant integration stack
 #
 # Usage:
-#   docker-compose up --build
+#   Simulation (Mac / any host — uses loopback, no real hardware needed):
+#     docker-compose --profile sim up --build
+#
+#   Production (Linux host on same LAN as Panja MCU):
+#     PANJA_IFACE=eth0 PANJA_MAC=AA:BB:CC:DD:EE:FF docker-compose up --build
 #
 # Services:
+#   panja-sim     — PHAST MCU simulator (profile: sim)
 #   panja-bridge  — C++ daemon (CAP_NET_RAW, network_mode: host)
 #   homeassistant — Official HA image with panja_bridge custom component
 #
 # After startup:
 #   Home Assistant UI: http://localhost:8123
 #   panja-bridge TCP:  localhost:4196
+#
+# Environment variables:
+#   PANJA_IFACE   Network interface (default: lo for simulation, use eth0 for production)
+#   PANJA_MAC     Host MAC address  (default: 02:00:00:00:00:01 for simulation)
+#   SIM_DEVICES   Devices for panja-sim (default: RL8:1:1,IMS:1:2,AS16:1:3)
 # =============================================================================
 
 services:
+
+  # ---------------------------------------------------------------------------
+  # panja-sim — PHAST MCU simulator (simulation profile only)
+  #
+  # Emits periodic device state-change events over AF_PACKET on loopback:
+  #   RL8 relay GetState  every ~5 s
+  #   IMS keypad KeyState every ~10 s
+  #   AS16 audio Settings every ~8 s
+  # ---------------------------------------------------------------------------
+  panja-sim:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime-sim
+    container_name: panja-sim
+    profiles: [sim]
+
+    # Share panja-bridge's network namespace so AF_PACKET packets sent on lo
+    # by panja-sim are visible to panja-bridge (same netns = same lo).
+    network_mode: "service:panja-bridge"
+    cap_add:
+      - NET_RAW
+
+    environment:
+      SIM_IFACE:   ${PANJA_IFACE:-lo}
+      SIM_DEVICES: ${SIM_DEVICES:-RL8:1:1,IMS:1:2,AS16:1:3}
+
+    command: ["--iface", "${PANJA_IFACE:-lo}", "--devices", "${SIM_DEVICES:-RL8:1:1,IMS:1:2,AS16:1:3}"]
+
+    restart: unless-stopped
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
 
   # ---------------------------------------------------------------------------
   # panja-bridge daemon
@@ -25,23 +71,27 @@ services:
       target: runtime
     container_name: panja-bridge
 
-    # AF_PACKET raw sockets require access to the host network stack.
-    # network_mode: host is the only way to receive raw Ethernet frames
-    # without a MACVLAN shim; it also means the TCP server is immediately
-    # reachable at localhost:4196 from the HA container (also on host net).
-    network_mode: host
-
+    # AF_PACKET raw sockets need CAP_NET_RAW.  In simulation mode we only
+    # capture on the container's own lo, so bridge networking is sufficient.
+    # panja-sim uses network_mode: "service:panja-bridge" to share this
+    # namespace, ensuring its AF_PACKET writes on lo are visible here.
+    #
+    # For production Linux (real hardware): switch to network_mode: host and
+    # set PANJA_IFACE=eth0 so AF_PACKET can capture real Ethernet frames.
     cap_add:
       - NET_RAW
 
-    # Override CMD to specify the Ethernet interface and MAC.
-    # Set PANJA_IFACE and PANJA_MAC environment variables, or edit directly.
+    ports:
+      - "4196:4196"
+
+    # Interface defaults to lo (simulation on Mac).
+    # For production set PANJA_IFACE=eth0 and PANJA_MAC=<real MAC>.
     environment:
-      PANJA_IFACE: ${PANJA_IFACE:-eth0}
-      PANJA_MAC:   ${PANJA_MAC:-00:00:00:00:00:00}
+      PANJA_IFACE: ${PANJA_IFACE:-lo}
+      PANJA_MAC:   ${PANJA_MAC:-02:00:00:00:00:01}
 
     # Bridge arguments: <interface> <host-mac> <tcp-addr> <tcp-port>
-    command: ["sh", "-c", "/usr/local/bin/panja-bridge $$PANJA_IFACE $$PANJA_MAC 0.0.0.0 4196"]
+    command: ["${PANJA_IFACE:-lo}", "${PANJA_MAC:-02:00:00:00:00:01}", "0.0.0.0", "4196"]
 
     restart: unless-stopped
 
@@ -58,8 +108,14 @@ services:
     image: ghcr.io/home-assistant/home-assistant:stable
     container_name: homeassistant
 
-    # Host networking so HA can reach panja-bridge on localhost:4196
-    network_mode: host
+    # On macOS, network_mode: host binds to the Docker VM — not the Mac host —
+    # so the HA UI at :8123 is unreachable from the browser.  Use bridge
+    # networking + explicit port mapping instead.
+    #
+    # panja-bridge and panja-sim still use network_mode: host (AF_PACKET
+    # requirement).  HA reaches them via host.docker.internal:4196.
+    ports:
+      - "8123:8123"
 
     privileged: false
 
@@ -76,6 +132,10 @@ services:
 
     environment:
       TZ: America/Chicago
+      # panja-bridge listens on the Docker VM host; reach it from within HA
+      # container via the Docker Desktop magic DNS name.
+      PANJA_BRIDGE_HOST: host.docker.internal
+      PANJA_BRIDGE_PORT: "4196"
 
     restart: unless-stopped
 

@@ -18,11 +18,21 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
-        cmake \
         clang \
         clang-tidy \
         git \
         ca-certificates \
+        curl \
+        gpg \
+    && rm -rf /var/lib/apt/lists/*
+
+# Ubuntu 22.04 ships cmake 3.22; project requires 3.25+. Install from Kitware APT.
+RUN curl -fsSL https://apt.kitware.com/keys/kitware-archive-latest.asc \
+        | gpg --dearmor -o /usr/share/keyrings/kitware-archive-keyring.gpg \
+    && echo 'deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main' \
+        > /etc/apt/sources.list.d/kitware.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends cmake \
     && rm -rf /var/lib/apt/lists/*
 
 # Use clang as the default C/C++ compiler
@@ -34,6 +44,9 @@ WORKDIR /src
 # Copy CMake configuration and source
 COPY CMakeLists.txt ./
 COPY src/ ./src/
+# Simulator sources needed by panja-sim even when BUILD_TESTING=OFF
+# (src/CMakeLists.txt compiles them directly into the binary in that case)
+COPY tests/simulator/ ./tests/simulator/
 
 # Configure — tests disabled to keep build fast and avoid GoogleTest network fetch
 RUN cmake -B build \
@@ -47,11 +60,10 @@ RUN cmake -B build \
 RUN cmake --build build --config Release -- -j"$(nproc)"
 
 # ---------------------------------------------------------------------------
-# Stage 2: runtime
+# Stage 2: runtime — panja-bridge daemon only
 # ---------------------------------------------------------------------------
 FROM ubuntu:22.04 AS runtime
 
-# Minimal runtime dependencies (libstdc++ is covered by g++ base libs)
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libstdc++6 \
         libgcc-s1 \
@@ -60,10 +72,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /src/build/bin/panja-bridge /usr/local/bin/panja-bridge
 
-# Expose default TCP port used by the bridge (HA connects here)
 EXPOSE 4196
 
-# Default entrypoint; override CMD arguments in docker-compose or at runtime.
-# Usage: panja-bridge <interface> <host-mac> [<tcp-addr> [<tcp-port>]]
 ENTRYPOINT ["/usr/local/bin/panja-bridge"]
-CMD ["eth0", "00:00:00:00:00:00", "0.0.0.0", "4196"]
+CMD ["lo", "02:00:00:00:00:01", "0.0.0.0", "4196"]
+
+# ---------------------------------------------------------------------------
+# Stage 3: runtime-sim — panja-sim simulator binary only
+# ---------------------------------------------------------------------------
+FROM ubuntu:22.04 AS runtime-sim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libstdc++6 \
+        libgcc-s1 \
+        iproute2 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/build/bin/panja-sim /usr/local/bin/panja-sim
+
+ENTRYPOINT ["/usr/local/bin/panja-sim"]
+CMD ["--iface", "lo", "--devices", "RL8:1:1,IMS:1:2,AS16:1:3"]

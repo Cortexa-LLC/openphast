@@ -83,7 +83,7 @@ if(MSVC)
 else()
     target_compile_options(panja_warnings INTERFACE
         -Wall -Wextra -Wpedantic -Werror
-        $<$<CXX_COMPILER_ID:AppleClang,Clang>:-Wno-character-conversion>
+        $<$<CXX_COMPILER_ID:AppleClang>:-Wno-character-conversion>
     )
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         target_compile_options(panja_warnings INTERFACE
