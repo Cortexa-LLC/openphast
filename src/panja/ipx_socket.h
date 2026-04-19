@@ -30,8 +30,8 @@ namespace panja {
 ///
 /// Usage:
 /// @code
-///   IpxSocket sock("eth0", panja::PANJA_PORT);
-///   sock.SendFrame(dest_mac, panja::PANJA_PORT, payload);
+///   IpxSocket sock("eth0", panja::kPanjaPort);
+///   sock.SendFrame(dest_mac, panja::kPanjaPort, payload);
 ///
 ///   // integrate into poll() loop:
 ///   struct pollfd pfd{ sock.GetFd(), POLLIN, 0 };
@@ -57,6 +57,7 @@ public:
     explicit IpxSocket(std::string_view interface_name, uint16_t src_socket);
 
     /// Closes the underlying file descriptor.
+    // NOLINTNEXTLINE(performance-trivially-destructible) -- fd_ cleanup required on Linux
     ~IpxSocket();
 
     // Non-copyable, movable

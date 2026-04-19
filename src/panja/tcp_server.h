@@ -57,6 +57,19 @@ public:
     /// Only one callback is supported; a second call overwrites the first.
     void SetMessageCallback(MessageCallback cb);
 
+    /// Register a callback invoked whenever a new client is accepted.
+    /// The callback receives the file descriptor of the new client so the
+    /// caller can send replay / welcome messages directly to that client.
+    /// Only one callback is supported; a second call overwrites the first.
+    using NewClientCallback = std::function<void(int fd)>;
+    void SetNewClientCallback(NewClientCallback cb);
+
+    /// Send msg to a single client identified by fd.  Useful for replaying
+    /// state to a newly-connected client without broadcasting to all clients.
+    /// Returns false if the send fails; the socket will be cleaned up on the
+    /// next Poll().
+    bool SendTo(int fd, const Message& msg);
+
     // -----------------------------------------------------------------------
     // Event loop integration
     // -----------------------------------------------------------------------
@@ -97,13 +110,14 @@ private:
     // -----------------------------------------------------------------------
     struct Client {
         int         fd{-1};
-        std::string recv_buf{};
+        std::string recv_buf;
     };
 
     int                    listen_fd_{-1};
     uint16_t               port_{0};
-    std::vector<Client>    clients_{};
-    MessageCallback        callback_{};
+    std::vector<Client>    clients_;
+    MessageCallback        callback_;
+    NewClientCallback      new_client_callback_;
 };
 
 } // namespace panja

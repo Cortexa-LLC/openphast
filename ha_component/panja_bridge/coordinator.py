@@ -7,23 +7,32 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 
 from .const import (
+    CONF_DISCOVERED_DEVICES,
     DEFAULT_PORT,
+    DEVICE_MODEL_NAMES,
+    MSG_TYPE_ACK,
+    MSG_TYPE_ANNOUNCE,
     MSG_TYPE_EVENT,
     MSG_TYPE_SUBSCRIBE,
-    MSG_TYPE_ACK,
-    RECONNECT_INTERVAL_MIN,
     RECONNECT_INTERVAL_MAX,
+    RECONNECT_INTERVAL_MIN,
 )
+from .device_names import lookup_by_node
 
 _LOGGER = logging.getLogger(__name__)
 
 # Type alias: (device_type, node_id) → list of subscriber callbacks
 DeviceKey = tuple[int, int]
 EventCallback = Callable[[dict[str, Any]], None]
+
+# Discovery callback receives a synthetic announce-like dict:
+#   {"type": "announce", "device_type": int, "subnet": int, "node_id": int}
+DiscoveryCallback = Callable[[dict[str, Any]], None]
 
 
 class PanjaBridgeCoordinator:
@@ -32,14 +41,37 @@ class PanjaBridgeCoordinator:
     Entities register callbacks keyed by (device_type, node_id).  When the
     connection drops, the coordinator reconnects with exponential back-off and
     re-issues the ``subscribe`` message.
+
+    Dynamic device discovery:
+      - Announce messages (type="announce") are dispatched to discovery
+        listeners registered via :meth:`async_register_discovery`.
+      - Discovered devices are persisted in the config entry options under
+        ``CONF_DISCOVERED_DEVICES`` so they survive HA restarts.
+      - On reconnect the coordinator re-emits synthetic announce events for
+        all already-known devices so platforms can re-register their entities.
     """
 
-    def __init__(self, hass: HomeAssistant, host: str, port: int = DEFAULT_PORT) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        host: str,
+        port: int = DEFAULT_PORT,
+    ) -> None:
         self.hass = hass
         self.host = host
         self.port = port
+        self._entry = entry
 
         self._callbacks: dict[DeviceKey, list[EventCallback]] = {}
+        self._discovery_callbacks: list[DiscoveryCallback] = []
+
+        # In-memory set of discovered devices: each entry is a dict with
+        # keys device_type, subnet, node_id.
+        self._discovered_devices: list[dict[str, Any]] = list(
+            entry.options.get(CONF_DISCOVERED_DEVICES, [])
+        )
+
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._read_task: asyncio.Task | None = None
@@ -48,7 +80,7 @@ class PanjaBridgeCoordinator:
         self._stopping = False
 
     # ------------------------------------------------------------------
-    # Public API
+    # Public API – lifecycle
     # ------------------------------------------------------------------
 
     async def async_start(self) -> None:
@@ -67,6 +99,10 @@ class PanjaBridgeCoordinator:
                 pass
         await self._async_close()
 
+    # ------------------------------------------------------------------
+    # Public API – event subscription (per device)
+    # ------------------------------------------------------------------
+
     @callback
     def async_register(self, device_type: int, node_id: int, cb: EventCallback) -> None:
         """Register *cb* to be called when an event for (device_type, node_id) arrives."""
@@ -83,8 +119,44 @@ class PanjaBridgeCoordinator:
         except ValueError:
             pass
 
-    async def async_send_command(self, device_type: int, node_id: int,
-                                  function_code: int, data: list[int]) -> None:
+    # ------------------------------------------------------------------
+    # Public API – discovery subscription
+    # ------------------------------------------------------------------
+
+    @callback
+    def async_register_discovery(self, cb: DiscoveryCallback) -> None:
+        """Register *cb* to be called when a new device is announced.
+
+        The callback receives a dict:
+          {"type": "announce", "device_type": int, "subnet": int, "node_id": int}
+
+        The coordinator immediately replays all already-known devices so the
+        caller sees them without waiting for the next connection cycle.
+        """
+        self._discovery_callbacks.append(cb)
+        # Replay already-discovered devices
+        for device in self._discovered_devices:
+            self.hass.loop.call_soon_threadsafe(cb, dict(device))
+
+    @callback
+    def async_unregister_discovery(self, cb: DiscoveryCallback) -> None:
+        """Remove a previously registered discovery callback."""
+        try:
+            self._discovery_callbacks.remove(cb)
+        except ValueError:
+            pass
+
+    # ------------------------------------------------------------------
+    # Public API – commands
+    # ------------------------------------------------------------------
+
+    async def async_send_command(
+        self,
+        device_type: int,
+        node_id: int,
+        function_code: int,
+        data: list[int],
+    ) -> None:
         """Send a command JSON message to the daemon."""
         msg = {
             "type": "command",
@@ -108,7 +180,10 @@ class PanjaBridgeCoordinator:
         except OSError as exc:
             _LOGGER.warning(
                 "panja_bridge: cannot connect to %s:%d – %s; retry in %.0fs",
-                self.host, self.port, exc, self._reconnect_delay,
+                self.host,
+                self.port,
+                exc,
+                self._reconnect_delay,
             )
             self._schedule_reconnect()
             return
@@ -119,6 +194,11 @@ class PanjaBridgeCoordinator:
 
         # Tell the daemon what devices we care about
         await self._async_send_subscribe()
+
+        # Re-emit synthetic announce events for all persisted devices so that
+        # platforms which registered their discovery listener before the
+        # (re)connect can recreate their entities.
+        await self._async_replay_discovered_devices()
 
         # Start background read loop
         self._read_task = self.hass.loop.create_task(self._async_read_loop())
@@ -160,6 +240,20 @@ class PanjaBridgeCoordinator:
         msg = {"type": MSG_TYPE_SUBSCRIBE, "devices": devices}
         await self._async_send(msg)
 
+    async def _async_replay_discovered_devices(self) -> None:
+        """Re-emit synthetic announce events for all persisted devices.
+
+        Called after (re)connect so platforms that have already registered
+        their discovery listener re-receive the announce and re-create
+        entities if needed.  Platforms are responsible for de-duplicating
+        (i.e., not adding the same entity twice).
+        """
+        for device in list(self._discovered_devices):
+            announce = dict(device)
+            announce["type"] = MSG_TYPE_ANNOUNCE
+            for cb in list(self._discovery_callbacks):
+                self.hass.loop.call_soon_threadsafe(cb, announce)
+
     async def _async_read_loop(self) -> None:
         """Read newline-delimited JSON from the daemon and dispatch events."""
         assert self._reader is not None
@@ -180,7 +274,7 @@ class PanjaBridgeCoordinator:
             await self._handle_disconnect()
 
     async def _async_dispatch(self, raw: str) -> None:
-        """Parse one JSON line and invoke the matching entity callbacks."""
+        """Parse one JSON line and dispatch to entity callbacks or discovery."""
         if not raw:
             return
         try:
@@ -190,8 +284,14 @@ class PanjaBridgeCoordinator:
             return
 
         msg_type = msg.get("type")
+
         if msg_type == MSG_TYPE_ACK:
             return
+
+        if msg_type == MSG_TYPE_ANNOUNCE:
+            await self._async_handle_announce(msg)
+            return
+
         if msg_type != MSG_TYPE_EVENT:
             _LOGGER.debug("panja_bridge: unknown message type %r", msg_type)
             return
@@ -206,6 +306,91 @@ class PanjaBridgeCoordinator:
         for cb in list(self._callbacks.get(key, [])):
             self.hass.loop.call_soon_threadsafe(cb, msg)
 
+    async def _async_handle_announce(self, msg: dict[str, Any]) -> None:
+        """Handle an announce message from the bridge.
+
+        Persists the device if not already known, then notifies all discovery
+        listeners.
+
+        Expected message format:
+          {"type": "announce", "device_type": int, "subnet": int, "node_id": int}
+        """
+        device_type = msg.get("device_type")
+        subnet = msg.get("subnet")
+        node_id = msg.get("node_id")
+
+        if device_type is None or node_id is None:
+            _LOGGER.debug("panja_bridge: announce missing fields: %r", msg)
+            return
+
+        # Use subnet=1 as the default when not provided
+        if subnet is None:
+            subnet = 1
+
+        device_type = int(device_type)
+        subnet = int(subnet)
+        node_id = int(node_id)
+
+        if device_type not in DEVICE_MODEL_NAMES:
+            _LOGGER.debug(
+                "panja_bridge: announce for unknown device_type %d – ignoring",
+                device_type,
+            )
+            return
+
+        # Check if this device is already known
+        already_known = any(
+            d["device_type"] == device_type
+            and d["subnet"] == subnet
+            and d["node_id"] == node_id
+            for d in self._discovered_devices
+        )
+
+        if not already_known:
+            device_record: dict[str, Any] = {
+                "device_type": device_type,
+                "subnet": subnet,
+                "node_id": node_id,
+            }
+            self._discovered_devices.append(device_record)
+            await self._async_persist_devices()
+
+            # Enrich log with human-readable name from device cache
+            cache_entry = lookup_by_node(subnet, node_id)
+            device_label = (
+                cache_entry.get("name")
+                if cache_entry
+                else f"subnet={subnet} node_id={node_id}"
+            )
+            area_label = cache_entry.get("area", "—") if cache_entry else "—"
+            _LOGGER.info(
+                "panja_bridge: discovered new device type=%d (%s) subnet=%d node_id=%d"
+                " — %r (area: %s)",
+                device_type,
+                DEVICE_MODEL_NAMES.get(device_type, "unknown"),
+                subnet,
+                node_id,
+                device_label,
+                area_label,
+            )
+
+        # Notify all discovery listeners (even for already-known devices so
+        # platforms that restarted mid-session can catch up)
+        announce = {
+            "type": MSG_TYPE_ANNOUNCE,
+            "device_type": device_type,
+            "subnet": subnet,
+            "node_id": node_id,
+        }
+        for cb in list(self._discovery_callbacks):
+            self.hass.loop.call_soon_threadsafe(cb, announce)
+
+    async def _async_persist_devices(self) -> None:
+        """Persist the current discovered device list to config entry options."""
+        new_options = dict(self._entry.options)
+        new_options[CONF_DISCOVERED_DEVICES] = list(self._discovered_devices)
+        self.hass.config_entries.async_update_entry(self._entry, options=new_options)
+
     async def _handle_disconnect(self) -> None:
         """Triggered on unexpected disconnect; initiates reconnect loop."""
         await self._async_close()
@@ -217,9 +402,13 @@ class PanjaBridgeCoordinator:
         delay = self._reconnect_delay
         _LOGGER.info("panja_bridge: reconnecting in %.0fs", delay)
         async_call_later(self.hass, delay, self._async_reconnect_cb)
-        self._reconnect_delay = min(self._reconnect_delay * 2, RECONNECT_INTERVAL_MAX)
+        # Exponential back-off, capped at RECONNECT_INTERVAL_MAX
+        self._reconnect_delay = min(
+            self._reconnect_delay * 2, RECONNECT_INTERVAL_MAX
+        )
 
     @callback
     def _async_reconnect_cb(self, _now: Any) -> None:
-        """Callback fired by async_call_later to trigger reconnect."""
-        self.hass.loop.create_task(self._async_connect())
+        """Callback from async_call_later that kicks off a reconnect."""
+        if not self._stopping:
+            self.hass.loop.create_task(self._async_connect())

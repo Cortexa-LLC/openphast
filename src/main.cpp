@@ -28,7 +28,9 @@
 // Global stop flag — set by the signal handler.
 // ---------------------------------------------------------------------------
 
-static panja::PanjaBridge* g_bridge = nullptr;
+namespace {
+panja::PanjaBridge* g_bridge = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+} // namespace
 
 static void signal_handler(int /*signum*/) noexcept {
     if (g_bridge) {
@@ -117,6 +119,10 @@ int main(int argc, char* argv[]) {
     } catch (const std::exception& ex) {
         g_bridge = nullptr;
         std::cerr << "panja-bridge: fatal error: " << ex.what() << "\n";
+        return EXIT_FAILURE;
+    } catch (...) {
+        g_bridge = nullptr;
+        std::cerr << "panja-bridge: unknown fatal error\n";
         return EXIT_FAILURE;
     }
 }

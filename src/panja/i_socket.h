@@ -17,6 +17,11 @@ namespace panja {
 /// Abstract interface for sending raw bytes over the Panja network.
 class ISocket {
 public:
+    ISocket() = default;
+    ISocket(const ISocket&) = delete;
+    ISocket& operator=(const ISocket&) = delete;
+    ISocket(ISocket&&) = delete;
+    ISocket& operator=(ISocket&&) = delete;
     virtual ~ISocket() = default;
 
     /// Send raw PHAST payload bytes to the MCU broadcast address.

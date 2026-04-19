@@ -1,11 +1,11 @@
-"""Tests for PanjaAudioZone (media_player platform)."""
+"""Tests for PanjaAudioSwitcher (media_player platform)."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from panja_bridge.media_player import PanjaAudioZone
+from panja_bridge.media_player import PanjaAudioSwitcher
 from panja_bridge.const import (
     DEVICE_TYPE_AS8,
     DEVICE_TYPE_AS16,
@@ -29,19 +29,10 @@ def make_coordinator(send_calls: list) -> MagicMock:
     return coord
 
 
-def make_zone(coord, device_type=DEVICE_TYPE_AS8, node_id=1, zone=0,
-              source_list=None) -> PanjaAudioZone:
-    if source_list is None:
-        source_list = ["Radio", "CD", "TV", "AUX"]
-    return PanjaAudioZone(
-        coordinator=coord,
-        device_type=device_type,
-        node_id=node_id,
-        zone=zone,
-        name=f"Test Zone {node_id}/{zone}",
-        unique_id=f"test_{device_type}_{node_id}_{zone}",
-        source_list=source_list,
-    )
+def make_zone(coord, device_type=DEVICE_TYPE_AS8, node_id=1) -> PanjaAudioSwitcher:
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    return PanjaAudioSwitcher(coord, entry, device_type, 1, node_id)
 
 
 # ---------------------------------------------------------------------------
@@ -78,10 +69,10 @@ def test_zone_handles_settings_event():
     """Settings event should update source, volume, and mute state."""
     sends = []
     coord = make_coordinator(sends)
-    zone = make_zone(coord, source_list=["Radio", "CD", "TV", "AUX"])
+    zone = make_zone(coord)
     zone.async_write_ha_state = MagicMock()
 
-    # zone=0, source=2 (TV), volume=128 (≈0.50), muted=0
+    # data layout: [zone, source_idx, volume_0_255, muted_0_1]
     msg = {
         "type": MSG_TYPE_EVENT,
         "device_type": DEVICE_TYPE_AS8,
@@ -91,7 +82,7 @@ def test_zone_handles_settings_event():
     }
     zone._handle_event(msg)
 
-    assert zone.source == "TV"
+    assert zone.source == "Source 2"
     assert abs(zone.volume_level - (128 / 255.0)) < 0.01
     assert zone.is_volume_muted is False
     zone.async_write_ha_state.assert_called_once()
@@ -108,18 +99,18 @@ def test_zone_handles_muted_event():
         "device_type": DEVICE_TYPE_AS8,
         "node_id": 1,
         "function": AS_FUNCTION_SETTINGS,
-        "data": [0, 0, 100, 1],   # muted=1
+        "data": [0, 0, 100, 1],
     }
     zone._handle_event(msg)
 
     assert zone.is_volume_muted is True
 
 
-def test_zone_ignores_wrong_zone():
-    """Events for a different zone should be ignored."""
+def test_zone_ignores_short_data():
+    """Events with fewer than 4 data bytes should be ignored."""
     sends = []
     coord = make_coordinator(sends)
-    zone = make_zone(coord, zone=2)
+    zone = make_zone(coord)
     zone.async_write_ha_state = MagicMock()
 
     msg = {
@@ -127,11 +118,10 @@ def test_zone_ignores_wrong_zone():
         "device_type": DEVICE_TYPE_AS8,
         "node_id": 1,
         "function": AS_FUNCTION_SETTINGS,
-        "data": [5, 0, 100, 0],   # zone 5, not 2
+        "data": [0, 1],  # only 2 bytes, need 4
     }
     zone._handle_event(msg)
 
-    assert zone.source is None  # unchanged
     zone.async_write_ha_state.assert_not_called()
 
 
@@ -157,9 +147,9 @@ def test_zone_ignores_wrong_function():
 async def test_zone_select_source():
     sends = []
     coord = make_coordinator(sends)
-    zone = make_zone(coord, source_list=["Radio", "CD", "TV"])
+    zone = make_zone(coord)
 
-    await zone.async_select_source("TV")
+    await zone.async_select_source("Source 2")
 
     assert sends == [(DEVICE_TYPE_AS8, 1, AS_FUNCTION_SWITCH_CHANNEL, [0, 2])]
 
@@ -168,7 +158,7 @@ async def test_zone_select_source():
 async def test_zone_select_unknown_source_does_not_send():
     sends = []
     coord = make_coordinator(sends)
-    zone = make_zone(coord, source_list=["Radio", "CD"])
+    zone = make_zone(coord)
 
     await zone.async_select_source("NonExistent")
 
@@ -186,8 +176,8 @@ async def test_zone_set_volume():
     assert len(sends) == 1
     dt, nid, fn, data = sends[0]
     assert fn == AS_FUNCTION_SET_VOLUME
-    assert data[0] == 0   # zone
-    assert data[1] == 127  # round(0.5 * 255) = 127
+    assert data[0] == 0        # zone
+    assert data[1] == 127      # round(0.5 * 255) = 127
 
 
 @pytest.mark.asyncio

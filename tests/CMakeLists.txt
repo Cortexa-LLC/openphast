@@ -12,6 +12,9 @@ add_executable(panja-bridge-tests
     unit/test_protocol.cpp
     unit/test_tcp_server.cpp
     unit/test_panja_bridge.cpp
+    unit/test_announce.cpp
+    unit/test_panja_sim_config.cpp
+    ${CMAKE_SOURCE_DIR}/src/simulator/sim_config.cpp
 )
 
 target_link_libraries(panja-bridge-tests
@@ -19,6 +22,13 @@ target_link_libraries(panja-bridge-tests
         panja-bridge-lib
         panja_warnings
         GTest::gtest_main
+        nlohmann_json::nlohmann_json
+)
+
+target_include_directories(panja-bridge-tests
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}   # so #include "simulator/panja_simulator.h" resolves
+        ${CMAKE_SOURCE_DIR}/src       # so #include "simulator/sim_config.h" resolves
 )
 
 # Automatically register test cases found by GoogleTest

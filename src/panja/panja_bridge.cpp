@@ -6,6 +6,7 @@
 #include "panja/panja_bridge.h"
 
 #include "panja/ipx_frame.h"
+#include "panja/protocol.h"
 
 #include <poll.h>
 
@@ -19,10 +20,10 @@ namespace panja {
 // ---------------------------------------------------------------------------
 
 PanjaBridge::PanjaBridge(const BridgeConfig& config)
-    : socket_{config.iface, PANJA_PORT}
+    : socket_{config.iface, kPanjaPort}
     , adapter_{socket_}
     , registry_{}
-    , port_{config.host_mac, adapter_, registry_}
+    , port_{config.host_mac, &adapter_, &registry_}
     , tcp_{}
 {
     // Wire IpxPort device-event callback → Broadcast to all HA clients.
@@ -33,6 +34,11 @@ PanjaBridge::PanjaBridge(const BridgeConfig& config)
     // Wire TcpServer message callback → forward commands to IpxPort.
     tcp_.SetMessageCallback([this](const Message& msg) {
         OnTcpMessage(msg);
+    });
+
+    // Wire TcpServer new-client callback → replay known devices to late joiners.
+    tcp_.SetNewClientCallback([this](int fd) {
+        OnNewClient(fd);
     });
 
     // Start the TCP server.
@@ -78,9 +84,7 @@ void PanjaBridge::Stop() noexcept {
 
 void PanjaBridge::PollIpxSocket(int timeout_ms) {
     // Use poll(2) to check if the raw socket is readable.
-    pollfd pfd{};
-    pfd.fd     = socket_.GetFd();
-    pfd.events = POLLIN;
+    pollfd pfd{.fd = socket_.GetFd(), .events = POLLIN, .revents = 0};
 
     const int rc = ::poll(&pfd, 1, timeout_ms);
     if (rc <= 0) {
@@ -125,6 +129,24 @@ void PanjaBridge::OnTcpMessage(const Message& msg) {
 
 void PanjaBridge::OnDeviceEvent(const Message& msg) {
     tcp_.Broadcast(msg);
+}
+
+// ---------------------------------------------------------------------------
+// OnNewClient — replay all known devices to a newly-connected HA client
+// ---------------------------------------------------------------------------
+
+void PanjaBridge::OnNewClient(int fd) {
+    for (const DeviceEntry& entry : registry_.All()) {
+        if (!entry.online) {
+            continue;  // Only replay online devices.
+        }
+        Message announce{};
+        announce.type        = MessageType::kAnnounce;
+        announce.device_type = static_cast<uint8_t>(entry.type);
+        announce.node_id     = entry.key.node;
+        announce.subnet      = entry.key.subnet;
+        tcp_.SendTo(fd, announce);
+    }
 }
 
 } // namespace panja

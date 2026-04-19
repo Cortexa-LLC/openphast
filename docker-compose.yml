@@ -20,7 +20,8 @@
 # Environment variables:
 #   PANJA_IFACE   Network interface (default: lo for simulation, use eth0 for production)
 #   PANJA_MAC     Host MAC address  (default: 02:00:00:00:00:01 for simulation)
-#   SIM_DEVICES   Devices for panja-sim (default: RL8:1:1,IMS:1:2,AS16:1:3)
+#   SIM_CONFIG    JSON config file for panja-sim (default: /sim/example.json)
+#   SIM_DEVICES   Override device list (comma-separated type:subnet:node, overrides SIM_CONFIG)
 # =============================================================================
 
 services:
@@ -47,11 +48,15 @@ services:
     cap_add:
       - NET_RAW
 
-    environment:
-      SIM_IFACE:   ${PANJA_IFACE:-lo}
-      SIM_DEVICES: ${SIM_DEVICES:-RL8:1:1,IMS:1:2,AS16:1:3}
+    volumes:
+      - ./sim:/sim:ro
 
-    command: ["--iface", "${PANJA_IFACE:-lo}", "--devices", "${SIM_DEVICES:-RL8:1:1,IMS:1:2,AS16:1:3}"]
+    environment:
+      SIM_IFACE: ${PANJA_IFACE:-lo}
+
+    # Load the full example device list from sim/example.json.
+    # To override with a custom device list, set SIM_CONFIG to a different JSON file path.
+    command: ["--iface", "${PANJA_IFACE:-lo}", "--config", "${SIM_CONFIG:-/sim/example.json}"]
 
     restart: unless-stopped
 

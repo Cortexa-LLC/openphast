@@ -1,0 +1,14 @@
+{
+  "comment": "Demo config — mirrors the built-in defaults (run with no --devices / --config flag).",
+  "iface": "lo",
+  "devices": [
+    { "type": "RL8",  "subnet": 1, "node": 1 },
+    { "type": "IMS",  "subnet": 1, "node": 2 },
+    { "type": "AS16", "subnet": 1, "node": 3 },
+    { "type": "DMS",  "subnet": 2, "node": 1 },
+    { "type": "MLC",  "subnet": 2, "node": 2 },
+    { "type": "MLC",  "subnet": 2, "node": 3 },
+    { "type": "MLC",  "subnet": 2, "node": 4 },
+    { "type": "MLC",  "subnet": 2, "node": 5 }
+  ]
+}

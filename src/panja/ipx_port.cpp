@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <ranges>
 #include <stdexcept>
 
 namespace panja {
@@ -19,10 +20,10 @@ namespace panja {
 // Construction
 // ---------------------------------------------------------------------------
 
-IpxPort::IpxPort(std::array<std::uint8_t, 6> hostMac,
-                 ISocket&                    socket,
-                 DeviceRegistry&             registry)
-    : hostMac_{hostMac}, socket_{socket}, registry_{registry} {}
+IpxPort::IpxPort(std::array<std::uint8_t, 6> host_mac,
+                 ISocket*                    socket,
+                 DeviceRegistry*             registry)
+    : host_mac_{host_mac}, socket_{socket}, registry_{registry} {}
 
 // ---------------------------------------------------------------------------
 // tick() — drives timers from the event loop
@@ -36,42 +37,42 @@ void IpxPort::Tick(std::chrono::steady_clock::time_point now) {
         // Start broadcasting immediately on first tick.
         state_ = PortState::Broadcasting;
         SendClientPresent();
-        lastBroadcastAt_ = now;
+        last_broadcast_at_ = now;
         break;
 
     case PortState::Broadcasting: {
-        auto elapsed = std::chrono::duration_cast<Ms>(now - lastBroadcastAt_).count();
+        auto elapsed = std::chrono::duration_cast<Ms>(now - last_broadcast_at_).count();
         if (elapsed >= kBroadcastIntervalMs) {
             SendClientPresent();
-            lastBroadcastAt_ = now;
+            last_broadcast_at_ = now;
         }
         break;
     }
 
     case PortState::Initialized: {
         // --- ACK timeout handling ---
-        if (ackPending_.has_value()) {
+        if (ack_pending_.has_value()) {
             auto elapsed =
-                std::chrono::duration_cast<Ms>(now - ackPending_->sentAt).count();
+                std::chrono::duration_cast<Ms>(now - ack_pending_->sent_at).count();
             if (elapsed >= kAckTimeoutMs) {
-                if (ackPending_->retriesLeft > 0) {
-                    --ackPending_->retriesLeft;
-                    socket_.Send(ackPending_->payload);
-                    ackPending_->sentAt = now;
+                if (ack_pending_->retries_left > 0) {
+                    --ack_pending_->retries_left;
+                    socket_->Send(ack_pending_->payload);
+                    ack_pending_->sent_at = now;
                 } else {
                     // All retries exhausted.
-                    ++timeoutCount_;
-                    ackPending_.reset();
+                    ++timeout_count_;
+                    ack_pending_.reset();
                 }
             }
         }
 
         // --- Heartbeat ---
-        auto hbElapsed =
-            std::chrono::duration_cast<Ms>(now - lastHeartbeatAt_).count();
-        if (hbElapsed >= kHeartbeatIntervalMs) {
+        auto hb_elapsed =
+            std::chrono::duration_cast<Ms>(now - last_heartbeat_at_).count();
+        if (hb_elapsed >= kHeartbeatIntervalMs) {
             SendHeartbeat();
-            lastHeartbeatAt_ = now;
+            last_heartbeat_at_ = now;
         }
         break;
     }
@@ -91,20 +92,23 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
     const auto* hdr = reinterpret_cast<const PacketHeader*>(payload.data());
     const auto  ptype = static_cast<PacketType>(hdr->PacketType);
 
-    const std::size_t bodyOffset = sizeof(PacketHeader);
-    const auto body = payload.subspan(bodyOffset);
+    const std::size_t body_offset = sizeof(PacketHeader);
+    const auto body = payload.subspan(body_offset);
 
     switch (ptype) {
-    case PacketType::McuPresent:
+    case PacketType::kMcuPresent:
         HandleMcuPresent(body);
         break;
-    case PacketType::DeviceOffline:
+    case PacketType::kDeviceOffline:
         HandleDeviceOffline(body);
         break;
-    case PacketType::AckMessage:
+    case PacketType::kAckMessage:
         HandleAckMessage(body);
         break;
-    case PacketType::SendMessage:
+    case PacketType::kLink:
+        HandleLinkMessage(body);
+        break;
+    case PacketType::kSendMessage:
         HandleSendMessage(body);
         break;
     default:
@@ -124,11 +128,9 @@ void IpxPort::HandleMcuPresent(std::span<const std::uint8_t> body) {
     const auto* mcu = reinterpret_cast<const PacketMcuPresent*>(body.data());
 
     // Store MCU address and port.
-    std::copy(mcu->McuAddress.id,
-              mcu->McuAddress.id + 6,
-              mcuAddress_.begin());
+    std::ranges::copy(mcu->McuAddress.id, mcu_address_.begin());
     // Port in packet is network byte order (big-endian).
-    mcuPort_ = static_cast<std::uint16_t>(
+    mcu_port_ = static_cast<std::uint16_t>(
         (static_cast<std::uint16_t>(mcu->Port >> 8) & 0x00ff) |
         (static_cast<std::uint16_t>(mcu->Port << 8) & 0xff00));
 
@@ -139,7 +141,7 @@ void IpxPort::HandleMcuPresent(std::span<const std::uint8_t> body) {
     SendMcuAck();
 
     // Start the heartbeat clock from now (no immediate send).
-    lastHeartbeatAt_ = std::chrono::steady_clock::now();
+    last_heartbeat_at_ = std::chrono::steady_clock::now();
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +155,7 @@ void IpxPort::HandleDeviceOffline(std::span<const std::uint8_t> body) {
 
     const auto* offline =
         reinterpret_cast<const PacketDeviceOffline*>(body.data());
-    registry_.MarkOffline({offline->Subnet, offline->Node});
+    registry_->MarkOffline({offline->Subnet, offline->Node});
 }
 
 // ---------------------------------------------------------------------------
@@ -166,12 +168,12 @@ void IpxPort::HandleAckMessage(std::span<const std::uint8_t> body) {
     // lives in the header already parsed by the caller.  However, we need
     // to re-examine the header here.
     //
-    // Simpler approach: clear ackPending_ on any inbound ACK_MESSAGE.
+    // Simpler approach: clear ack_pending_ on any inbound ACK_MESSAGE.
     // The protocol only allows one outstanding ACK at a time in the original
     // driver, so any ACK clears the pending slot.
     (void)body;
-    ackPending_.reset();
-    timeoutCount_ = 0;
+    ack_pending_.reset();
+    timeout_count_ = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -186,19 +188,19 @@ std::vector<std::uint8_t> IpxPort::BuildClientPresent() const {
     const auto total = static_cast<std::uint16_t>(sizeof(PacketHeader));
     hdr->Length = static_cast<ushort_t>((total >> 8) | (total << 8));  // htons
 
-    std::copy(hostMac_.begin(), hostMac_.end(), hdr->OriginAddress.id);
+    std::ranges::copy(host_mac_, hdr->OriginAddress.id);
 
     hdr->SequenceNumber    = 0;  // CLIENT_PRESENT never uses sequence numbers.
     hdr->AckSequenceNumber = 0;
     hdr->unknown           = 0;
-    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::ClientPresent);
+    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kClientPresent);
 
     return pkt;
 }
 
 std::vector<std::uint8_t> IpxPort::BuildMcuAck(
-    const std::array<std::uint8_t, 6>& mcuAddr,
-    std::uint16_t                      mcuPort) const
+    const std::array<std::uint8_t, 6>& mcu_addr,
+    std::uint16_t                      mcu_port) const
 {
     const std::size_t total = sizeof(PacketHeader) + sizeof(PacketMcuAck);
     std::vector<std::uint8_t> pkt(total, 0);
@@ -207,16 +209,16 @@ std::vector<std::uint8_t> IpxPort::BuildMcuAck(
     const auto len = static_cast<std::uint16_t>(total);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));  // htons
 
-    std::copy(hostMac_.begin(), hostMac_.end(), hdr->OriginAddress.id);
+    std::ranges::copy(host_mac_, hdr->OriginAddress.id);
     hdr->SequenceNumber    = 0;
     hdr->AckSequenceNumber = 0;
     hdr->unknown           = 0;
-    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::McuAck);
+    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kMcuAck);
 
     auto* ack = reinterpret_cast<PacketMcuAck*>(pkt.data() + sizeof(PacketHeader));
-    std::copy(mcuAddr.begin(), mcuAddr.end(), ack->McuAddress.id);
+    std::ranges::copy(mcu_addr, ack->McuAddress.id);
     // Store port in network byte order.
-    ack->Port = static_cast<ushort_t>((mcuPort >> 8) | (mcuPort << 8));
+    ack->Port = static_cast<ushort_t>((mcu_port >> 8) | (mcu_port << 8));
 
     return pkt;
 }
@@ -234,25 +236,25 @@ std::vector<std::uint8_t> IpxPort::BuildHeartbeat() const {
     const auto len = static_cast<std::uint16_t>(total);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));  // htons
 
-    std::copy(hostMac_.begin(), hostMac_.end(), hdr->OriginAddress.id);
-    const std::uint16_t seq = nextSeq_;  // Read only — does NOT advance.
+    std::ranges::copy(host_mac_, hdr->OriginAddress.id);
+    const std::uint16_t seq = next_seq_;  // Read only — does NOT advance.
     hdr->SequenceNumber    = static_cast<ushort_t>((seq >> 8) | (seq << 8));
     hdr->AckSequenceNumber = 0;
     hdr->unknown           = 0;
-    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::SendMessage);
+    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kSendMessage);
 
     auto* send = reinterpret_cast<PacketSendMessage*>(
         pkt.data() + sizeof(PacketHeader));
-    send->Priority      = DEFAULT_PRIORITY;
+    send->Priority      = kDefaultPriority;
     send->MessageLength = static_cast<std::uint8_t>(sizeof(PhastSimplePacket));
-    send->Domain        = PHAST_DOMAIN;
+    send->Domain        = kPhastDomain;
 
     auto* phast = reinterpret_cast<PhastSimplePacket*>(
         pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
-    phast->Flags        = PHAST_PACKET_FLAG_MANAGEMENT;
+    phast->Flags        = kPhastPacketFlagManagement;
     phast->Length       = static_cast<std::uint8_t>(sizeof(PhastSimplePacket));
     phast->PacketNumber = 0;
-    phast->Priority     = DEFAULT_PRIORITY;
+    phast->Priority     = kDefaultPriority;
     phast->FunctionCode = 0x02;  // FUNCTION_CODE_NETWORK_HEARTBEAT
 
     return pkt;
@@ -264,12 +266,12 @@ std::vector<std::uint8_t> IpxPort::BuildHeartbeat() const {
 
 void IpxPort::SendClientPresent() {
     auto pkt = BuildClientPresent();
-    socket_.Send(pkt);
+    socket_->Send(pkt);
 }
 
 void IpxPort::SendMcuAck() {
-    auto pkt = BuildMcuAck(mcuAddress_, mcuPort_);
-    socket_.Send(pkt);
+    auto pkt = BuildMcuAck(mcu_address_, mcu_port_);
+    socket_->Send(pkt);
 }
 
 void IpxPort::SendHeartbeat() {
@@ -278,28 +280,111 @@ void IpxPort::SendHeartbeat() {
 }
 
 void IpxPort::SendWithAck(std::vector<std::uint8_t> payload) {
-    if (ackPending_.has_value()) {
+    if (ack_pending_.has_value()) {
         // Already have an outstanding send — overwrite (shouldn't happen in
         // normal flow but safer to handle).
-        ackPending_.reset();
+        ack_pending_.reset();
     }
 
     AckPending pending;
-    pending.sequenceNumber = NextSequence();
+    pending.sequence_number = NextSequence();
     pending.payload        = payload;
-    pending.retriesLeft    = kMaxRetries - 1;  // Already sending once.
-    pending.sentAt         = std::chrono::steady_clock::now();
+    pending.retries_left    = kMaxRetries - 1;  // Already sending once.
+    pending.sent_at         = std::chrono::steady_clock::now();
 
-    socket_.Send(payload);
-    ackPending_ = std::move(pending);
+    socket_->Send(payload);
+    ack_pending_ = std::move(pending);
 }
 
 std::uint16_t IpxPort::NextSequence() {
-    std::uint16_t seq = nextSeq_++;
-    if (nextSeq_ == 0) {
-        nextSeq_ = 1;  // Skip zero; sequence numbers are always non-zero.
+    std::uint16_t seq = next_seq_++;
+    if (next_seq_ == 0) {
+        next_seq_ = 1;  // Skip zero; sequence numbers are always non-zero.
     }
     return seq;
+}
+
+// Forward declarations of static payload extractors used by HandleLinkMessage.
+// Full definitions follow the HandleSendMessage group below.
+static bool ExtractImsPayload(std::uint8_t fn,
+                               std::span<const std::uint8_t> payload,
+                               std::vector<std::uint8_t>& out);
+static bool ExtractMlcLinkPayload(std::uint8_t fn,
+                                   std::span<const std::uint8_t> payload,
+                                   std::vector<std::uint8_t>& out);
+
+// ---------------------------------------------------------------------------
+// HandleLinkMessage — inbound kLink (PacketType 0x02) MCU→LM device events
+// ---------------------------------------------------------------------------
+
+void IpxPort::HandleLinkMessage(std::span<const std::uint8_t> body) {
+    if (!event_callback_) {
+        return;  // No listener registered; discard.
+    }
+
+    // kLink body layout:
+    //   PhastLinkPacket (3) + device_type (1) + subnet (1) + node (1) +
+    //   FC (1) + optional data bytes.
+    //
+    // device_type: wire device type byte (kWireDeviceType values).
+    // subnet/node: address of the originating device.
+    // FC: function code identifying the event type.
+    constexpr std::size_t kMinSize =
+        sizeof(PhastLinkPacket) +   // 3 bytes: Type, Service, Subnet
+        1U +                        // device_type
+        1U +                        // subnet
+        1U +                        // node
+        1U;                         // FC (minimum — data may follow)
+    if (body.size() < kMinSize) {
+        return;
+    }
+
+    // Skip PhastLinkPacket (3 bytes).
+    const std::size_t dev_offset = sizeof(PhastLinkPacket);
+    const std::uint8_t device_type = body[dev_offset];
+    const std::uint8_t subnet      = body[dev_offset + 1U];
+    const std::uint8_t node_byte   = body[dev_offset + 2U];
+    const std::uint8_t fn          = body[dev_offset + 3U];
+
+    // Resolve to the logical node_id from the registry if possible.
+    const auto maybe_node = registry_->LookupNodeBySubnet(subnet);
+    const std::uint32_t node_id = maybe_node.has_value()
+                                   ? static_cast<std::uint32_t>(*maybe_node)
+                                   : static_cast<std::uint32_t>(node_byte);
+
+    // Data payload follows the FC byte.
+    const auto payload = body.subspan(dev_offset + 4U);
+
+    Message msg;
+    msg.type        = MessageType::kEvent;
+    msg.device_type = device_type;
+    msg.node_id     = node_id;
+    msg.function    = fn;
+
+    // --- IMS / DMS button and menu events ---
+    if (device_type == kWireDeviceType::kIMS ||
+        device_type == kWireDeviceType::kDMS) {
+        bool extracted = ExtractImsPayload(fn, payload, msg.data);
+        if (!extracted) {
+            // Unknown FC for IMS/DMS on the kLink path — discard silently.
+            return;
+        }
+        event_callback_(msg);
+        return;
+    }
+
+    // --- MLC level / button events ---
+    if (device_type == kWireDeviceType::kMLC) {
+        bool extracted = ExtractMlcLinkPayload(fn, payload, msg.data);
+        if (!extracted) {
+            // Unknown FC for MLC on the kLink path — discard silently.
+            return;
+        }
+        event_callback_(msg);
+        return;
+    }
+
+    // Unknown device type on kLink path — discard silently.
 }
 
 // ---------------------------------------------------------------------------
@@ -307,7 +392,7 @@ std::uint16_t IpxPort::NextSequence() {
 // ---------------------------------------------------------------------------
 
 void IpxPort::HandleSendMessage(std::span<const std::uint8_t> body) {
-    if (!eventCallback_) {
+    if (!event_callback_) {
         return;  // No listener registered; discard.
     }
 
@@ -326,23 +411,55 @@ void IpxPort::HandleSendMessage(std::span<const std::uint8_t> body) {
     const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
         body.data() + sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
 
-    // Build a base message; DispatchDeviceEvent may refine and fire it.
-    Message msg;
-    msg.type        = MessageType::kEvent;
-    msg.device_type = link->Subnet;   // Subnet used as device-type routing key.
-    msg.node_id     = 0;              // Node not yet parsed (Type-dependent).
-    msg.function    = phast->FunctionCode;
+    // -----------------------------------------------------------------------
+    // Management packet — check for Version function code first.
+    // -----------------------------------------------------------------------
+    if (phast->Flags & kPhastPacketFlagManagement) {
+        if (phast->FunctionCode ==
+                static_cast<std::uint8_t>(FunctionCodeManagement::kVersion)) {
+            // Payload follows the PhastSimplePacket header.
+            const std::size_t version_offset =
+                sizeof(PacketSendMessage) +
+                sizeof(PhastLinkPacket) +
+                sizeof(PhastSimplePacket);
+            if (body.size() < version_offset + sizeof(FunctionVersion)) {
+                return;  // Packet too short to contain FunctionVersion.
+            }
+            const auto* fv = reinterpret_cast<const FunctionVersion*>(
+                body.data() + version_offset);
 
-    // Any bytes after the fixed headers are payload data.
-    const std::size_t dataOffset = kMinSize;
-    const auto phastData = body.subspan(sizeof(PacketSendMessage) +
-                                        sizeof(PhastLinkPacket));
-    if (body.size() > dataOffset) {
-        const auto dataSpan = body.subspan(dataOffset);
-        msg.data.assign(dataSpan.begin(), dataSpan.end());
+            // Register the device so subsequent events can resolve node_id.
+            registry_->RegisterDevice(fv->DeviceType, fv->Subnet, fv->Node);
+
+            // Emit the announce message to Home Assistant.
+            Message ann;
+            ann.type        = MessageType::kAnnounce;
+            ann.device_type = fv->DeviceType;
+            ann.subnet      = fv->Subnet;
+            ann.node_id     = fv->Node;
+            event_callback_(ann);
+        }
+        // Other management packets are silently ignored.
+        return;
     }
 
-    DispatchDeviceEvent(msg.device_type, phastData);
+    // -----------------------------------------------------------------------
+    // Application (non-management) packet — build event and dispatch.
+    // -----------------------------------------------------------------------
+    const std::uint8_t wire_dev_type = link->Subnet;  // routing key
+
+    // Resolve node_id from the Version-populated registry when available.
+    // For non-Version SendMessage events we know only the routing subnet,
+    // so use the subnet-only lookup as the best approximation.
+    const auto maybe_node = registry_->LookupNodeBySubnet(link->Subnet);
+    const std::uint32_t node_id = maybe_node.has_value()
+                                   ? static_cast<std::uint32_t>(*maybe_node)
+                                   : 0U;
+
+    // Any bytes after the fixed headers are payload data.
+    const auto phast_data = body.subspan(sizeof(PacketSendMessage) +
+                                        sizeof(PhastLinkPacket));
+    DispatchDeviceEvent(wire_dev_type, node_id, phast_data);
 }
 
 // ---------------------------------------------------------------------------
@@ -351,81 +468,191 @@ void IpxPort::HandleSendMessage(std::span<const std::uint8_t> body) {
 // phastData spans: PhastSimplePacket (5 bytes) + optional payload.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Device-type payload extractors.
+//
+// Each function attempts to extract a typed payload for a recognised function
+// code.  Returns true and fills `out` on success.  Returns false for an
+// unrecognised function code or an undersized payload (caller falls through
+// to the raw-event path).
+// ---------------------------------------------------------------------------
+
+/// Extract RL8/RL6 relay-state payload for FunctionCodeRL::kGetState.
+static bool ExtractRlPayload(std::uint8_t                      fn,
+                              std::span<const std::uint8_t>     payload,
+                              std::vector<std::uint8_t>&        out) {
+    if (fn != static_cast<std::uint8_t>(FunctionCodeRL::kGetState)) {
+        return false;
+    }
+    if (payload.size() < sizeof(FunctionRlState)) {
+        return false;
+    }
+    out.assign(payload.begin(), payload.begin() + sizeof(FunctionRlState));
+    return true;
+}
+
+/// Extract IMS/DMS key-state payload for FunctionCodeIMS::kKeyState.
+static bool ExtractImsPayload(std::uint8_t                      fn,
+                               std::span<const std::uint8_t>    payload,
+                               std::vector<std::uint8_t>&       out) {
+    if (fn != static_cast<std::uint8_t>(FunctionCodeIMS::kKeyState)) {
+        return false;
+    }
+    if (payload.size() < sizeof(FunctionImsKeyState)) {
+        return false;
+    }
+    out.assign(payload.begin(), payload.begin() + sizeof(FunctionImsKeyState));
+    return true;
+}
+
+/// Extract AS16/AS8 audio-switcher settings payload for FunctionCodeAS::kSettings.
+static bool ExtractAsPayload(std::uint8_t                      fn,
+                              std::span<const std::uint8_t>    payload,
+                              std::vector<std::uint8_t>&       out) {
+    if (fn != static_cast<std::uint8_t>(FunctionCodeAS::kSettings)) {
+        return false;
+    }
+    if (payload.size() < sizeof(FunctionAsSettings)) {
+        return false;
+    }
+    out.assign(payload.begin(), payload.begin() + sizeof(FunctionAsSettings));
+    return true;
+}
+
+/// Extract MLC level/button event payload from a kLink body.
+/// Returns true and fills `out` on success for known MLC FC values.
+/// FC=0x0b (kAttachedButtonEvent): data=[level, ramp_dir, done].
+static bool ExtractMlcLinkPayload(std::uint8_t                    fn,
+                                   std::span<const std::uint8_t>   payload,
+                                   std::vector<std::uint8_t>&      out) {
+    constexpr std::uint8_t kFcAttachedButton =
+        static_cast<std::uint8_t>(FunctionCodeMLC::kAttachedButtonEvent);
+
+    if (fn != kFcAttachedButton) {
+        return false;
+    }
+    // Capture-confirmed layout: [level, ramp_dir, done], minimum 3 bytes.
+    constexpr std::size_t kMinPayload = 3U;
+    if (payload.size() < kMinPayload) {
+        return false;
+    }
+    out.assign(payload.begin(), payload.begin() + kMinPayload);
+    return true;
+}
+
+/// Attempt to extract a typed payload for the given device_type.
+/// Returns true if a recognised (device_type, fn) pair matched and the
+/// payload was large enough.  Returns false to indicate fall-through to
+/// the raw-event path (unknown type OR undersized payload for a known type).
+static bool TryExtractTypedPayload(std::uint8_t                   device_type,
+                                   std::uint8_t                   fn,
+                                   std::span<const std::uint8_t>  payload,
+                                   std::vector<std::uint8_t>&     out) {
+    if (device_type == kWireDeviceType::kRL8 ||
+        device_type == kWireDeviceType::kRL6) {
+        return ExtractRlPayload(fn, payload, out);
+    }
+    if (device_type == kWireDeviceType::kIMS ||
+        device_type == kWireDeviceType::kDMS) {
+        return ExtractImsPayload(fn, payload, out);
+    }
+    if (device_type == kWireDeviceType::kAS16 ||
+        device_type == kWireDeviceType::kAS8) {
+        return ExtractAsPayload(fn, payload, out);
+    }
+    return false;  // Unknown device type — use raw-event path.
+}
+
 void IpxPort::DispatchDeviceEvent(std::uint8_t                      device_type,
-                                  std::span<const std::uint8_t>     phastData) {
-    if (phastData.size() < sizeof(PhastSimplePacket)) {
+                                  std::uint32_t                     node_id,
+                                  std::span<const std::uint8_t>     phast_data) {
+    if (phast_data.size() < sizeof(PhastSimplePacket)) {
         return;
     }
 
     const auto* phast =
-        reinterpret_cast<const PhastSimplePacket*>(phastData.data());
+        reinterpret_cast<const PhastSimplePacket*>(phast_data.data());
     const std::uint8_t fn = phast->FunctionCode;
-    const auto payload = phastData.subspan(sizeof(PhastSimplePacket));
+    const auto payload = phast_data.subspan(sizeof(PhastSimplePacket));
 
     Message msg;
     msg.type        = MessageType::kEvent;
     msg.device_type = device_type;
-    msg.node_id     = 0;
+    msg.node_id     = node_id;
     msg.function    = fn;
 
-    // -----------------------------------------------------------------------
-    // RL8 / RL6 relay box
-    // -----------------------------------------------------------------------
-    if (device_type == kWireDeviceType::RL8 ||
-        device_type == kWireDeviceType::RL6) {
-        if (fn == static_cast<std::uint8_t>(FunctionCodeRL::GetState)) {
-            // Relay state packet: at least one byte for the bitmask.
-            if (payload.size() < sizeof(FunctionRlState)) {
-                return;
-            }
-            msg.data.assign(payload.begin(),
-                            payload.begin() + sizeof(FunctionRlState));
-            eventCallback_(msg);
-            return;
-        }
-        // Fall through: unrecognised fn on a known device fires raw event.
-    }
-
-    // -----------------------------------------------------------------------
-    // IMS / DMS keypad — button press event
-    // -----------------------------------------------------------------------
-    else if (device_type == kWireDeviceType::IMS ||
-             device_type == kWireDeviceType::DMS) {
-        if (fn == static_cast<std::uint8_t>(FunctionCodeIMS::KeyState)) {
-            // Key-state event: at least the IMS key-state payload.
-            if (payload.size() < sizeof(FunctionImsKeyState)) {
-                return;
-            }
-            msg.data.assign(payload.begin(),
-                            payload.begin() + sizeof(FunctionImsKeyState));
-            eventCallback_(msg);
-            return;
-        }
-        // Fall through: unrecognised fn on a known device fires raw event.
-    }
-
-    // -----------------------------------------------------------------------
-    // AS16 / AS8 audio switcher — settings (source change event)
-    // -----------------------------------------------------------------------
-    else if (device_type == kWireDeviceType::AS16 ||
-             device_type == kWireDeviceType::AS8) {
-        if (fn == static_cast<std::uint8_t>(FunctionCodeAS::Settings)) {
-            // Settings packet: at least the per-zone settings struct.
-            if (payload.size() < sizeof(FunctionAsSettings)) {
-                return;
-            }
-            msg.data.assign(payload.begin(),
-                            payload.begin() + sizeof(FunctionAsSettings));
-            eventCallback_(msg);
-            return;
-        }
-        // Fall through: unrecognised fn on a known device fires raw event.
+    if (TryExtractTypedPayload(device_type, fn, payload, msg.data)) {
+        event_callback_(msg);
+        return;
     }
 
     // Unknown device type or known device type with unrecognised function —
     // pass through the raw event so higher layers can observe all packets.
     msg.data.assign(payload.begin(), payload.end());
-    eventCallback_(msg);
+    event_callback_(msg);
+}
+
+// ---------------------------------------------------------------------------
+// BuildPhastCommand — construct the FC=0x03 PHAST payload wrapper
+//
+// Capture-confirmed wire format for LM→MCU control commands:
+//   [subnet][node][0x00][attr][0x00][flags][msg_id][device_data...]
+//
+// Device-type dispatch table:
+//   RL8  SetRelays:    FC=attr=0x05, flags=0x85, msg_id=0x01, data=[bitmask]
+//   AS16 SwitchInput:  FC=attr=0x06, flags=0xc5, msg_id=0x01, data=[out,in]
+//   MLC  GoToLevel:    FC=attr=0x05, flags=0x85, msg_id=0x06,
+//                      data=[level,0x01,0x01,0x00,0x00,0x00,0x00]
+// ---------------------------------------------------------------------------
+
+std::vector<std::uint8_t> IpxPort::BuildPhastCommand(
+    std::uint8_t                   device_type,
+    std::uint8_t                   function,
+    std::uint8_t                   subnet,
+    std::uint32_t                  node_id,
+    std::span<const std::uint8_t>  data)
+{
+    const auto node8 = static_cast<std::uint8_t>(node_id & 0xFFU);
+
+    std::uint8_t attr    = 0;
+    std::uint8_t flags   = 0;
+    std::uint8_t msg_id  = 0;
+
+    if (device_type == kWireDeviceType::kRL8) {
+        // RL8 SetRelays
+        attr   = 0x05;
+        flags  = 0x85;
+        msg_id = 0x01;
+    } else if (device_type == kWireDeviceType::kAS16 ||
+               device_type == kWireDeviceType::kAS8) {
+        // AS16 / AS8 SwitchInput
+        attr   = 0x06;
+        flags  = 0xc5;
+        msg_id = 0x01;
+    } else if (device_type == kWireDeviceType::kMLC) {
+        // MLC GoToLevel
+        attr   = 0x05;
+        flags  = 0x85;
+        msg_id = 0x06;
+    } else {
+        // Unrecognised device type — pass data through without wrapper.
+        return {};
+    }
+
+    (void)function;  // attr encodes the command; function is informational here.
+
+    // Header: [subnet][node][0x00][attr][0x00][flags][msg_id]
+    std::vector<std::uint8_t> out;
+    out.reserve(7U + data.size());
+    out.push_back(subnet);
+    out.push_back(node8);
+    out.push_back(0x00U);
+    out.push_back(attr);
+    out.push_back(0x00U);
+    out.push_back(flags);
+    out.push_back(msg_id);
+    out.insert(out.end(), data.begin(), data.end());
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -440,16 +667,41 @@ void IpxPort::SendCommand(const Message& msg) {
         return;  // Cannot send to MCU until the port is initialised.
     }
 
+    // For RL8/AS16/MLC commands, the on-wire function code is always 0x03
+    // (FC=0x03 attribute-write command) and the payload is wrapped in a
+    // capture-confirmed header.  For all other device types, msg.data is
+    // forwarded verbatim with msg.function as the FC.
+    const bool use_fc03 = (msg.device_type == kWireDeviceType::kRL8  ||
+                           msg.device_type == kWireDeviceType::kAS16 ||
+                           msg.device_type == kWireDeviceType::kAS8  ||
+                           msg.device_type == kWireDeviceType::kMLC);
+
+    std::vector<std::uint8_t> payload_bytes;
+    std::uint8_t wire_fc = msg.function;
+
+    if (use_fc03) {
+        payload_bytes = BuildPhastCommand(
+            msg.device_type, msg.function,
+            msg.subnet, msg.node_id,
+            std::span<const std::uint8_t>(msg.data));
+        wire_fc = 0x03U;
+        if (payload_bytes.empty()) {
+            return;  // BuildPhastCommand returned empty — unrecognised type.
+        }
+    } else {
+        payload_bytes.assign(msg.data.begin(), msg.data.end());
+    }
+
     // Packet layout:
     //   PacketHeader (12) + PacketSendMessage (3) + PhastLinkPacket (3) +
-    //   PhastSimplePacket (5) + data
-    const std::size_t dataLen = msg.data.size();
+    //   PhastSimplePacket (5) + payload
+    const std::size_t data_len = payload_bytes.size();
     const std::size_t total =
         sizeof(PacketHeader) +
         sizeof(PacketSendMessage) +
         sizeof(PhastLinkPacket) +
         sizeof(PhastSimplePacket) +
-        dataLen;
+        data_len;
 
     std::vector<std::uint8_t> pkt(total, 0);
 
@@ -457,50 +709,50 @@ void IpxPort::SendCommand(const Message& msg) {
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
     const auto len16 = static_cast<std::uint16_t>(total);
     hdr->Length = static_cast<ushort_t>((len16 >> 8) | (len16 << 8)); // htons
-    std::copy(hostMac_.begin(), hostMac_.end(), hdr->OriginAddress.id);
+    std::ranges::copy(host_mac_, hdr->OriginAddress.id);
     hdr->SequenceNumber    = 0;
     hdr->AckSequenceNumber = 0;
     hdr->unknown           = 0;
-    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::SendMessage);
+    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kSendMessage);
 
     // ---- PacketSendMessage ----
     auto* send = reinterpret_cast<PacketSendMessage*>(
         pkt.data() + sizeof(PacketHeader));
-    send->Priority      = DEFAULT_PRIORITY;
+    send->Priority      = kDefaultPriority;
     send->MessageLength = static_cast<std::uint8_t>(
-        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) + dataLen);
-    send->Domain = PHAST_DOMAIN;
+        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) + data_len);
+    send->Domain = kPhastDomain;
 
     // ---- PhastLinkPacket — subnet = device_type routing key ----
     auto* link = reinterpret_cast<PhastLinkPacket*>(
         pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
     link->Type    = 0;                // Subnet/Node addressing.
     link->Service = static_cast<std::uint8_t>(
-        PhastLinkMessageService::Unacknowledged);
+        PhastLinkMessageService::kUnacknowledged);
     link->Subnet  = msg.device_type;
 
     // ---- PhastSimplePacket ----
     auto* phast = reinterpret_cast<PhastSimplePacket*>(
         pkt.data() + sizeof(PacketHeader) +
         sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
-    phast->Flags        = PHAST_PACKET_FLAG_MANAGEMENT;
+    phast->Flags        = kPhastPacketFlagManagement;
     phast->Length       = static_cast<std::uint8_t>(
-        sizeof(PhastSimplePacket) + dataLen);
+        sizeof(PhastSimplePacket) + data_len);
     phast->PacketNumber = 0;
-    phast->Priority     = DEFAULT_PRIORITY;
-    phast->FunctionCode = msg.function;
+    phast->Priority     = kDefaultPriority;
+    phast->FunctionCode = wire_fc;
 
     // ---- Payload ----
-    if (dataLen > 0) {
-        std::copy(msg.data.begin(), msg.data.end(),
-                  pkt.begin() +
-                      static_cast<std::ptrdiff_t>(
-                          sizeof(PacketHeader) +
-                          sizeof(PacketSendMessage) +
-                          sizeof(PhastLinkPacket) +
-                          sizeof(PhastSimplePacket)));
+    if (data_len > 0) {
+        std::ranges::copy(payload_bytes,
+                          pkt.begin() +
+                              static_cast<std::ptrdiff_t>(
+                                  sizeof(PacketHeader) +
+                                  sizeof(PacketSendMessage) +
+                                  sizeof(PhastLinkPacket) +
+                                  sizeof(PhastSimplePacket)));
     }
 
-    socket_.Send(pkt);
+    socket_->Send(pkt);
 }
 } // namespace panja

@@ -1,17 +1,17 @@
-"""Tests for PanjaKepadEvent (event platform)."""
+"""Tests for PanjaKeypardEvent (event platform)."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock
 
 import pytest
 
-from panja_bridge.event import PanjaKepadEvent
+from panja_bridge.event import PanjaKeypardEvent, EVENT_TYPE_BUTTON_PRESS, EVENT_TYPE_BUTTON_RELEASE, EVENT_TYPE_BUTTON_HOLD
 from panja_bridge.const import (
     DEVICE_TYPE_IMS,
     DEVICE_TYPE_DMS,
-    KEYPAD_FUNCTION_GET_KEY_STATE,
     KEY_STATE_PRESS,
     KEY_STATE_RELEASE,
+    KEY_STATE_HOLD,
     MSG_TYPE_EVENT,
 )
 
@@ -23,15 +23,10 @@ def make_coordinator() -> MagicMock:
     return coord
 
 
-def make_keypad(coord, device_type=DEVICE_TYPE_IMS, node_id=1, button=0) -> PanjaKepadEvent:
-    return PanjaKepadEvent(
-        coordinator=coord,
-        device_type=device_type,
-        node_id=node_id,
-        button=button,
-        name=f"Test Keypad {node_id}/Button {button}",
-        unique_id=f"test_{device_type}_{node_id}_{button}",
-    )
+def make_keypad(coord, device_type=DEVICE_TYPE_IMS, node_id=1) -> PanjaKeypardEvent:
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    return PanjaKeypardEvent(coord, entry, device_type, 1, node_id)
 
 
 # ---------------------------------------------------------------------------
@@ -62,29 +57,29 @@ async def test_keypad_unregisters_on_remove():
 
 
 def test_keypad_fires_press_event():
-    """Button press event should call _trigger_event with 'press'."""
+    """Button press event should fire button_press with button id."""
     coord = make_coordinator()
-    kp = make_keypad(coord, button=3)
+    kp = make_keypad(coord)
     kp._trigger_event = MagicMock()
     kp.async_write_ha_state = MagicMock()
 
+    # data layout: [key_state, button_id]
     msg = {
         "type": MSG_TYPE_EVENT,
         "device_type": DEVICE_TYPE_IMS,
         "node_id": 1,
-        "function": KEYPAD_FUNCTION_GET_KEY_STATE,
-        "data": [3, KEY_STATE_PRESS],
+        "data": [KEY_STATE_PRESS, 3],
     }
     kp._handle_event(msg)
 
     kp._trigger_event.assert_called_once_with(
-        "press", {"button": 3, "state": KEY_STATE_PRESS}
+        EVENT_TYPE_BUTTON_PRESS, {"button": 3}
     )
 
 
 def test_keypad_fires_release_event():
     coord = make_coordinator()
-    kp = make_keypad(coord, button=3)
+    kp = make_keypad(coord)
     kp._trigger_event = MagicMock()
     kp.async_write_ha_state = MagicMock()
 
@@ -92,20 +87,19 @@ def test_keypad_fires_release_event():
         "type": MSG_TYPE_EVENT,
         "device_type": DEVICE_TYPE_IMS,
         "node_id": 1,
-        "function": KEYPAD_FUNCTION_GET_KEY_STATE,
-        "data": [3, KEY_STATE_RELEASE],
+        "data": [KEY_STATE_RELEASE, 3],
     }
     kp._handle_event(msg)
 
     kp._trigger_event.assert_called_once_with(
-        "release", {"button": 3, "state": KEY_STATE_RELEASE}
+        EVENT_TYPE_BUTTON_RELEASE, {"button": 3}
     )
 
 
-def test_keypad_ignores_wrong_button():
-    """Events for a different button should be ignored."""
+def test_keypad_fires_hold_event():
+    """Button hold (key_state=2) should fire button_hold with button id."""
     coord = make_coordinator()
-    kp = make_keypad(coord, button=2)
+    kp = make_keypad(coord)
     kp._trigger_event = MagicMock()
     kp.async_write_ha_state = MagicMock()
 
@@ -113,29 +107,39 @@ def test_keypad_ignores_wrong_button():
         "type": MSG_TYPE_EVENT,
         "device_type": DEVICE_TYPE_IMS,
         "node_id": 1,
-        "function": KEYPAD_FUNCTION_GET_KEY_STATE,
-        "data": [5, KEY_STATE_PRESS],   # button 5, not 2
+        "data": [KEY_STATE_HOLD, 5],
+    }
+    kp._handle_event(msg)
+
+    kp._trigger_event.assert_called_once_with(
+        EVENT_TYPE_BUTTON_HOLD, {"button": 5}
+    )
+
+
+def test_keypad_ignores_unknown_state():
+    """Unknown key_state values should not fire any event."""
+    coord = make_coordinator()
+    kp = make_keypad(coord)
+    kp._trigger_event = MagicMock()
+
+    msg = {
+        "type": MSG_TYPE_EVENT,
+        "device_type": DEVICE_TYPE_IMS,
+        "node_id": 1,
+        "data": [0x99, 0],  # not PRESS or RELEASE
     }
     kp._handle_event(msg)
 
     kp._trigger_event.assert_not_called()
 
 
-def test_keypad_ignores_wrong_function():
-    """Events with a different function code should be ignored."""
+def test_keypad_ignores_empty_data():
+    """Empty data should not fire any event."""
     coord = make_coordinator()
-    kp = make_keypad(coord, button=0)
+    kp = make_keypad(coord)
     kp._trigger_event = MagicMock()
-    kp.async_write_ha_state = MagicMock()
 
-    msg = {
-        "type": MSG_TYPE_EVENT,
-        "device_type": DEVICE_TYPE_IMS,
-        "node_id": 1,
-        "function": 0x99,   # not GetKeyState
-        "data": [0, KEY_STATE_PRESS],
-    }
-    kp._handle_event(msg)
+    kp._handle_event({"type": MSG_TYPE_EVENT, "data": []})
 
     kp._trigger_event.assert_not_called()
 

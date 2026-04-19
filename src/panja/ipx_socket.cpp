@@ -5,10 +5,12 @@
 
 #include "panja/ipx_socket.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -112,10 +114,10 @@ std::vector<uint8_t> IpxSocket::BuildFrame(
     // Ethernet header
     // -----------------------------------------------------------------------
     // Destination MAC
-    std::copy(dest_mac.begin(), dest_mac.end(), p);
+    std::ranges::copy(dest_mac, p);
     p += 6U;
     // Source MAC
-    std::copy(src_mac.begin(), src_mac.end(), p);
+    std::ranges::copy(src_mac, p);
     p += 6U;
     // EtherType: IPX = 0x8137
     WriteU16BE(p, kEthPIpx);
@@ -137,20 +139,20 @@ std::vector<uint8_t> IpxSocket::BuildFrame(
     // dest_network: 0 (local)
     std::memset(ipx + kIpxOffDestNet, 0, 4U);
     // dest_node (MAC)
-    std::copy(dest_mac.begin(), dest_mac.end(), ipx + kIpxOffDestNode);
+    std::ranges::copy(dest_mac, ipx + kIpxOffDestNode);
     // dest_socket
     WriteU16BE(ipx + kIpxOffDestSocket, dest_socket);
     // src_network: 0 (local)
     std::memset(ipx + kIpxOffSrcNet, 0, 4U);
     // src_node (MAC)
-    std::copy(src_mac.begin(), src_mac.end(), ipx + kIpxOffSrcNode);
+    std::ranges::copy(src_mac, ipx + kIpxOffSrcNode);
     // src_socket
     WriteU16BE(ipx + kIpxOffSrcSocket, src_socket);
 
     // -----------------------------------------------------------------------
     // Payload
     // -----------------------------------------------------------------------
-    std::copy(payload.begin(), payload.end(), frame.begin() + kIpxOffset + kIpxHdrLen);
+    std::ranges::copy(payload, frame.begin() + kIpxOffset + kIpxHdrLen);
 
     return frame;
 }
@@ -185,7 +187,7 @@ std::optional<IpxFrame> IpxSocket::ParseFrame(std::span<const uint8_t> raw)
     IpxFrame frame;
 
     // src_node from IPX header
-    std::copy(ipx + kIpxOffSrcNode, ipx + kIpxOffSrcNode + 6U, frame.src_mac.begin());
+    std::ranges::copy(std::span{ipx + kIpxOffSrcNode, 6U}, frame.src_mac.begin());
 
     // sockets
     frame.src_socket  = ReadU16BE(ipx + kIpxOffSrcSocket);
@@ -225,7 +227,7 @@ IpxSocket::IpxSocket(std::string_view interface_name, uint16_t src_socket)
         fd_ = -1;
         throw std::runtime_error("IpxSocket: interface name too long");
     }
-    std::copy(interface_name.begin(), interface_name.end(), ifr.ifr_name);
+    std::ranges::copy(interface_name, ifr.ifr_name);
     ifr.ifr_name[interface_name.size()] = '\0';
 
     if (::ioctl(fd_, SIOCGIFINDEX, &ifr) < 0) {
@@ -245,18 +247,16 @@ IpxSocket::IpxSocket(std::string_view interface_name, uint16_t src_socket)
             std::string("IpxSocket: SIOCGIFHWADDR failed for ") +
             std::string(interface_name) + ": " + std::strerror(errno));
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    std::copy(reinterpret_cast<uint8_t*>(ifr.ifr_hwaddr.sa_data),
-              reinterpret_cast<uint8_t*>(ifr.ifr_hwaddr.sa_data) + 6,
-              src_mac_.begin());
+    std::memcpy(src_mac_.data(), ifr.ifr_hwaddr.sa_data, 6U);
 
     // ---- Bind to the interface -------------------------
-    struct sockaddr_ll sa{};
-    sa.sll_family   = AF_PACKET;
-    sa.sll_protocol = htons(kEthPIpx);
-    sa.sll_ifindex  = if_index_;
+    const struct sockaddr_ll sa{
+        .sll_family   = AF_PACKET,
+        .sll_protocol = htons(kEthPIpx),
+        .sll_ifindex  = if_index_,
+    };
 
-    if (::bind(fd_, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa)) < 0) {
+    if (::bind(fd_, reinterpret_cast<const struct sockaddr*>(&sa), sizeof(sa)) < 0) {
         ::close(fd_);
         fd_ = -1;
         throw std::runtime_error(
@@ -297,12 +297,13 @@ bool IpxSocket::SendFrame(const std::array<uint8_t, 6>& dest_mac,
     auto frame = BuildFrame(src_mac_, src_socket_, dest_mac, dest_socket, payload);
 
     // sendto() with sockaddr_ll specifying the destination interface + MAC
-    struct sockaddr_ll sa{};
-    sa.sll_family   = AF_PACKET;
-    sa.sll_protocol = htons(kEthPIpx);
-    sa.sll_ifindex  = if_index_;
-    sa.sll_halen    = 6U;
-    std::copy(dest_mac.begin(), dest_mac.end(), sa.sll_addr);
+    sockaddr_ll sa{
+        .sll_family   = AF_PACKET,
+        .sll_protocol = htons(kEthPIpx),
+        .sll_ifindex  = if_index_,
+        .sll_halen    = 6U,
+    };
+    std::ranges::copy(dest_mac, sa.sll_addr);
 
     const ssize_t sent = ::sendto(
         fd_,

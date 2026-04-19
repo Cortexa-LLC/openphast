@@ -71,8 +71,8 @@ protected:
 
     PanjaSimulator sim_{kIface,
         {
-            SimulatedDevice{PhastDeviceType::MSP, 1, 1},
-            SimulatedDevice{PhastDeviceType::MLC, 1, 2},
+            SimulatedDevice{PhastDeviceType::kMSP, 1, 1},
+            SimulatedDevice{PhastDeviceType::kMLC, 1, 2},
         }};
 
     int observer_fd_{-1};
@@ -163,14 +163,14 @@ TEST_F(SimulatorIntegrationTest, BroadcastsMcuPresentOnStart) {
 
     sim_.Start();
 
-    auto frames = DrainFrames(PacketType::McuPresent, 1);
+    auto frames = DrainFrames(PacketType::kMcuPresent, 1);
 
     bool found_mcu_present = false;
     for (const auto& f : frames) {
         if (f.payload.size() < sizeof(PacketHeader)) continue;
         PacketHeader hdr{};
         std::memcpy(&hdr, f.payload.data(), sizeof(hdr));
-        if (static_cast<PacketType>(hdr.PacketType) == PacketType::McuPresent) {
+        if (static_cast<PacketType>(hdr.PacketType) == PacketType::kMcuPresent) {
             found_mcu_present = true;
             break;
         }
@@ -214,13 +214,13 @@ TEST_F(SimulatorIntegrationTest, RespondsToClientPresent) {
 
     // Payload = PacketHeader with PacketType = ClientPresent (no body).
     PacketHeader hdr{};
-    hdr.PacketType = static_cast<uint8_t>(PacketType::ClientPresent);
+    hdr.PacketType = static_cast<uint8_t>(PacketType::kClientPresent);
     std::vector<uint8_t> payload(sizeof(PacketHeader), 0U);
     std::memcpy(payload.data(), &hdr, sizeof(hdr));
 
     auto frame = IpxSocket::BuildFrame(
-        kFakeDaemonMac, PANJA_PORT,
-        kBroadcastMac,  PANJA_PORT,
+        kFakeDaemonMac, kPanjaPort,
+        kBroadcastMac,  kPanjaPort,
         std::span<const uint8_t>(payload));
 
     sockaddr_ll dest{};
@@ -234,7 +234,7 @@ TEST_F(SimulatorIntegrationTest, RespondsToClientPresent) {
     ::close(sender_fd);
 
     // Wait for the MCU_PRESENT response.
-    auto frames = DrainFrames(PacketType::McuPresent, 1,
+    auto frames = DrainFrames(PacketType::kMcuPresent, 1,
                                std::chrono::milliseconds{2000});
 
     bool found_response = false;
@@ -243,7 +243,7 @@ TEST_F(SimulatorIntegrationTest, RespondsToClientPresent) {
         if (f.payload.size() < sizeof(PacketHeader)) continue;
         PacketHeader rsp_hdr{};
         std::memcpy(&rsp_hdr, f.payload.data(), sizeof(rsp_hdr));
-        if (static_cast<PacketType>(rsp_hdr.PacketType) == PacketType::McuPresent) {
+        if (static_cast<PacketType>(rsp_hdr.PacketType) == PacketType::kMcuPresent) {
             found_response = true;
             break;
         }
@@ -267,7 +267,7 @@ TEST_F(SimulatorIntegrationTest, AnnouncesDevicesOnStart) {
 
     sim_.Start();
 
-    auto frames = DrainFrames(PacketType::SendMessage, 2,
+    auto frames = DrainFrames(PacketType::kSendMessage, 2,
                                std::chrono::milliseconds{2000});
 
     int version_count = 0;
@@ -277,7 +277,7 @@ TEST_F(SimulatorIntegrationTest, AnnouncesDevicesOnStart) {
 
         PacketHeader hdr{};
         std::memcpy(&hdr, f.payload.data(), sizeof(hdr));
-        if (static_cast<PacketType>(hdr.PacketType) != PacketType::SendMessage) continue;
+        if (static_cast<PacketType>(hdr.PacketType) != PacketType::kSendMessage) continue;
 
         const std::size_t simple_offset =
             sizeof(PacketHeader) + sizeof(PacketSendMessage);
@@ -287,7 +287,7 @@ TEST_F(SimulatorIntegrationTest, AnnouncesDevicesOnStart) {
         std::memcpy(&simple, f.payload.data() + simple_offset, sizeof(simple));
 
         if (simple.FunctionCode ==
-                static_cast<uint8_t>(FunctionCodeManagement::Version)) {
+                static_cast<uint8_t>(FunctionCodeManagement::kVersion)) {
             ++version_count;
         }
     }
@@ -310,7 +310,7 @@ TEST_F(SimulatorIntegrationTest, McuPresentBodyContainsSimulatorMac) {
 
     sim_.Start();
 
-    auto frames = DrainFrames(PacketType::McuPresent, 1);
+    auto frames = DrainFrames(PacketType::kMcuPresent, 1);
 
     bool found_correct_body = false;
     for (const auto& f : frames) {
@@ -319,7 +319,7 @@ TEST_F(SimulatorIntegrationTest, McuPresentBodyContainsSimulatorMac) {
 
         PacketHeader hdr{};
         std::memcpy(&hdr, f.payload.data(), sizeof(hdr));
-        if (static_cast<PacketType>(hdr.PacketType) != PacketType::McuPresent) continue;
+        if (static_cast<PacketType>(hdr.PacketType) != PacketType::kMcuPresent) continue;
 
         PacketMcuPresent body{};
         std::memcpy(&body, f.payload.data() + sizeof(hdr), sizeof(body));

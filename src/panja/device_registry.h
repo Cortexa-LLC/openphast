@@ -33,7 +33,7 @@ struct DeviceKey {
 /// A discovered PHAST device and its metadata.
 struct DeviceEntry {
     DeviceKey       key{};
-    PhastDeviceType type{PhastDeviceType::INVALID};
+    PhastDeviceType type{PhastDeviceType::kInvalid};
     bool            online{true};
 };
 
@@ -87,8 +87,48 @@ public:
     /// Remove all entries.
     void Clear();
 
+    // -----------------------------------------------------------------------
+    // Version-packet announcement support
+    // -----------------------------------------------------------------------
+
+    /// Register a device discovered via a SendMessage/Version packet.
+    /// Stores the mapping (device_type, subnet) → node_id so that
+    /// subsequent non-Version SendMessage events can resolve their node_id.
+    /// Also calls Upsert() to ensure the device is in the main registry.
+    void RegisterDevice(std::uint8_t device_type, std::uint8_t subnet,
+                        std::uint8_t node_id);
+
+    /// Look up the node_id for a device identified by (device_type, subnet).
+    /// @return the node_id, or std::nullopt if not yet registered.
+    std::optional<std::uint8_t> LookupNode(std::uint8_t device_type,
+                                           std::uint8_t subnet) const;
+
+    /// Look up the node_id for a device identified by subnet alone.
+    /// Returns the node_id of the first device registered on @p subnet, or
+    /// std::nullopt if none.  Useful for non-Version SendMessage events where
+    /// only the routing subnet is known.
+    std::optional<std::uint8_t> LookupNodeBySubnet(std::uint8_t subnet) const;
+
 private:
     std::unordered_map<DeviceKey, DeviceEntry> entries_;
+
+    // Secondary index: (device_type, subnet) → node_id, populated by
+    // RegisterDevice() from Version packets.
+    struct DeviceTypeSubnetKey {
+        // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
+        std::uint8_t device_type{};
+        std::uint8_t subnet{};
+        // NOLINTEND(misc-non-private-member-variables-in-classes)
+        bool operator==(const DeviceTypeSubnetKey&) const noexcept = default;
+    };
+    struct DeviceTypeSubnetHash {
+        std::size_t operator()(const DeviceTypeSubnetKey& k) const noexcept {
+            return std::hash<std::uint16_t>{}(
+                static_cast<std::uint16_t>(k.device_type) << 8 | k.subnet);
+        }
+    };
+    std::unordered_map<DeviceTypeSubnetKey, std::uint8_t,
+                       DeviceTypeSubnetHash> announce_index_;
 };
 
 } // namespace panja

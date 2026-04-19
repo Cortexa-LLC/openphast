@@ -36,8 +36,8 @@ static const std::array<uint8_t, 6> kDestMac = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x
 // Broadcast MAC
 static const std::array<uint8_t, 6> kBcastMac = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
-static constexpr uint16_t kSrcSock  = PANJA_PORT;
-static constexpr uint16_t kDestSock = INSTANCE_PORT_START;
+static constexpr uint16_t kSrcSock  = kPanjaPort;
+static constexpr uint16_t kDestSock = kInstancePortStart;
 
 // Minimum valid payload
 static const std::vector<uint8_t> kPayload = {0x01, 0x02, 0x03, 0x04};
@@ -353,7 +353,7 @@ TEST(IpxSocketParseFrame, EmptySpanReturnsNullopt) {
 TEST(IpxSocketConstructor, ThrowsIfNoPermissionOrNoInterface) {
     bool threw = false;
     try {
-        IpxSocket sock("panja_test_nonexistent_iface", PANJA_PORT);
+        IpxSocket sock("panja_test_nonexistent_iface", kPanjaPort);
         (void)sock;
     } catch (const std::runtime_error&) {
         threw = true;
@@ -377,12 +377,12 @@ TEST(IpxSocketConstructor, GetFdIsNegativeOnNonLinuxOrNoPermission) {
 #else
 /// On non-Linux platforms the constructor is a stub: fd_ stays -1.
 TEST(IpxSocketConstructor, StubConstructorYieldsFdNegativeOne) {
-    IpxSocket sock("eth0", PANJA_PORT);
+    IpxSocket sock("eth0", kPanjaPort);
     EXPECT_EQ(sock.GetFd(), -1);
 }
 
 TEST(IpxSocketConstructor, StubSendFrameReturnsFalse) {
-    IpxSocket sock("eth0", PANJA_PORT);
+    IpxSocket sock("eth0", kPanjaPort);
     std::vector<uint8_t> payload = {0x01, 0x02};
     bool result = sock.SendFrame(kDestMac, kDestSock,
                                   std::span<const uint8_t>(payload));
@@ -390,7 +390,7 @@ TEST(IpxSocketConstructor, StubSendFrameReturnsFalse) {
 }
 
 TEST(IpxSocketConstructor, StubRecvFrameReturnsNullopt) {
-    IpxSocket sock("eth0", PANJA_PORT);
+    IpxSocket sock("eth0", kPanjaPort);
     EXPECT_FALSE(sock.RecvFrame().has_value());
 }
 #endif  // defined(__linux__)
@@ -399,11 +399,11 @@ TEST(IpxSocketConstructor, StubRecvFrameReturnsNullopt) {
 // Constants round-trip through BuildFrame
 // ---------------------------------------------------------------------------
 TEST(IpxSocketConstants, PanjaPortUsedAsSrcSocket) {
-    auto raw = MakeRawFrame(kSrcMac, PANJA_PORT, kDestMac, INSTANCE_PORT_START, kPayload);
+    auto raw = MakeRawFrame(kSrcMac, kPanjaPort, kDestMac, kInstancePortStart, kPayload);
     auto result = IpxSocket::ParseFrame(std::span<const uint8_t>(raw));
     ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(result->src_socket, PANJA_PORT);
-    EXPECT_EQ(result->dest_socket, INSTANCE_PORT_START);
+    EXPECT_EQ(result->src_socket, kPanjaPort);
+    EXPECT_EQ(result->dest_socket, kInstancePortStart);
 }
 
 }  // namespace panja::test

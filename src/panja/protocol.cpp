@@ -26,6 +26,7 @@ constexpr std::string_view kFunction   = "function";
 constexpr std::string_view kData       = "data";
 constexpr std::string_view kSeq        = "seq";
 constexpr std::string_view kOk         = "ok";
+constexpr std::string_view kSubnet     = "subnet";
 }  // namespace kFieldName
 
 namespace kTypeStr {
@@ -33,6 +34,7 @@ constexpr std::string_view kEvent     = "event";
 constexpr std::string_view kCommand   = "command";
 constexpr std::string_view kSubscribe = "subscribe";
 constexpr std::string_view kAck       = "ack";
+constexpr std::string_view kAnnounce  = "announce";
 }  // namespace kTypeStr
 
 // ===========================================================================
@@ -94,9 +96,20 @@ std::string Serialize(const Message& msg) {
                 + (msg.ok ? "true" : "false")
                 + '}';
 
-        default:
+        case MessageType::kAnnounce:
             return std::string{"{\""}
-                + std::string{kFieldName::kType} + "\":\"unknown\"}";
+                + std::string{kFieldName::kType} + "\":\""
+                + std::string{kTypeStr::kAnnounce} + "\",\""
+                + std::string{kFieldName::kDeviceType} + "\":"
+                + std::to_string(msg.device_type) + ",\""
+                + std::string{kFieldName::kSubnet} + "\":"
+                + std::to_string(msg.subnet) + ",\""
+                + std::string{kFieldName::kNodeId} + "\":"
+                + std::to_string(msg.node_id)
+                + '}';
+
+        default:
+            return std::string{R"({")"} + std::string{kFieldName::kType} + R"(":"unknown"})";
     }
 }
 
@@ -373,6 +386,8 @@ private:
             out.type = MessageType::kSubscribe;
         } else if (val == kTypeStr::kAck) {
             out.type = MessageType::kAck;
+        } else if (val == kTypeStr::kAnnounce) {
+            out.type = MessageType::kAnnounce;
         } else {
             return false;  // unknown type
         }
@@ -419,6 +434,9 @@ private:
         if (key == kFieldName::kOk) {
             return ParseBool(out.ok);
         }
+        if (key == kFieldName::kSubnet) {
+            return ParseFieldUInt8(out.subnet);
+        }
         return SkipValue();  // unknown key — skip
     }
 };
@@ -440,6 +458,16 @@ static bool HasRequiredEventFields(std::string_view line) {
     return has_node && has_devtype && has_data;
 }
 
+static bool HasRequiredAnnounceFields(std::string_view line) {
+    auto quoted = [](std::string_view name) {
+        return std::string{"\""} + std::string{name} + "\"";
+    };
+    bool has_node    = (line.find(quoted(kFieldName::kNodeId))     != std::string_view::npos);
+    bool has_devtype = (line.find(quoted(kFieldName::kDeviceType)) != std::string_view::npos);
+    bool has_subnet  = (line.find(quoted(kFieldName::kSubnet))     != std::string_view::npos);
+    return has_node && has_devtype && has_subnet;
+}
+
 std::optional<Message> Deserialize(std::string_view line) {
     if (line.empty()) {
         return std::nullopt;
@@ -458,6 +486,10 @@ std::optional<Message> Deserialize(std::string_view line) {
     bool is_device_msg = (msg.type == MessageType::kEvent)
                       || (msg.type == MessageType::kCommand);
     if (is_device_msg && !HasRequiredEventFields(line)) {
+        return std::nullopt;
+    }
+
+    if (msg.type == MessageType::kAnnounce && !HasRequiredAnnounceFields(line)) {
         return std::nullopt;
     }
 

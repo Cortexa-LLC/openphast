@@ -70,7 +70,7 @@ static std::vector<std::uint8_t> buildMcuPresentPayload(
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
     const auto len = static_cast<std::uint16_t>(total);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::McuPresent);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kMcuPresent);
 
     auto* mcu = reinterpret_cast<PacketMcuPresent*>(pkt.data() + sizeof(PacketHeader));
     std::copy(mcuMac.begin(), mcuMac.end(), mcu->McuAddress.id);
@@ -90,7 +90,7 @@ static std::vector<std::uint8_t> buildAckPayload(std::uint16_t ackSeq)
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
     const auto len = static_cast<std::uint16_t>(sizeof(PacketHeader));
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::AckMessage);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kAckMessage);
     hdr->AckSequenceNumber =
         static_cast<ushort_t>((ackSeq >> 8) | (ackSeq << 8));
     return pkt;
@@ -108,7 +108,7 @@ static std::vector<std::uint8_t> buildDeviceOfflinePayload(
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
     const auto len = static_cast<std::uint16_t>(total);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::DeviceOffline);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kDeviceOffline);
 
     auto* body = reinterpret_cast<PacketDeviceOffline*>(
         pkt.data() + sizeof(PacketHeader));
@@ -131,7 +131,7 @@ protected:
 
     MockSocket      sock;
     DeviceRegistry  registry;
-    IpxPort         port{kHostMac, sock, registry};
+    IpxPort         port{kHostMac, &sock, &registry};
 
     std::chrono::steady_clock::time_point t0{std::chrono::steady_clock::now()};
 
@@ -160,9 +160,9 @@ TEST_F(IpxPortTest, FirstTickTransitionsToBroadcasting) {
 
 TEST_F(IpxPortTest, FirstTickSendsClientPresent) {
     port.Tick(t0);
-    ASSERT_EQ(sock.sendCount(), 1u);
+    ASSERT_EQ(sock.sendCount(), 1U);
     EXPECT_EQ(sock.lastPacketType(),
-              static_cast<std::uint8_t>(PacketType::ClientPresent));
+              static_cast<std::uint8_t>(PacketType::kClientPresent));
 }
 
 // ---------------------------------------------------------------------------
@@ -174,16 +174,16 @@ TEST_F(IpxPortTest, BroadcastingDoesNotResendBeforeInterval) {
     sock.clearSends();
     // One millisecond later — should NOT resend.
     port.Tick(t0 + 1ms);
-    EXPECT_EQ(sock.sendCount(), 0u);
+    EXPECT_EQ(sock.sendCount(), 0U);
 }
 
 TEST_F(IpxPortTest, BroadcastingResendsAfterInterval) {
     port.Tick(t0);
     sock.clearSends();
     port.Tick(t0 + std::chrono::milliseconds(kBroadcastIntervalMs));
-    ASSERT_EQ(sock.sendCount(), 1u);
+    ASSERT_EQ(sock.sendCount(), 1U);
     EXPECT_EQ(sock.lastPacketType(),
-              static_cast<std::uint8_t>(PacketType::ClientPresent));
+              static_cast<std::uint8_t>(PacketType::kClientPresent));
 }
 
 // ---------------------------------------------------------------------------
@@ -195,7 +195,7 @@ TEST_F(IpxPortTest, ClientPresentHasCorrectPacketType) {
     ASSERT_GE(pkt.size(), sizeof(PacketHeader));
     const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
     EXPECT_EQ(hdr->PacketType,
-              static_cast<std::uint8_t>(PacketType::ClientPresent));
+              static_cast<std::uint8_t>(PacketType::kClientPresent));
 }
 
 TEST_F(IpxPortTest, ClientPresentHasCorrectHostMac) {
@@ -244,7 +244,7 @@ TEST_F(IpxPortTest, McuPresentSendsAck) {
             const auto* hdr =
                 reinterpret_cast<const PacketHeader*>(s.payload.data());
             if (hdr->PacketType ==
-                static_cast<std::uint8_t>(PacketType::McuAck)) {
+                static_cast<std::uint8_t>(PacketType::kMcuAck)) {
                 gotAck = true;
             }
         }
@@ -269,7 +269,7 @@ TEST_F(IpxPortTest, InitializedDoesNotSendHeartbeatImmediately) {
             const auto* hdr =
                 reinterpret_cast<const PacketHeader*>(s.payload.data());
             if (hdr->PacketType ==
-                static_cast<std::uint8_t>(PacketType::SendMessage)) {
+                static_cast<std::uint8_t>(PacketType::kSendMessage)) {
                 gotHB = true;
             }
         }
@@ -289,7 +289,7 @@ TEST_F(IpxPortTest, InitializedSendsHeartbeatAfterInterval) {
             const auto* hdr =
                 reinterpret_cast<const PacketHeader*>(s.payload.data());
             if (hdr->PacketType ==
-                static_cast<std::uint8_t>(PacketType::SendMessage)) {
+                static_cast<std::uint8_t>(PacketType::kSendMessage)) {
                 gotHB = true;
             }
         }
@@ -373,7 +373,7 @@ TEST_F(IpxPortTest, AckAfterRetryResetsTimeoutCount) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, DeviceOfflinePacketMarksDeviceOffline) {
-    registry.Upsert({{2, 7}, PhastDeviceType::IMS, true});
+    registry.Upsert({{2, 7}, PhastDeviceType::kIMS, true});
 
     auto pkt = buildDeviceOfflinePayload(2, 7);
     port.OnReceive(pkt);
@@ -412,7 +412,7 @@ TEST_F(IpxPortTest, UnknownPacketTypeIsIgnored) {
     hdr->PacketType = 0xFE;  // Not a known type.
     sock.clearSends();
     EXPECT_NO_THROW(port.OnReceive(pkt));
-    EXPECT_EQ(sock.sendCount(), 0u);
+    EXPECT_EQ(sock.sendCount(), 0U);
 }
 
 // ---------------------------------------------------------------------------
@@ -436,7 +436,7 @@ TEST_F(IpxPortTest, BuildMcuAckHasCorrectPacketType) {
     ASSERT_GE(pkt.size(), sizeof(PacketHeader));
     const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
     EXPECT_EQ(hdr->PacketType,
-              static_cast<std::uint8_t>(PacketType::McuAck));
+              static_cast<std::uint8_t>(PacketType::kMcuAck));
 }
 
 TEST_F(IpxPortTest, BuildMcuAckContainsMcuAddress) {
@@ -458,7 +458,7 @@ TEST_F(IpxPortTest, BuildHeartbeatHasSendMessagePacketType) {
     ASSERT_GE(pkt.size(), sizeof(PacketHeader));
     const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
     EXPECT_EQ(hdr->PacketType,
-              static_cast<std::uint8_t>(PacketType::SendMessage));
+              static_cast<std::uint8_t>(PacketType::kSendMessage));
 }
 
 TEST_F(IpxPortTest, BuildHeartbeatHasCorrectMinimumSize) {
@@ -476,6 +476,350 @@ TEST_F(IpxPortTest, BuildHeartbeatHasManagementFlag) {
                   sizeof(PhastSimplePacket));
     const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
         pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
-    EXPECT_EQ(phast->Flags & PHAST_PACKET_FLAG_MANAGEMENT,
-              PHAST_PACKET_FLAG_MANAGEMENT);
+    EXPECT_EQ(phast->Flags & kPhastPacketFlagManagement,
+              kPhastPacketFlagManagement);
+}
+
+// =============================================================================
+// kLink (PacketType::kLink = 0x02) event handler tests
+// =============================================================================
+
+/// Build a raw kLink payload for OnReceive().
+/// Full layout: PacketHeader(14) + PhastLinkPacket(3) + device_type(1) +
+///              subnet(1) + node(1) + FC(1) + data.
+static std::vector<std::uint8_t> buildKLinkPayload(
+    std::uint8_t                         device_type,
+    std::uint8_t                         subnet,
+    std::uint8_t                         node,
+    std::uint8_t                         fc,
+    std::initializer_list<std::uint8_t>  data = {})
+{
+    const std::size_t body_size =
+        sizeof(PhastLinkPacket) + 1U + 1U + 1U + 1U + data.size();
+    const std::size_t total = sizeof(PacketHeader) + body_size;
+
+    std::vector<std::uint8_t> pkt(total, 0U);
+
+    auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
+    const auto len16 = static_cast<std::uint16_t>(total);
+    hdr->Length = static_cast<panja::ushort_t>((len16 >> 8) | (len16 << 8));
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kLink);
+
+    std::size_t off = sizeof(PacketHeader);
+    auto* link = reinterpret_cast<PhastLinkPacket*>(pkt.data() + off);
+    link->Type    = 0x01U;
+    link->Service = static_cast<std::uint8_t>(
+        PhastLinkMessageService::kUnacknowledged);
+    link->Subnet  = 0x1eU;
+    off += sizeof(PhastLinkPacket);
+
+    pkt[off++] = device_type;
+    pkt[off++] = subnet;
+    pkt[off++] = node;
+    pkt[off++] = fc;
+    for (std::uint8_t b : data) { pkt[off++] = b; }
+
+    return pkt;
+}
+
+// ---------------------------------------------------------------------------
+// IMS kKeyState (FC=0x0a) → kEvent emitted
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, KLinkImsKeyStateEmitsKEvent) {
+    port.Tick(t0);
+    sendMcuPresent();
+
+    std::optional<Message> captured;
+    port.SetEventCallback([&](const Message& m) { captured = m; });
+
+    auto pkt = buildKLinkPayload(
+        kWireDeviceType::kIMS, 0x02U, 0x07U,
+        static_cast<std::uint8_t>(FunctionCodeIMS::kKeyState),
+        {0x05U, 0x01U, 0x00U});
+
+    port.OnReceive(pkt);
+
+    ASSERT_TRUE(captured.has_value());
+    EXPECT_EQ(captured->type,        MessageType::kEvent);
+    EXPECT_EQ(captured->device_type, kWireDeviceType::kIMS);
+    EXPECT_EQ(captured->function,
+              static_cast<std::uint8_t>(FunctionCodeIMS::kKeyState));
+    ASSERT_EQ(captured->data.size(), sizeof(FunctionImsKeyState));
+    EXPECT_EQ(captured->data[0], 0x05U);  // bitmask
+    EXPECT_EQ(captured->data[1], 0x01U);  // led
+    EXPECT_EQ(captured->data[2], 0x00U);  // last_btn
+}
+
+// ---------------------------------------------------------------------------
+// MLC kAttachedButtonEvent (FC=0x0b) → kEvent emitted with level/ramp data
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, KLinkMlcLevelEventEmitsKEvent) {
+    port.Tick(t0);
+    sendMcuPresent();
+
+    std::optional<Message> captured;
+    port.SetEventCallback([&](const Message& m) { captured = m; });
+
+    auto pkt = buildKLinkPayload(
+        kWireDeviceType::kMLC, 0x03U, 0x01U,
+        static_cast<std::uint8_t>(FunctionCodeMLC::kAttachedButtonEvent),
+        {0x64U, 0x00U, 0x01U});
+
+    port.OnReceive(pkt);
+
+    ASSERT_TRUE(captured.has_value());
+    EXPECT_EQ(captured->type,        MessageType::kEvent);
+    EXPECT_EQ(captured->device_type, kWireDeviceType::kMLC);
+    EXPECT_EQ(captured->function,
+              static_cast<std::uint8_t>(FunctionCodeMLC::kAttachedButtonEvent));
+    ASSERT_GE(captured->data.size(), 3U);
+    EXPECT_EQ(captured->data[0], 0x64U);  // level
+    EXPECT_EQ(captured->data[1], 0x00U);  // ramp_dir
+    EXPECT_EQ(captured->data[2], 0x01U);  // done
+}
+
+// ---------------------------------------------------------------------------
+// DMS kKeyState (FC=0x0a) → kEvent (same extractor as IMS)
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, KLinkDmsKeyStateEmitsKEvent) {
+    port.Tick(t0);
+    sendMcuPresent();
+
+    std::optional<Message> captured;
+    port.SetEventCallback([&](const Message& m) { captured = m; });
+
+    auto pkt = buildKLinkPayload(
+        kWireDeviceType::kDMS, 0x04U, 0x02U,
+        static_cast<std::uint8_t>(FunctionCodeIMS::kKeyState),
+        {0x01U, 0x02U, 0x00U});
+
+    port.OnReceive(pkt);
+
+    ASSERT_TRUE(captured.has_value());
+    EXPECT_EQ(captured->type,        MessageType::kEvent);
+    EXPECT_EQ(captured->device_type, kWireDeviceType::kDMS);
+    EXPECT_EQ(captured->function,
+              static_cast<std::uint8_t>(FunctionCodeIMS::kKeyState));
+    ASSERT_EQ(captured->data.size(), sizeof(FunctionImsKeyState));
+}
+
+// ---------------------------------------------------------------------------
+// Unknown FC / device_type on kLink → no callback, no crash
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, KLinkUnknownFcForImsIsDropped) {
+    port.Tick(t0);
+    sendMcuPresent();
+
+    bool called = false;
+    port.SetEventCallback([&](const Message&) { called = true; });
+
+    auto pkt = buildKLinkPayload(
+        kWireDeviceType::kIMS, 0x01U, 0x01U, 0xffU, {0x00U});
+    EXPECT_NO_THROW(port.OnReceive(pkt));
+    EXPECT_FALSE(called);
+}
+
+TEST_F(IpxPortTest, KLinkUnknownFcForMlcIsDropped) {
+    port.Tick(t0);
+    sendMcuPresent();
+
+    bool called = false;
+    port.SetEventCallback([&](const Message&) { called = true; });
+
+    auto pkt = buildKLinkPayload(
+        kWireDeviceType::kMLC, 0x01U, 0x01U,
+        static_cast<std::uint8_t>(FunctionCodeMLC::kGetStatus), {});
+    EXPECT_NO_THROW(port.OnReceive(pkt));
+    EXPECT_FALSE(called);
+}
+
+TEST_F(IpxPortTest, KLinkUnknownDeviceTypeIsDropped) {
+    port.Tick(t0);
+    sendMcuPresent();
+
+    bool called = false;
+    port.SetEventCallback([&](const Message&) { called = true; });
+
+    auto pkt = buildKLinkPayload(0xffU, 0x01U, 0x01U, 0x0aU, {0x00U});
+    EXPECT_NO_THROW(port.OnReceive(pkt));
+    EXPECT_FALSE(called);
+}
+
+TEST_F(IpxPortTest, KLinkTooShortBodyIsDropped) {
+    port.Tick(t0);
+    sendMcuPresent();
+
+    bool called = false;
+    port.SetEventCallback([&](const Message&) { called = true; });
+
+    std::vector<std::uint8_t> pkt(sizeof(PacketHeader), 0U);
+    auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kLink);
+    EXPECT_NO_THROW(port.OnReceive(pkt));
+    EXPECT_FALSE(called);
+}
+
+// =============================================================================
+// SendCommand FC=0x03 encoding tests
+// =============================================================================
+
+// Offset of the FC=0x03 wrapped payload bytes within a kSendMessage packet.
+static constexpr std::size_t kPhastPayloadOffset =
+    sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+    sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket);
+
+// ---------------------------------------------------------------------------
+// RL8 SetRelays → wire FC=0x03, payload=[subnet][node][00][05][00][85][01][bitmask]
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, SendCommandRL8HasFc03AndCorrectPayload) {
+    port.Tick(t0);
+    sendMcuPresent();
+    sock.clearSends();
+
+    Message cmd;
+    cmd.type        = MessageType::kCommand;
+    cmd.device_type = kWireDeviceType::kRL8;
+    cmd.node_id     = 0x03U;
+    cmd.function    = 0x01U;
+    cmd.subnet      = 0x01U;
+    cmd.data        = {0x0aU};  // relay bitmask
+
+    port.SendCommand(cmd);
+
+    ASSERT_EQ(sock.sendCount(), 1U);
+    const auto& pkt = sock.sends().back().payload;
+
+    ASSERT_GE(pkt.size(), kPhastPayloadOffset + 8U);
+
+    // PhastSimplePacket.FunctionCode must be 0x03
+    const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
+        pkt.data() + sizeof(PacketHeader) +
+        sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
+    EXPECT_EQ(phast->FunctionCode, 0x03U);
+
+    // FC=0x03 payload: [subnet][node][00][attr=05][00][flags=85][msg_id=01][data]
+    const std::uint8_t* payload = pkt.data() + kPhastPayloadOffset;
+    EXPECT_EQ(payload[0], 0x01U);  // subnet
+    EXPECT_EQ(payload[1], 0x03U);  // node
+    EXPECT_EQ(payload[2], 0x00U);
+    EXPECT_EQ(payload[3], 0x05U);  // attr
+    EXPECT_EQ(payload[4], 0x00U);
+    EXPECT_EQ(payload[5], 0x85U);  // flags
+    EXPECT_EQ(payload[6], 0x01U);  // msg_id
+    EXPECT_EQ(payload[7], 0x0aU);  // relay bitmask
+}
+
+// ---------------------------------------------------------------------------
+// AS16 SwitchInput → wire FC=0x03, attr=0x06, flags=0xc5, msg_id=0x01
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, SendCommandAS16HasFc03AndCorrectPayload) {
+    port.Tick(t0);
+    sendMcuPresent();
+    sock.clearSends();
+
+    Message cmd;
+    cmd.type        = MessageType::kCommand;
+    cmd.device_type = kWireDeviceType::kAS16;
+    cmd.node_id     = 0x05U;
+    cmd.function    = 0x01U;
+    cmd.subnet      = 0x02U;
+    cmd.data        = {0x03U, 0x01U};  // out_channel=3, in_channel=1
+
+    port.SendCommand(cmd);
+
+    ASSERT_EQ(sock.sendCount(), 1U);
+    const auto& pkt = sock.sends().back().payload;
+
+    ASSERT_GE(pkt.size(), kPhastPayloadOffset + 9U);
+
+    const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
+        pkt.data() + sizeof(PacketHeader) +
+        sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
+    EXPECT_EQ(phast->FunctionCode, 0x03U);
+
+    const std::uint8_t* payload = pkt.data() + kPhastPayloadOffset;
+    EXPECT_EQ(payload[0], 0x02U);  // subnet
+    EXPECT_EQ(payload[1], 0x05U);  // node
+    EXPECT_EQ(payload[2], 0x00U);
+    EXPECT_EQ(payload[3], 0x06U);  // attr
+    EXPECT_EQ(payload[4], 0x00U);
+    EXPECT_EQ(payload[5], 0xc5U);  // flags
+    EXPECT_EQ(payload[6], 0x01U);  // msg_id
+    EXPECT_EQ(payload[7], 0x03U);  // out_channel
+    EXPECT_EQ(payload[8], 0x01U);  // in_channel
+}
+
+// ---------------------------------------------------------------------------
+// MLC GoToLevel → wire FC=0x03, attr=0x05, flags=0x85, msg_id=0x06
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, SendCommandMlcHasFc03AndCorrectPayload) {
+    port.Tick(t0);
+    sendMcuPresent();
+    sock.clearSends();
+
+    Message cmd;
+    cmd.type        = MessageType::kCommand;
+    cmd.device_type = kWireDeviceType::kMLC;
+    cmd.node_id     = 0x02U;
+    cmd.function    = static_cast<std::uint8_t>(FunctionCodeMLC::kGotoLevel);
+    cmd.subnet      = 0x03U;
+    // data=[level,1,1,0,0,0,0] per capture spec
+    cmd.data        = {0x64U, 0x01U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U};
+
+    port.SendCommand(cmd);
+
+    ASSERT_EQ(sock.sendCount(), 1U);
+    const auto& pkt = sock.sends().back().payload;
+
+    ASSERT_GE(pkt.size(), kPhastPayloadOffset + 14U);
+
+    const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
+        pkt.data() + sizeof(PacketHeader) +
+        sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
+    EXPECT_EQ(phast->FunctionCode, 0x03U);
+
+    const std::uint8_t* payload = pkt.data() + kPhastPayloadOffset;
+    EXPECT_EQ(payload[0], 0x03U);  // subnet
+    EXPECT_EQ(payload[1], 0x02U);  // node
+    EXPECT_EQ(payload[2], 0x00U);
+    EXPECT_EQ(payload[3], 0x05U);  // attr
+    EXPECT_EQ(payload[4], 0x00U);
+    EXPECT_EQ(payload[5], 0x85U);  // flags
+    EXPECT_EQ(payload[6], 0x06U);  // msg_id
+    EXPECT_EQ(payload[7], 0x64U);  // level
+    EXPECT_EQ(payload[8],  0x01U);
+    EXPECT_EQ(payload[9],  0x01U);
+    EXPECT_EQ(payload[10], 0x00U);
+}
+
+// ---------------------------------------------------------------------------
+// FunctionCodeMLC enum value checks — match firmware spec
+// ---------------------------------------------------------------------------
+
+TEST(FunctionCodeMLCValues, GotoLevelIs6) {
+    EXPECT_EQ(static_cast<std::uint8_t>(FunctionCodeMLC::kGotoLevel), 0x06U);
+}
+
+TEST(FunctionCodeMLCValues, AttachedButtonEventIs0x0b) {
+    EXPECT_EQ(static_cast<std::uint8_t>(FunctionCodeMLC::kAttachedButtonEvent),
+              0x0bU);
+}
+
+// ---------------------------------------------------------------------------
+// kWireDeviceType SB1/SB2 constant checks
+// ---------------------------------------------------------------------------
+
+TEST(WireDeviceTypeValues, SB1Is16) {
+    EXPECT_EQ(kWireDeviceType::kSB1, 16U);
+}
+
+TEST(WireDeviceTypeValues, SB2Is17) {
+    EXPECT_EQ(kWireDeviceType::kSB2, 17U);
 }

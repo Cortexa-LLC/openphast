@@ -72,6 +72,9 @@ struct SimDeviceState {
     std::uint8_t loudness       = 0;   ///< Loudness on/off
     std::uint8_t muteL          = 0;   ///< Left mute
     std::uint8_t muteR          = 0;   ///< Right mute
+
+    // MLC dimmer state
+    std::uint8_t mlcLevel = 50;        ///< Brightness 0..100
 };
 
 // ---------------------------------------------------------------------------
@@ -138,10 +141,14 @@ private:
     TimePoint           last_relay_at_{};    ///< Last RL8 GetState emit
     TimePoint           last_key_at_{};      ///< Last IMS KeyState emit
     TimePoint           last_audio_at_{};    ///< Last AS16 Settings emit
+    TimePoint           last_mlc_at_{};      ///< Last MLC BasicStatus emit
+    TimePoint           last_dms_at_{};      ///< Last DMS KeyState emit
 
     static constexpr std::chrono::seconds kRelayInterval{5};
     static constexpr std::chrono::seconds kKeyInterval{10};
     static constexpr std::chrono::seconds kAudioInterval{8};
+    static constexpr std::chrono::seconds kMlcInterval{5};
+    static constexpr std::chrono::seconds kDmsInterval{10};
 
     // ---- Private implementation ----
     void RunLoop();
@@ -151,6 +158,8 @@ private:
     void EmitRL8State(std::size_t devIdx);
     void EmitIMSKeyState(std::size_t devIdx);
     void EmitAS16Settings(std::size_t devIdx);
+    void EmitMLCStatus(std::size_t devIdx);
+    void EmitDMSKeyState(std::size_t devIdx);
 
     /// Handle an inbound SendMessage payload (SetState / SwitchChannel).
     void HandleInboundMessage(std::span<const std::uint8_t> body);

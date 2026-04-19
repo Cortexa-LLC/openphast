@@ -16,14 +16,16 @@ from .const import DOMAIN, DEFAULT_HOST, DEFAULT_PORT
 
 _LOGGER = logging.getLogger(__name__)
 
-STEP_USER_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_HOST, default=DEFAULT_HOST): str,
-        vol.Required(CONF_PORT, default=DEFAULT_PORT): vol.All(
-            vol.Coerce(int), vol.Range(min=1, max=65535)
-        ),
-    }
-)
+def _user_schema(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> vol.Schema:
+    """Return the user step schema, pre-filled with the given values."""
+    return vol.Schema(
+        {
+            vol.Required(CONF_HOST, default=host): str,
+            vol.Required(CONF_PORT, default=port): vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=65535)
+            ),
+        }
+    )
 
 
 async def _async_test_connection(host: str, port: int) -> str | None:
@@ -55,6 +57,9 @@ class PanjaBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Show the host/port form; validate; create entry."""
         errors: dict[str, str] = {}
 
+        host = DEFAULT_HOST
+        port = DEFAULT_PORT
+
         if user_input is not None:
             host = user_input[CONF_HOST]
             port = user_input[CONF_PORT]
@@ -74,6 +79,6 @@ class PanjaBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=STEP_USER_SCHEMA,
+            data_schema=_user_schema(host, port),
             errors=errors,
         )

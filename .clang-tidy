@@ -23,7 +23,8 @@ Checks: >
   -modernize-avoid-c-arrays,
   -readability-identifier-length,
   -readability-convert-member-functions-to-static,
-  -bugprone-easily-swappable-parameters
+  -bugprone-easily-swappable-parameters,
+  -cert-dcl58-cpp
 
 # Project-specific disabled checks rationale:
 #
@@ -46,6 +47,11 @@ Checks: >
 #
 # -readability-convert-member-functions-to-static
 #   Overzealous in state machine classes where future state access is expected.
+#
+# -cert-dcl58-cpp
+#   Fires on std::hash<T> specializations for user-defined types. The C++ standard
+#   explicitly permits specializing std::hash in namespace std for user types.
+#   DeviceRegistry's DeviceKey hash is a standard-compliant specialization.
 
 WarningsAsErrors: ''
 HeaderFilterRegex: '.*'

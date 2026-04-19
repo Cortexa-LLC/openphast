@@ -14,6 +14,7 @@
 //   {"type":"command","device_type":5,"node_id":3,"function":1,"data":[1]}
 //   {"type":"subscribe"}
 //   {"type":"ack","seq":42,"ok":true}
+//   {"type":"announce","device_type":5,"subnet":2,"node_id":3}
 // =============================================================================
 
 #include <cstdint>
@@ -31,6 +32,7 @@ enum class MessageType : uint8_t {
     kCommand   = 1,  // HA → daemon: control a device
     kSubscribe = 2,  // HA → daemon: subscribe to all events (sent on connect)
     kAck       = 3,  // daemon → HA: command acknowledgement
+    kAnnounce  = 4,  // daemon → HA: device discovered (Version packet)
     kUnknown   = 255,
 };
 
@@ -44,11 +46,14 @@ struct Message {
     uint8_t  device_type{0};
     uint32_t node_id{0};
     uint8_t  function{0};
-    std::vector<uint8_t> data{};
+    std::vector<uint8_t> data;
 
     // kAck fields
     uint32_t seq{0};
     bool     ok{false};
+
+    // kAnnounce fields
+    uint8_t  subnet{0};
 };
 
 // ---------------------------------------------------------------------------

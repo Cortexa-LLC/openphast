@@ -41,6 +41,7 @@ target_link_libraries(panja-bridge
 # ---------------------------------------------------------------------------
 add_executable(panja-sim
     simulator/main.cpp
+    simulator/sim_config.cpp
 )
 
 target_include_directories(panja-sim
@@ -55,9 +56,10 @@ target_include_directories(panja-sim
 if(BUILD_TESTING)
     target_link_libraries(panja-sim
         PRIVATE
-            panja-simulator   # provides libpanja-simulator.a
-            panja-bridge-lib  # transitive via panja-simulator, but explicit
+            panja-simulator          # provides libpanja-simulator.a
+            panja-bridge-lib         # transitive via panja-simulator, but explicit
             panja_warnings
+            nlohmann_json::nlohmann_json
     )
 else()
     # Compile simulator sources directly when tests are disabled.
@@ -68,6 +70,7 @@ else()
         PRIVATE
             panja-bridge-lib
             panja_warnings
+            nlohmann_json::nlohmann_json
     )
 endif()
 

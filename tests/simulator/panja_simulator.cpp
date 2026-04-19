@@ -9,6 +9,8 @@
 
 #include "simulator/panja_simulator.h"
 
+#include "panja/ipx_socket.h"
+
 #include "panja/constants.h"
 
 #include <cstring>
@@ -69,7 +71,10 @@ uint8_t PanjaSimulator::WireTypeFor(PhastDeviceType) noexcept {
 // ---------------------------------------------------------------------------
 // Wire constants (must match IpxSocket / PanjaBridge expectations)
 // ---------------------------------------------------------------------------
-// Use panja::PANJA_PORT from constants.h (included via panja_simulator.h →
+/// EtherType used on the wire — must match kEthPIpx in ipx_socket.cpp.
+static constexpr uint16_t kSimEthPIpx = 0x8137U;
+
+// Use panja::kPanjaPort from constants.h (included via panja_simulator.h →
 // device_types.h → indirectly, or directly via the include above).
 // Do NOT redefine here — causes ambiguity with 'using namespace panja'.
 static constexpr uint8_t  kBroadcastMac[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
@@ -81,34 +86,34 @@ static inline void WriteU16BE(uint8_t* buf, uint16_t val) {
     buf[0] = static_cast<uint8_t>((val >> 8) & 0xff);
     buf[1] = static_cast<uint8_t>( val       & 0xff);
 }
-static inline uint16_t ReadU16BE(const uint8_t* buf) {
-    return static_cast<uint16_t>((static_cast<uint16_t>(buf[0]) << 8) | buf[1]);
-}
 
 // ---------------------------------------------------------------------------
-// SendRawFrame — transmit one Ethernet frame
+// SendRawFrame — transmit one IPX/Ethernet frame via IpxSocket::BuildFrame
 // ---------------------------------------------------------------------------
+/// Builds a proper Ethernet + IPX header frame (matching what panja-bridge
+/// expects) and transmits it via sendto() on the given AF_PACKET fd.
 static void SendRawFrame(int                          fd,
                          unsigned int                 ifindex,
                          const uint8_t                src[6],
                          const uint8_t                dst[6],
-                         uint16_t                     ethertype,
+                         uint16_t                     /*ethertype — always kSimEthPIpx*/,
                          std::span<const uint8_t>     payload)
 {
-    std::vector<uint8_t> frame;
-    frame.reserve(14 + payload.size());
+    // Build a proper IPX frame via IpxSocket::BuildFrame so the EtherType
+    // (0x8137) and 30-byte IPX header match what panja-bridge expects.
+    std::array<uint8_t, 6> src_arr, dst_arr;
+    std::copy(src, src + 6, src_arr.begin());
+    std::copy(dst, dst + 6, dst_arr.begin());
 
-    // Ethernet header
-    for (int i = 0; i < 6; ++i) frame.push_back(dst[i]);
-    for (int i = 0; i < 6; ++i) frame.push_back(src[i]);
-    frame.push_back(static_cast<uint8_t>(ethertype >> 8));
-    frame.push_back(static_cast<uint8_t>(ethertype & 0xff));
-
-    for (auto b : payload) frame.push_back(b);
+    // Use kPanjaPort as the IPX source and destination socket numbers.
+    auto frame = panja::IpxSocket::BuildFrame(
+        src_arr, panja::kPanjaPort,
+        dst_arr, panja::kPanjaPort,
+        payload);
 
     sockaddr_ll addr{};
     addr.sll_family   = AF_PACKET;
-    addr.sll_protocol = htons(ethertype);
+    addr.sll_protocol = htons(kSimEthPIpx);
     addr.sll_ifindex  = static_cast<int>(ifindex);
     addr.sll_halen    = 6;
     std::memcpy(addr.sll_addr, dst, 6);
@@ -148,7 +153,8 @@ PanjaSimulator::~PanjaSimulator() { Stop(); }
 void PanjaSimulator::Start() {
     if (running_.exchange(true)) return;  // Already started
 
-    fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(PANJA_PORT));
+    // Open socket for ETH_P_IPX (0x8137) — must match panja-bridge's EtherType.
+    fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(kSimEthPIpx));
     if (fd_ < 0) {
         running_.store(false);
         throw std::runtime_error("PanjaSimulator: socket() failed");
@@ -188,11 +194,13 @@ void PanjaSimulator::Stop() noexcept {
 // static
 uint8_t PanjaSimulator::WireTypeFor(PhastDeviceType type) noexcept {
     switch (type) {
-        case PhastDeviceType::RL6:  return kWireDeviceType::RL6;
-        case PhastDeviceType::IMS:  return kWireDeviceType::IMS;
-        case PhastDeviceType::AS16: return kWireDeviceType::AS16;
-        case PhastDeviceType::AS8:  return kWireDeviceType::AS8;
-        default:                    return 0;
+        case PhastDeviceType::kRL6:        return kWireDeviceType::kRL6;
+        case PhastDeviceType::kIMS:        return kWireDeviceType::kIMS;
+        case PhastDeviceType::kAS16:       return kWireDeviceType::kAS16;
+        case PhastDeviceType::kAS8:        return kWireDeviceType::kAS8;
+        case PhastDeviceType::kMLCMedium: return kWireDeviceType::kMLC;
+        case PhastDeviceType::kDMS:        return kWireDeviceType::kDMS;
+        default:                          return 0;
     }
 }
 
@@ -227,9 +235,9 @@ void PanjaSimulator::SendMcuPresent() {
     PacketMcuPresent pres{};
     std::span<const uint8_t> body_span(
         reinterpret_cast<const uint8_t*>(&pres), sizeof(pres));
-    auto payload = BuildPhastPayload(PacketType::McuPresent, body_span);
+    auto payload = BuildPhastPayload(PacketType::kMcuPresent, body_span);
 
-    SendRawFrame(fd_, ifindex, src_mac_, kBroadcastMac, PANJA_PORT,
+    SendRawFrame(fd_, ifindex, src_mac_, kBroadcastMac, kPanjaPort,
                  std::span<const uint8_t>(payload));
     mcu_present_count_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -245,19 +253,19 @@ void PanjaSimulator::AnnounceDevices() {
         // Body: PacketSendMessage + PhastLinkPacket + PhastSimplePacket + FunctionVersion
         PacketSendMessage send_msg{};
         send_msg.Priority      = 0;
-        send_msg.Domain        = PHAST_DOMAIN;
+        send_msg.Domain        = kPhastDomain;
 
         PhastLinkPacket link_pkt{};
         link_pkt.Type    = 0;
-        link_pkt.Service = static_cast<uint8_t>(PhastLinkMessageService::Unacknowledged);
+        link_pkt.Service = static_cast<uint8_t>(PhastLinkMessageService::kUnacknowledged);
         link_pkt.Subnet  = dev.wireType;  // wire device-type routing key
 
         PhastSimplePacket simple_pkt{};
-        simple_pkt.Flags        = 0;
+        simple_pkt.Flags        = kPhastPacketFlagManagement;
         simple_pkt.Priority     = 0;
         simple_pkt.PacketNumber = 0;
         simple_pkt.FunctionCode =
-            static_cast<uint8_t>(FunctionCodeManagement::Version);
+            static_cast<uint8_t>(FunctionCodeManagement::kVersion);
         simple_pkt.Length =
             static_cast<uint8_t>(sizeof(PhastSimplePacket) + sizeof(FunctionVersion));
 
@@ -279,10 +287,10 @@ void PanjaSimulator::AnnounceDevices() {
         std::memcpy(body.data() + off, &simple_pkt, sizeof(simple_pkt)); off += sizeof(simple_pkt);
         std::memcpy(body.data() + off, &ver,        sizeof(ver));
 
-        auto payload = BuildPhastPayload(PacketType::SendMessage,
+        auto payload = BuildPhastPayload(PacketType::kSendMessage,
                                          std::span<const uint8_t>(body));
 
-        SendRawFrame(fd_, ifindex, src_mac_, kBroadcastMac, PANJA_PORT,
+        SendRawFrame(fd_, ifindex, src_mac_, kBroadcastMac, kPanjaPort,
                      std::span<const uint8_t>(payload));
     }
 }
@@ -309,28 +317,30 @@ void PanjaSimulator::RunLoop() {
             // Skip our own frames (src MAC matches src_mac_)
             if (std::memcmp(frame + 6, src_mac_, 6) == 0) continue;
 
-            // Validate ethertype
-            uint16_t etype = ReadU16BE(frame + 12);
-            if (etype != PANJA_PORT) continue;
+            // Parse via IpxSocket::ParseFrame so EtherType check (0x8137)
+            // and IPX header skip (30 bytes) are handled correctly.
+            auto parsed = panja::IpxSocket::ParseFrame(
+                std::span<const uint8_t>(frame, static_cast<std::size_t>(n)));
+            if (!parsed.has_value()) continue;
 
-            // The PHAST payload follows the Ethernet header (14 bytes)
-            ssize_t payload_len = n - 14;
-            if (payload_len < static_cast<ssize_t>(sizeof(PacketHeader))) continue;
+            // parsed->payload is the PHAST payload after the IPX header.
+            if (parsed->payload.size() < sizeof(PacketHeader)) continue;
 
-            const auto* hdr = reinterpret_cast<const PacketHeader*>(frame + 14);
+            const auto* hdr = reinterpret_cast<const PacketHeader*>(
+                parsed->payload.data());
             auto pkt_type = static_cast<PacketType>(hdr->PacketType);
 
             std::span<const uint8_t> body(
-                frame + 14 + sizeof(PacketHeader),
-                static_cast<std::size_t>(payload_len) - sizeof(PacketHeader));
+                parsed->payload.data() + sizeof(PacketHeader),
+                parsed->payload.size() - sizeof(PacketHeader));
 
             switch (pkt_type) {
-                case PacketType::ClientPresent:
+                case PacketType::kClientPresent:
                     client_present_count_.fetch_add(1, std::memory_order_relaxed);
                     SendMcuPresent();
                     AnnounceDevices();
                     break;
-                case PacketType::SendMessage:
+                case PacketType::kSendMessage:
                     HandleInboundMessage(body);
                     break;
                 default:
@@ -352,7 +362,7 @@ void PanjaSimulator::EmitPeriodicEvents() {
     if (now - last_relay_at_ >= kRelayInterval) {
         last_relay_at_ = now;
         for (std::size_t i = 0; i < devices_.size(); ++i) {
-            if (devices_[i].wireType == kWireDeviceType::RL8) {
+            if (devices_[i].wireType == kWireDeviceType::kRL8) {
                 EmitRL8State(i);
             }
         }
@@ -361,7 +371,7 @@ void PanjaSimulator::EmitPeriodicEvents() {
     if (now - last_key_at_ >= kKeyInterval) {
         last_key_at_ = now;
         for (std::size_t i = 0; i < devices_.size(); ++i) {
-            if (devices_[i].wireType == kWireDeviceType::IMS) {
+            if (devices_[i].wireType == kWireDeviceType::kIMS) {
                 EmitIMSKeyState(i);
             }
         }
@@ -370,15 +380,33 @@ void PanjaSimulator::EmitPeriodicEvents() {
     if (now - last_audio_at_ >= kAudioInterval) {
         last_audio_at_ = now;
         for (std::size_t i = 0; i < devices_.size(); ++i) {
-            if (devices_[i].wireType == kWireDeviceType::AS16) {
+            if (devices_[i].wireType == kWireDeviceType::kAS16) {
                 EmitAS16Settings(i);
+            }
+        }
+    }
+
+    if (now - last_mlc_at_ >= kMlcInterval) {
+        last_mlc_at_ = now;
+        for (std::size_t i = 0; i < devices_.size(); ++i) {
+            if (devices_[i].wireType == kWireDeviceType::kMLC) {
+                EmitMLCStatus(i);
+            }
+        }
+    }
+
+    if (now - last_dms_at_ >= kDmsInterval) {
+        last_dms_at_ = now;
+        for (std::size_t i = 0; i < devices_.size(); ++i) {
+            if (devices_[i].wireType == kWireDeviceType::kDMS) {
+                EmitDMSKeyState(i);
             }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// EmitRL8State — send a FunctionCodeRL::GetState event
+// EmitRL8State — send a FunctionCodeRL::kGetState event
 // ---------------------------------------------------------------------------
 void PanjaSimulator::EmitRL8State(std::size_t devIdx) {
     const auto& st = states_[devIdx];
@@ -388,13 +416,13 @@ void PanjaSimulator::EmitRL8State(std::size_t devIdx) {
     std::span<const uint8_t> data(
         reinterpret_cast<const uint8_t*>(&rl), sizeof(rl));
     SendDeviceEvent(devIdx,
-                    static_cast<uint8_t>(FunctionCodeRL::GetState),
+                    static_cast<uint8_t>(FunctionCodeRL::kGetState),
                     data);
     device_event_count_.fetch_add(1, std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------
-// EmitIMSKeyState — send a FunctionCodeIMS::KeyState event
+// EmitIMSKeyState — send a FunctionCodeIMS::kKeyState event
 // ---------------------------------------------------------------------------
 void PanjaSimulator::EmitIMSKeyState(std::size_t devIdx) {
     const auto& st = states_[devIdx];
@@ -406,13 +434,13 @@ void PanjaSimulator::EmitIMSKeyState(std::size_t devIdx) {
     std::span<const uint8_t> data(
         reinterpret_cast<const uint8_t*>(&ks), sizeof(ks));
     SendDeviceEvent(devIdx,
-                    static_cast<uint8_t>(FunctionCodeIMS::KeyState),
+                    static_cast<uint8_t>(FunctionCodeIMS::kKeyState),
                     data);
     device_event_count_.fetch_add(1, std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------
-// EmitAS16Settings — send a FunctionCodeAS::Settings event
+// EmitAS16Settings — send a FunctionCodeAS::kSettings event
 // ---------------------------------------------------------------------------
 void PanjaSimulator::EmitAS16Settings(std::size_t devIdx) {
     const auto& st = states_[devIdx];
@@ -433,7 +461,44 @@ void PanjaSimulator::EmitAS16Settings(std::size_t devIdx) {
     std::span<const uint8_t> data(
         reinterpret_cast<const uint8_t*>(&s), sizeof(s));
     SendDeviceEvent(devIdx,
-                    static_cast<uint8_t>(FunctionCodeAS::Settings),
+                    static_cast<uint8_t>(FunctionCodeAS::kSettings),
+                    data);
+    device_event_count_.fetch_add(1, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// EmitMLCStatus — send a FunctionCodeMLC::kBasicStatus event
+// ---------------------------------------------------------------------------
+void PanjaSimulator::EmitMLCStatus(std::size_t devIdx) {
+    const auto& st = states_[devIdx];
+    FunctionMlcBasicStatus ms{};
+    ms.Brightness     = st.mlcLevel;
+    ms.ButtonState    = 0;
+    ms.ButtonAttached = 0;
+    ms.LEDLevel       = st.mlcLevel;
+
+    std::span<const uint8_t> data(
+        reinterpret_cast<const uint8_t*>(&ms), sizeof(ms));
+    SendDeviceEvent(devIdx,
+                    static_cast<uint8_t>(FunctionCodeMLC::kBasicStatus),
+                    data);
+    device_event_count_.fetch_add(1, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// EmitDMSKeyState — send a FunctionCodeDMS::kKeyState event
+// ---------------------------------------------------------------------------
+void PanjaSimulator::EmitDMSKeyState(std::size_t devIdx) {
+    const auto& st = states_[devIdx];
+    FunctionImsKeyState ks{};
+    ks.KeyMask     = st.keyMask;
+    ks.LedLevel    = st.ledLevel;
+    ks.ReleaseMask = st.releaseMask;
+
+    std::span<const uint8_t> data(
+        reinterpret_cast<const uint8_t*>(&ks), sizeof(ks));
+    SendDeviceEvent(devIdx,
+                    static_cast<uint8_t>(FunctionCodeDMS::kKeyState),
                     data);
     device_event_count_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -453,14 +518,14 @@ void PanjaSimulator::SendDeviceEvent(std::size_t                  devIdx,
 
     PacketSendMessage send_msg{};
     send_msg.Priority = 0;
-    send_msg.Domain   = PHAST_DOMAIN;
+    send_msg.Domain   = kPhastDomain;
     send_msg.MessageLength = static_cast<uint8_t>(
         sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) + data.size());
 
     // link->Subnet is the wire device-type routing key
     PhastLinkPacket link_pkt{};
     link_pkt.Type    = 0;
-    link_pkt.Service = static_cast<uint8_t>(PhastLinkMessageService::Unacknowledged);
+    link_pkt.Service = static_cast<uint8_t>(PhastLinkMessageService::kUnacknowledged);
     link_pkt.Subnet  = dev.wireType;  // wire device-type routing key
 
     PhastSimplePacket simple_pkt{};
@@ -478,10 +543,10 @@ void PanjaSimulator::SendDeviceEvent(std::size_t                  devIdx,
     std::memcpy(body.data() + off, &simple_pkt, sizeof(simple_pkt)); off += sizeof(simple_pkt);
     std::memcpy(body.data() + off, data.data(), data.size());
 
-    auto payload = BuildPhastPayload(PacketType::SendMessage,
+    auto payload = BuildPhastPayload(PacketType::kSendMessage,
                                      std::span<const uint8_t>(body));
 
-    SendRawFrame(fd_, ifindex, src_mac_, kBroadcastMac, PANJA_PORT,
+    SendRawFrame(fd_, ifindex, src_mac_, kBroadcastMac, kPanjaPort,
                  std::span<const uint8_t>(payload));
 }
 
@@ -514,24 +579,32 @@ void PanjaSimulator::HandleInboundMessage(std::span<const uint8_t> body) {
 
     auto& st = states_[idx];
 
-    if (wire_type == kWireDeviceType::RL8) {
-        if (fn == static_cast<uint8_t>(FunctionCodeRL::SetState) &&
+    if (wire_type == kWireDeviceType::kRL8) {
+        if (fn == static_cast<uint8_t>(FunctionCodeRL::kSetState) &&
             data.size() >= sizeof(FunctionRlState)) {
             const auto* rl = reinterpret_cast<const FunctionRlState*>(data.data());
             st.relayMask = rl->RelayState;
             // Echo the new state back immediately
             EmitRL8State(idx);
         }
-    } else if (wire_type == kWireDeviceType::IMS) {
+    } else if (wire_type == kWireDeviceType::kIMS) {
         // IMS typically receives key-LED commands; no standard inbound SetState
-    } else if (wire_type == kWireDeviceType::AS16) {
-        if (fn == static_cast<uint8_t>(FunctionCodeAS::SwitchChannel) &&
+    } else if (wire_type == kWireDeviceType::kAS16) {
+        if (fn == static_cast<uint8_t>(FunctionCodeAS::kSwitchChannel) &&
             data.size() >= sizeof(FunctionAsSwitchInput)) {
             const auto* si = reinterpret_cast<const FunctionAsSwitchInput*>(data.data());
             st.outputChannel = si->OutputChannel;
             st.inputChannel  = si->InputChannel;
             // Echo the new settings
             EmitAS16Settings(idx);
+        }
+    } else if (wire_type == kWireDeviceType::kMLC) {
+        if (fn == static_cast<uint8_t>(FunctionCodeMLC::kGotoLevel) &&
+            data.size() >= sizeof(FunctionMlcGotoLevel)) {
+            const auto* gl = reinterpret_cast<const FunctionMlcGotoLevel*>(data.data());
+            st.mlcLevel = gl->TargetLevel;
+            // Echo the new brightness status back immediately
+            EmitMLCStatus(idx);
         }
     }
 }

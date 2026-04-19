@@ -4,29 +4,32 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from homeassistant.components.event import EventEntity, EventEntityDescription
+from homeassistant.components.event import EventEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
+    DEVICE_MODEL_NAMES,
+    DEVICE_TYPE_DMS,
     DOMAIN,
+    MANUFACTURER,
     KEYPAD_DEVICE_TYPES,
-    KEYPAD_FUNCTION_GET_KEY_STATE,
+    KEY_STATE_HOLD,
     KEY_STATE_PRESS,
     KEY_STATE_RELEASE,
-    MSG_TYPE_EVENT,
+    KEYPAD_FUNCTION_GET_KEY_STATE,
 )
 from .coordinator import PanjaBridgeCoordinator
+from .device_names import lookup_by_node
 
 _LOGGER = logging.getLogger(__name__)
 
-_KEYPAD_DESCRIPTION = EventEntityDescription(
-    key="keypad_button",
-    translation_key="keypad_button",
-    event_types=["press", "release"],
-)
+# Event type names exposed in HA event entities
+EVENT_TYPE_BUTTON_PRESS = "button_press"
+EVENT_TYPE_BUTTON_RELEASE = "button_release"
+EVENT_TYPE_BUTTON_HOLD = "button_hold"
 
 
 async def async_setup_entry(
@@ -34,87 +37,139 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Panja keypad event entities from a config entry."""
+    """Set up event entities via dynamic device discovery.
+
+    Registers a discovery listener with the coordinator.  When the bridge
+    announces a keypad device (IMS or DMS) the listener creates a
+    :class:`PanjaKeypardEvent` entity and adds it to HA.
+    """
     coordinator: PanjaBridgeCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    keypad_configs: list[dict[str, Any]] = entry.options.get("keypad_devices", [])
-    entities = [
-        PanjaKepadEvent(
-            coordinator=coordinator,
-            device_type=cfg["device_type"],
-            node_id=cfg["node_id"],
-            button=cfg.get("button", 0),
-            name=cfg.get("name", f"Keypad {cfg['node_id']}/Button {cfg.get('button', 0)}"),
-            unique_id=f"{entry.entry_id}_{cfg['device_type']}_{cfg['node_id']}_{cfg.get('button', 0)}",
+    _added: set[tuple[int, int, int]] = set()
+
+    @callback
+    def _discovery_callback(announce: dict[str, Any]) -> None:
+        """Called by the coordinator when a device is announced."""
+        device_type: int = announce.get("device_type", -1)
+        if device_type not in KEYPAD_DEVICE_TYPES:
+            return
+
+        subnet: int = announce.get("subnet", 1)
+        node_id: int = announce.get("node_id", -1)
+
+        key = (device_type, subnet, node_id)
+        if key in _added:
+            return
+
+        _added.add(key)
+        _LOGGER.debug(
+            "panja_bridge: event discovery – type=%d subnet=%d node_id=%d",
+            device_type,
+            subnet,
+            node_id,
         )
-        for cfg in keypad_configs
-    ]
-    async_add_entities(entities)
+        async_add_entities(
+            [PanjaKeypardEvent(coordinator, entry, device_type, subnet, node_id)]
+        )
+
+    coordinator.async_register_discovery(_discovery_callback)
 
 
-class PanjaKepadEvent(EventEntity):
-    """A single keypad button on an IMS/DMS keypad.
+class PanjaKeypardEvent(EventEntity):
+    """A Panja IMS/DMS keypad device as a HA event entity.
 
-    Wire protocol:
-      Event → {"type":"event","device_type":10|20,"node_id":<n>,
-               "function":2,"data":[<button>,<state>]}
-      state: 0=release, 1=press
+    Each button press or release on the physical keypad fires a HA event that
+    automations can react to.  The entity name and unique_id are deterministic;
+    users can rename/reassign the device through the HA device registry.
     """
 
-    entity_description = _KEYPAD_DESCRIPTION
     _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_event_types = [EVENT_TYPE_BUTTON_PRESS, EVENT_TYPE_BUTTON_RELEASE, EVENT_TYPE_BUTTON_HOLD]
 
     def __init__(
         self,
         coordinator: PanjaBridgeCoordinator,
+        entry: ConfigEntry,
         device_type: int,
+        subnet: int,
         node_id: int,
-        button: int,
-        name: str,
-        unique_id: str,
     ) -> None:
         self._coordinator = coordinator
+        self._entry = entry
         self._device_type = device_type
+        self._subnet = subnet
         self._node_id = node_id
-        self._button = button
-        self._attr_name = name
-        self._attr_unique_id = unique_id
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        model = "IMS" if self._device_type == 10 else "DMS"
-        return DeviceInfo(
-            identifiers={(DOMAIN, f"{model.lower()}_{self._node_id}")},
-            name=f"Panja {model} #{self._node_id}",
-            manufacturer="Panja",
-            model=model,
+        model_name = DEVICE_MODEL_NAMES.get(device_type, f"Device{device_type}")
+
+        # DMS has a built-in LCD display; IMS is a simpler button-only keypad
+        self._attr_icon = (
+            "mdi:monitor-dashboard" if device_type == DEVICE_TYPE_DMS
+            else "mdi:gesture-tap-button"
         )
 
+        self._attr_unique_id = (
+            f"{entry.entry_id}_{device_type}_{subnet}_{node_id}"
+        )
+        self._attr_name = f"Panja {model_name} {node_id}"
+
+        # Enrich name and area from device cache when available
+        cache_entry = lookup_by_node(subnet, node_id)
+        cached_name: str | None = cache_entry.get("name") if cache_entry else None
+        suggested_area: str | None = cache_entry.get("area") if cache_entry else None
+
+        self._attr_name = cached_name or self._attr_name
+
+        device_info_kwargs: dict = {
+            "identifiers": {(DOMAIN, f"{entry.entry_id}_{device_type}_{subnet}_{node_id}")},
+            "name": self._attr_name,
+            "manufacturer": MANUFACTURER,
+            "model": model_name,
+        }
+        if suggested_area:
+            device_info_kwargs["suggested_area"] = suggested_area
+
+        self._attr_device_info = DeviceInfo(**device_info_kwargs)
+
+    # ------------------------------------------------------------------
+    # HA lifecycle
+    # ------------------------------------------------------------------
+
     async def async_added_to_hass(self) -> None:
-        """Register event callback."""
+        """Register event callback with the coordinator."""
         self._coordinator.async_register(
             self._device_type, self._node_id, self._handle_event
         )
 
     async def async_will_remove_from_hass(self) -> None:
-        """Unregister event callback."""
+        """Deregister event callback."""
         self._coordinator.async_unregister(
             self._device_type, self._node_id, self._handle_event
         )
 
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
+
     @callback
     def _handle_event(self, msg: dict[str, Any]) -> None:
-        """Handle an incoming event for this keypad."""
-        if msg.get("type") != MSG_TYPE_EVENT:
-            return
-        if msg.get("function") != KEYPAD_FUNCTION_GET_KEY_STATE:
-            return
+        """Fire a HA event when a keypad button state changes."""
         data: list[int] = msg.get("data", [])
-        if len(data) < 2:
-            return
-        if data[0] != self._button:
+        if not data:
             return
 
-        event_type = "press" if data[1] == KEY_STATE_PRESS else "release"
-        self._trigger_event(event_type, {"button": self._button, "state": data[1]})
+        key_state = data[0]
+        button_id = data[1] if len(data) > 1 else 0
+
+        if key_state == KEY_STATE_PRESS:
+            event_type = EVENT_TYPE_BUTTON_PRESS
+        elif key_state == KEY_STATE_RELEASE:
+            event_type = EVENT_TYPE_BUTTON_RELEASE
+        elif key_state == KEY_STATE_HOLD:
+            event_type = EVENT_TYPE_BUTTON_HOLD
+        else:
+            return
+
+        self._trigger_event(event_type, {"button": button_id})
         self.async_write_ha_state()

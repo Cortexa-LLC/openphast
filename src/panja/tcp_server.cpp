@@ -12,6 +12,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <stdexcept>
@@ -24,9 +26,8 @@ namespace panja {
 // ---------------------------------------------------------------------------
 static void SetNonBlocking(int fd) {
     int flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0) {
-        flags = 0;
-    }
+    flags = std::max(flags, 0);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
@@ -52,12 +53,14 @@ TcpServer::~TcpServer() {
 // ---------------------------------------------------------------------------
 
 void TcpServer::Listen(const std::string& addr, uint16_t port) {
-    if (listen_fd_ >= 0)
+    if (listen_fd_ >= 0) {
         throw std::runtime_error("TcpServer: already listening");
+    }
 
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0)
+    if (fd < 0) {
         throw std::runtime_error(std::string("TcpServer: socket(): ") + std::strerror(errno));
+    }
     SetNonBlocking(fd);
 
     // Allow rapid restart
@@ -72,6 +75,7 @@ void TcpServer::Listen(const std::string& addr, uint16_t port) {
         throw std::runtime_error("TcpServer: invalid address: " + addr);
     }
 
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- POSIX socket API
     if (::bind(fd, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) < 0) {
         ::close(fd);
         throw std::runtime_error(std::string("TcpServer: bind(): ") + std::strerror(errno));
@@ -84,11 +88,13 @@ void TcpServer::Listen(const std::string& addr, uint16_t port) {
 
     // Discover the actual port (important when port=0 was requested)
     sockaddr_in bound{};
-    socklen_t   len = sizeof(bound);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &len) == 0)
+    socklen_t   bound_len = sizeof(bound);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- POSIX socket API
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &bound_len) == 0) {
         port_ = ntohs(bound.sin_port);
-    else
+    } else {
         port_ = port;
+    }
 
     listen_fd_ = fd;
 }
@@ -99,6 +105,25 @@ void TcpServer::Listen(const std::string& addr, uint16_t port) {
 
 void TcpServer::SetMessageCallback(MessageCallback cb) {
     callback_ = std::move(cb);
+}
+
+// ---------------------------------------------------------------------------
+// SetNewClientCallback
+// ---------------------------------------------------------------------------
+
+void TcpServer::SetNewClientCallback(NewClientCallback cb) {
+    new_client_callback_ = std::move(cb);
+}
+
+// ---------------------------------------------------------------------------
+// SendTo
+// ---------------------------------------------------------------------------
+
+bool TcpServer::SendTo(int fd, const Message& msg) {
+    std::string line = Serialize(msg);
+    line += '\n';
+    ssize_t sent = ::send(fd, line.data(), line.size(), MSG_NOSIGNAL);
+    return sent >= 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -115,9 +140,10 @@ void TcpServer::Poll(int timeout_ms) {
     std::vector<pollfd> fds;
     fds.reserve(1 + n_clients);
 
-    fds.push_back({listen_fd_, POLLIN, 0});
-    for (const auto& c : clients_)
-        fds.push_back({c.fd, POLLIN, 0});
+    fds.push_back({.fd = listen_fd_, .events = POLLIN, .revents = 0});
+    for (const auto& c : clients_) {
+        fds.push_back({.fd = c.fd, .events = POLLIN, .revents = 0});
+    }
 
     int rc = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout_ms);
     if (rc <= 0) {
@@ -125,8 +151,9 @@ void TcpServer::Poll(int timeout_ms) {
     }
 
     // Check listen socket first
-    if (fds[0].revents & POLLIN)
+    if ((fds[0].revents & POLLIN) != 0) {
         AcceptPending();
+    }
 
     // Check clients in reverse order so removal by index is safe
     // Note: clients_ may have grown if AcceptPending() was called, but we only
@@ -138,8 +165,9 @@ void TcpServer::Poll(int timeout_ms) {
         }
 
         short revents = fds[1 + idx].revents;
-        if (revents & (POLLIN | POLLHUP | POLLERR))
+        if ((revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
             ReadClient(idx);
+        }
     }
 }
 
@@ -190,34 +218,42 @@ size_t   TcpServer::ClientCount()  const {
 void TcpServer::AcceptPending() {
     while (true) {
         sockaddr_in peer{};
-        socklen_t   len = sizeof(peer);
+        socklen_t   peer_len = sizeof(peer);
         int cfd = ::accept(listen_fd_,
+                           // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- POSIX socket API
                            reinterpret_cast<sockaddr*>(&peer),
-                           &len);
+                           &peer_len);
         if (cfd < 0) {
             break;  // EAGAIN / EWOULDBLOCK — no more pending connections
         }
         SetNonBlocking(cfd);
         clients_.push_back({cfd, {}});
+
+        // Notify listener (e.g. PanjaBridge) so it can replay known state
+        // to the newly-connected client.
+        if (new_client_callback_) {
+            new_client_callback_(cfd);
+        }
     }
 }
 
 void TcpServer::ReadClient(size_t idx) {
-    static constexpr int kBufSize = 4096;
-    char buf[kBufSize];
+    static constexpr std::size_t kBufSize = 4096;
+    std::array<char, kBufSize> buf{};
 
     Client& client = clients_[idx];
-    ssize_t n = ::recv(client.fd, buf, kBufSize, 0);
+    ssize_t n = ::recv(client.fd, buf.data(), kBufSize, 0);
 
     if (n <= 0) {
         // n == 0  → peer closed connection
         // n <  0  → EAGAIN (no data) or real error
-        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
             RemoveClient(idx);
+        }
         return;
     }
 
-    client.recv_buf.append(buf, static_cast<size_t>(n));
+    client.recv_buf.append(buf.data(), static_cast<size_t>(n));
 
     // Dispatch all complete lines
     std::string& rbuf = client.recv_buf;
@@ -229,8 +265,9 @@ void TcpServer::ReadClient(size_t idx) {
         }
 
         std::string_view line{rbuf.data() + start, nl - start};
-        if (!line.empty())
+        if (!line.empty()) {
             ProcessLine(line);
+        }
 
         start = nl + 1;
     }
@@ -239,17 +276,17 @@ void TcpServer::ReadClient(size_t idx) {
 
 void TcpServer::RemoveClient(size_t idx) {
     ::close(clients_[idx].fd);
-    clients_.erase(clients_.begin() + static_cast<ptrdiff_t>(idx));
+    clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(idx));
 }
 
 void TcpServer::ProcessLine(std::string_view line) {
-    auto msg = Deserialize(line);
-    if (!msg.has_value()) {
-        return;      // silently drop invalid JSON
+    if (!callback_) {
+        return;
     }
-    if (callback_) {
+    auto msg = Deserialize(line);
+    if (msg) {
         callback_(*msg);
     }
 }
 
-} // namespace panja
+}  // namespace panja

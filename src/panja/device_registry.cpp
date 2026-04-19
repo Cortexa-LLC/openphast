@@ -9,7 +9,7 @@
 namespace panja {
 
 void DeviceRegistry::Upsert(DeviceEntry entry) {
-    entries_[entry.key] = std::move(entry);
+    entries_[entry.key] = entry;
 }
 
 void DeviceRegistry::MarkOffline(DeviceKey key) {
@@ -42,6 +42,47 @@ std::size_t DeviceRegistry::Size() const noexcept {
 
 void DeviceRegistry::Clear() {
     entries_.clear();
+    announce_index_.clear();
 }
 
-} // namespace panja
+void DeviceRegistry::RegisterDevice(std::uint8_t device_type,
+                                    std::uint8_t subnet,
+                                    std::uint8_t node_id) {
+    // Update the announcement index.
+    announce_index_[{device_type, subnet}] = node_id;
+
+    // Also keep the main DeviceEntry registry up-to-date so downstream
+    // code that calls Find() by (subnet, node) still works.
+    DeviceKey dk{subnet, node_id};
+    auto it = entries_.find(dk);
+    if (it == entries_.end()) {
+        DeviceEntry entry;
+        entry.key    = dk;
+        entry.type   = static_cast<PhastDeviceType>(device_type);
+        entry.online = true;
+        entries_[dk] = entry;
+    }
+}
+
+std::optional<std::uint8_t> DeviceRegistry::LookupNode(
+    std::uint8_t device_type, std::uint8_t subnet) const
+{
+    auto it = announce_index_.find({device_type, subnet});
+    if (it == announce_index_.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+std::optional<std::uint8_t> DeviceRegistry::LookupNodeBySubnet(
+    std::uint8_t subnet) const
+{
+    for (const auto& [key, node_id] : announce_index_) {
+        if (key.subnet == subnet) {
+            return node_id;
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace panja

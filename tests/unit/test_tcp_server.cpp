@@ -367,4 +367,99 @@ TEST(TcpServer, ListenFdIsValid) {
     EXPECT_GE(srv.ListenFd(), 0);
 }
 
+// ---------------------------------------------------------------------------
+// SetNewClientCallback — fired once per accepted connection
+// ---------------------------------------------------------------------------
+
+TEST(TcpServer, NewClientCallbackFiredOnConnect) {
+    TcpServer srv;
+    uint16_t port = StartServer(srv);
+
+    std::vector<int> accepted_fds;
+    srv.SetNewClientCallback([&](int fd) {
+        accepted_fds.push_back(fd);
+    });
+
+    int client = ConnectClient(port);
+    ASSERT_GE(client, 0);
+
+    PollFor(srv, 50);
+
+    EXPECT_EQ(accepted_fds.size(), 1U);
+    EXPECT_GE(accepted_fds[0], 0);
+
+    ::close(client);
+}
+
+TEST(TcpServer, NewClientCallbackFiredForEachConnection) {
+    TcpServer srv;
+    uint16_t port = StartServer(srv);
+
+    int callback_count = 0;
+    srv.SetNewClientCallback([&](int /*fd*/) {
+        ++callback_count;
+    });
+
+    int c1 = ConnectClient(port);
+    int c2 = ConnectClient(port);
+    ASSERT_GE(c1, 0);
+    ASSERT_GE(c2, 0);
+
+    PollFor(srv, 50);
+
+    EXPECT_EQ(callback_count, 2);
+
+    ::close(c1);
+    ::close(c2);
+}
+
+// ---------------------------------------------------------------------------
+// SendTo — sends a message to a single client fd
+// ---------------------------------------------------------------------------
+
+TEST(TcpServer, SendToDeliversMsgToSingleClient) {
+    TcpServer srv;
+    uint16_t port = StartServer(srv);
+
+    // Set up callback to capture the new client's fd
+    int new_fd = -1;
+    srv.SetNewClientCallback([&](int fd) {
+        new_fd = fd;
+    });
+
+    int c1 = ConnectClient(port);
+    int c2 = ConnectClient(port);
+    ASSERT_GE(c1, 0);
+    ASSERT_GE(c2, 0);
+
+    PollFor(srv, 50);
+    EXPECT_EQ(srv.ClientCount(), 2U);
+
+    // Send only to the last accepted client
+    ASSERT_GE(new_fd, 0);
+    Message msg;
+    msg.type        = MessageType::kAnnounce;
+    msg.device_type = 7;
+    msg.node_id     = 4;
+    msg.subnet      = 2;
+    srv.SendTo(new_fd, msg);
+
+    // c2 (most recently accepted) should receive the message
+    std::string line = ClientReadLine(c2);
+    EXPECT_FALSE(line.empty());
+    auto parsed = Deserialize(line);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->type, MessageType::kAnnounce);
+    EXPECT_EQ(parsed->device_type, 7U);
+    EXPECT_EQ(parsed->node_id, 4U);
+    EXPECT_EQ(parsed->subnet, 2U);
+
+    // c1 must NOT receive anything
+    std::string line1 = ClientReadLine(c1);
+    EXPECT_TRUE(line1.empty());
+
+    ::close(c1);
+    ::close(c2);
+}
+
 } // namespace panja::test

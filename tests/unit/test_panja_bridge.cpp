@@ -26,10 +26,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <ranges>
 #include <string>
 #include <thread>
 #include <vector>
@@ -80,7 +82,7 @@ BuildSendMessagePacket(std::uint8_t subnet, std::uint8_t /*node*/,
     std::vector<std::uint8_t> pkt(totalSize, 0x00);
 
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::SendMessage);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kSendMessage);
     const std::uint16_t len = static_cast<std::uint16_t>(totalSize);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
 
@@ -157,7 +159,7 @@ TEST(IpxPortEventCallback, NoCallbackDropsEvent) {
     MockSocket sock;
     DeviceRegistry reg;
     const std::array<std::uint8_t, 6> mac{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
-    IpxPort port{mac, sock, reg};
+    IpxPort port{mac, &sock, &reg};
 
     // No callback set — should not crash.
     auto pkt = BuildSendMessagePacket(0x01, 0x03, 0x05);
@@ -168,7 +170,7 @@ TEST(IpxPortEventCallback, CallbackFiredOnSendMessage) {
     MockSocket sock;
     DeviceRegistry reg;
     const std::array<std::uint8_t, 6> mac{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
-    IpxPort port{mac, sock, reg};
+    IpxPort port{mac, &sock, &reg};
 
     int                callCount = 0;
     Message  received;
@@ -189,7 +191,7 @@ TEST(IpxPortEventCallback, CallbackReceivesSubnetAndNode) {
     MockSocket sock;
     DeviceRegistry reg;
     const std::array<std::uint8_t, 6> mac{0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
-    IpxPort port{mac, sock, reg};
+    IpxPort port{mac, &sock, &reg};
 
     Message received;
     port.SetEventCallback([&](const Message& msg) {
@@ -208,7 +210,7 @@ TEST(IpxPortEventCallback, CallbackReceivesDataBytes) {
     MockSocket sock;
     DeviceRegistry reg;
     const std::array<std::uint8_t, 6> mac{};
-    IpxPort port{mac, sock, reg};
+    IpxPort port{mac, &sock, &reg};
 
     Message received;
     port.SetEventCallback([&](const Message& msg) {
@@ -218,7 +220,7 @@ TEST(IpxPortEventCallback, CallbackReceivesDataBytes) {
     auto pkt = BuildSendMessagePacket(0x01, 0x02, 0x03, {0xDE, 0xAD, 0xBE});
     port.OnReceive(pkt);
 
-    ASSERT_EQ(received.data.size(), 3u);
+    ASSERT_EQ(received.data.size(), 3U);
     EXPECT_EQ(received.data[0], 0xDE);
     EXPECT_EQ(received.data[1], 0xAD);
     EXPECT_EQ(received.data[2], 0xBE);
@@ -228,7 +230,7 @@ TEST(IpxPortEventCallback, TooShortPacketDoesNotFireCallback) {
     MockSocket sock;
     DeviceRegistry reg;
     const std::array<std::uint8_t, 6> mac{};
-    IpxPort port{mac, sock, reg};
+    IpxPort port{mac, &sock, &reg};
 
     int callCount = 0;
     port.SetEventCallback([&](const Message&) { ++callCount; });
@@ -236,7 +238,7 @@ TEST(IpxPortEventCallback, TooShortPacketDoesNotFireCallback) {
     // Packet too short to contain PhastLinkPacket + PhastSimplePacket.
     std::vector<std::uint8_t> pkt(sizeof(PacketHeader) + 1, 0x00);
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::SendMessage);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kSendMessage);
 
     port.OnReceive(pkt);
     EXPECT_EQ(callCount, 0);
@@ -246,7 +248,7 @@ TEST(IpxPortEventCallback, CallbackCanBeCleared) {
     MockSocket sock;
     DeviceRegistry reg;
     const std::array<std::uint8_t, 6> mac{};
-    IpxPort port{mac, sock, reg};
+    IpxPort port{mac, &sock, &reg};
 
     int callCount = 0;
     port.SetEventCallback([&](const Message&) { ++callCount; });
@@ -273,7 +275,7 @@ TEST(EventRouting, IpxEventBroadcastToTcpClient) {
     MockSocket sock;
     DeviceRegistry reg;
     const std::array<std::uint8_t, 6> mac{};
-    IpxPort ipxPort{mac, sock, reg};
+    IpxPort ipxPort{mac, &sock, &reg};
 
     ipxPort.SetEventCallback([&](const Message& msg) {
         tcp.Broadcast(msg);
@@ -308,7 +310,7 @@ TEST(EventRouting, IpxEventWithDataBroadcastToTcpClient) {
     MockSocket sock;
     DeviceRegistry reg;
     const std::array<std::uint8_t, 6> mac{};
-    IpxPort ipxPort{mac, sock, reg};
+    IpxPort ipxPort{mac, &sock, &reg};
 
     ipxPort.SetEventCallback([&](const Message& msg) {
         tcp.Broadcast(msg);
@@ -360,7 +362,7 @@ TEST(CommandRouting, InboundCommandCallsMessageCallback) {
 
     EXPECT_EQ(cmdCount, 1);
     EXPECT_EQ(lastCmd.device_type, 5);
-    EXPECT_EQ(lastCmd.node_id, 3u);
+    EXPECT_EQ(lastCmd.node_id, 3U);
     EXPECT_EQ(lastCmd.function, 1);
 
     ::close(clientFd);
@@ -393,4 +395,123 @@ TEST(PanjaBridgeStop, StopFlagTerminatesLoop) {
     t.join();
 
     EXPECT_GT(iterations, 0);
+}
+
+// ---------------------------------------------------------------------------
+// LateJoiner — replay of known devices to a newly-connected TCP client
+//
+// Scenario:
+//   1. DeviceRegistry is pre-populated with two online devices (simulating
+//      announcements that arrived before the client connected).
+//   2. TcpServer is wired with a new-client callback that iterates the
+//      registry and calls tcp.SendTo() for each online device.
+//   3. A fresh client connects.
+//   4. The client immediately receives kAnnounce messages for both devices
+//      without any further IPX traffic.
+// ---------------------------------------------------------------------------
+
+static std::string RecvLineNonBlocking(int fd, int timeout_ms = 500) {
+    std::string line;
+    char ch = '\0';
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        ssize_t n = ::recv(fd, &ch, 1, MSG_DONTWAIT);
+        if (n == 1) {
+            if (ch == '\n') break;
+            line += ch;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    return line;
+}
+
+TEST(LateJoiner, NewClientReceivesAnnounceForAllOnlineDevices) {
+    // ---- Setup ----
+    TcpServer tcp;
+    const uint16_t port = StartTcpServer(tcp);
+
+    DeviceRegistry reg;
+    reg.Upsert(DeviceEntry{DeviceKey{1, 10}, PhastDeviceType::kIMS,  true});
+    reg.Upsert(DeviceEntry{DeviceKey{1, 20}, PhastDeviceType::kDMS,  true});
+    // Offline device — must NOT be replayed.
+    reg.Upsert(DeviceEntry{DeviceKey{1, 30}, PhastDeviceType::kMINIR, false});
+
+    // Wire new-client callback to replay online devices.
+    tcp.SetNewClientCallback([&](int fd) {
+        for (const DeviceEntry& entry : reg.All()) {
+            if (!entry.online) continue;
+            Message announce{};
+            announce.type        = MessageType::kAnnounce;
+            announce.device_type = static_cast<uint8_t>(entry.type);
+            announce.node_id     = entry.key.node;
+            announce.subnet      = entry.key.subnet;
+            tcp.SendTo(fd, announce);
+        }
+    });
+
+    // ---- Connect a late-joining client ----
+    int clientFd = ConnectClient(port);
+    ASSERT_GE(clientFd, 0);
+
+    // Drive the accept loop — triggers the new-client callback.
+    tcp.Poll(50);
+
+    // ---- Collect announce lines ----
+    std::vector<std::optional<Message>> received;
+    for (int i = 0; i < 5; ++i) {
+        std::string line = RecvLineNonBlocking(clientFd, 200);
+        if (line.empty()) break;
+        received.push_back(Deserialize(line));
+    }
+
+    // Exactly two online devices should have been replayed.
+    ASSERT_EQ(received.size(), 2U)
+        << "Expected 2 announce messages (one per online device)";
+
+    for (const auto& msg : received) {
+        ASSERT_TRUE(msg.has_value());
+        EXPECT_EQ(msg->type, MessageType::kAnnounce);
+    }
+
+    // Collect (node_id, subnet) pairs and verify both devices are present.
+    std::vector<std::pair<uint32_t, uint8_t>> ids;
+    for (const auto& msg : received) {
+        ids.emplace_back(msg->node_id, msg->subnet);
+    }
+    EXPECT_NE(std::ranges::find(ids, std::make_pair(10U, uint8_t{1})), ids.end())
+        << "node 10 announce missing";
+    EXPECT_NE(std::ranges::find(ids, std::make_pair(20U, uint8_t{1})), ids.end())
+        << "node 20 announce missing";
+
+    ::close(clientFd);
+}
+
+TEST(LateJoiner, NoDevicesInRegistryNoAnnouncesSent) {
+    TcpServer tcp;
+    const uint16_t port = StartTcpServer(tcp);
+
+    DeviceRegistry reg;  // empty
+
+    tcp.SetNewClientCallback([&](int fd) {
+        for (const DeviceEntry& entry : reg.All()) {
+            if (!entry.online) continue;
+            Message announce{};
+            announce.type        = MessageType::kAnnounce;
+            announce.device_type = static_cast<uint8_t>(entry.type);
+            announce.node_id     = entry.key.node;
+            announce.subnet      = entry.key.subnet;
+            tcp.SendTo(fd, announce);
+        }
+    });
+
+    int clientFd = ConnectClient(port);
+    ASSERT_GE(clientFd, 0);
+    tcp.Poll(50);
+
+    std::string line = RecvLineNonBlocking(clientFd, 100);
+    EXPECT_TRUE(line.empty()) << "Unexpected message: " << line;
+
+    ::close(clientFd);
 }

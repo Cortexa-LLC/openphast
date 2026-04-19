@@ -45,18 +45,18 @@ namespace panja {
 class IpxSocketAdapter final : public ISocket {
 public:
     explicit IpxSocketAdapter(IpxSocket& socket)
-        : socket_{socket}
+        : socket_{&socket}
     {}
 
     bool Send(std::span<const std::uint8_t> payload) override {
         // Broadcast to all MCUs on the subnet (Ethernet broadcast MAC).
         static constexpr std::array<std::uint8_t, 6> kBroadcastMac{
             0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-        return socket_.SendFrame(kBroadcastMac, PANJA_PORT, payload);
+        return socket_->SendFrame(kBroadcastMac, kPanjaPort, payload);
     }
 
 private:
-    IpxSocket& socket_;
+    IpxSocket* socket_;
 };
 
 // ---------------------------------------------------------------------------
@@ -134,6 +134,11 @@ private:
 
     /// Forward a device event from IpxPort to all TcpServer clients.
     void OnDeviceEvent(const Message& msg);
+
+    /// Replay all known devices from the registry as kAnnounce messages to
+    /// a newly-connected TCP client.  Called by the TcpServer new-client
+    /// callback immediately after AcceptPending() accepts the connection.
+    void OnNewClient(int fd);
 
     // -----------------------------------------------------------------------
     // State

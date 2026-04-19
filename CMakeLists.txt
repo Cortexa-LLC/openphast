@@ -33,6 +33,17 @@ option(BUILD_TESTING "Build tests" ON)
 # ---------------------------------------------------------------------------
 include(FetchContent)
 
+# Fetch nlohmann/json v3.11.3 (used by panja-sim --config).
+FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG        v3.11.3
+    SYSTEM
+)
+set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+set(JSON_Install    OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(nlohmann_json)
+
 if(BUILD_TESTING)
     # Fetch GoogleTest v1.14.0 for reproducible, self-contained builds.
     FetchContent_Declare(

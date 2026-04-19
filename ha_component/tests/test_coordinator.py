@@ -49,6 +49,14 @@ class MockStreamWriter:
         pass
 
 
+def _make_entry() -> MagicMock:
+    """Return a mock ConfigEntry with options support."""
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    entry.options = {}
+    return entry
+
+
 def make_mock_hass(loop: asyncio.AbstractEventLoop) -> MagicMock:
     """Return a lightweight HomeAssistant mock for coordinator tests."""
     mock = MagicMock()
@@ -78,7 +86,7 @@ async def test_coordinator_connects_and_subscribes():
     reader = MockStreamReader([])
     writer = MockStreamWriter()
 
-    coord = PanjaBridgeCoordinator(hass, "localhost", 4196)
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
     coord.async_register(DEVICE_TYPE_RL6, 1, lambda m: None)
 
     with patch("asyncio.open_connection", return_value=(reader, writer)):
@@ -101,7 +109,7 @@ async def test_coordinator_no_subscribe_when_no_callbacks():
     reader = MockStreamReader([])
     writer = MockStreamWriter()
 
-    coord = PanjaBridgeCoordinator(hass, "localhost", 4196)
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
 
     with patch("asyncio.open_connection", return_value=(reader, writer)):
         await coord.async_start()
@@ -117,7 +125,7 @@ async def test_coordinator_reconnects_on_failure():
     loop = asyncio.get_event_loop()
     hass = make_mock_hass(loop)
 
-    coord = PanjaBridgeCoordinator(hass, "localhost", 4196)
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
 
     reconnect_scheduled = []
 
@@ -156,7 +164,7 @@ async def test_event_dispatched_to_registered_callback():
     writer = MockStreamWriter()
 
     received = []
-    coord = PanjaBridgeCoordinator(hass, "localhost", 4196)
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
     coord.async_register(DEVICE_TYPE_RL6, 1, received.append)
 
     with patch("asyncio.open_connection", return_value=(reader, writer)):
@@ -186,7 +194,7 @@ async def test_event_not_dispatched_to_wrong_node():
     writer = MockStreamWriter()
 
     received = []
-    coord = PanjaBridgeCoordinator(hass, "localhost", 4196)
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
     coord.async_register(DEVICE_TYPE_RL6, 1, received.append)
 
     with patch("asyncio.open_connection", return_value=(reader, writer)):
@@ -205,7 +213,7 @@ async def test_malformed_json_does_not_crash():
     reader = MockStreamReader([b"not-json\n", b"also bad\n"])
     writer = MockStreamWriter()
 
-    coord = PanjaBridgeCoordinator(hass, "localhost", 4196)
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
 
     with patch("asyncio.open_connection", return_value=(reader, writer)):
         await coord.async_start()
@@ -238,7 +246,7 @@ async def test_unregister_removes_callback():
     def cb(msg):
         received.append(msg)
 
-    coord = PanjaBridgeCoordinator(hass, "localhost", 4196)
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
     coord.async_register(DEVICE_TYPE_RL6, 1, cb)
     coord.async_unregister(DEVICE_TYPE_RL6, 1, cb)
 
@@ -262,7 +270,7 @@ async def test_send_command_writes_json():
     reader = MockStreamReader([])
     writer = MockStreamWriter()
 
-    coord = PanjaBridgeCoordinator(hass, "localhost", 4196)
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
     coord.async_register(DEVICE_TYPE_RL6, 1, lambda m: None)
 
     with patch("asyncio.open_connection", return_value=(reader, writer)):

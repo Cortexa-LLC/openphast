@@ -1,0 +1,456 @@
+{
+  "comment": "example installation \u2014 90 simulated devices (71 MLC, 12 IMS, 3 DMS, 0 RL8, 1 AS16, 3 SB1). Synced from tools/example_device_cache.json 2026-04-17.",
+  "iface": "lo",
+  "devices": [
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 2
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 3
+    },
+    {
+      "type": "SB1",
+      "subnet": 1,
+      "node": 4
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 5
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 6
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 7
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 8
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 9
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 10
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 11
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 12
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 13
+    },
+    {
+      "type": "DMS",
+      "subnet": 1,
+      "node": 14
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 16
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 17
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 18
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 19
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 20
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 21
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 22
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 23
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 24
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 25
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 26
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 28
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 29
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 30
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 31
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 32
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 33
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 34
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 35
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 36
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 37
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 40
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 42
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 44
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 45
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 50
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 51
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 52
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 53
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 54
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 55
+    },
+    {
+      "type": "SB1",
+      "subnet": 1,
+      "node": 56
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 58
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 59
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 60
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 61
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 62
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 63
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 67
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 68
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 70
+    },
+    {
+      "type": "DMS",
+      "subnet": 1,
+      "node": 72
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 73
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 75
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 76
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 77
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 80
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 83
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 87
+    },
+    {
+      "type": "AS16",
+      "subnet": 1,
+      "node": 88
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 90
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 93
+    },
+    {
+      "type": "IMS",
+      "subnet": 1,
+      "node": 95
+    },
+    {
+      "type": "SB1",
+      "subnet": 1,
+      "node": 101
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 102
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 103
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 104
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 106
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 108
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 109
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 112
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 113
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 114
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 115
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 120
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 121
+    },
+    {
+      "type": "MLC",
+      "subnet": 1,
+      "node": 124
+    },
+    {
+      "type": "IMS",
+      "subnet": 2,
+      "node": 5
+    },
+    {
+      "type": "MLC",
+      "subnet": 2,
+      "node": 20
+    },
+    {
+      "type": "MLC",
+      "subnet": 2,
+      "node": 27
+    },
+    {
+      "type": "MLC",
+      "subnet": 2,
+      "node": 30
+    },
+    {
+      "type": "DMS",
+      "subnet": 2,
+      "node": 79
+    },
+    {
+      "type": "MLC",
+      "subnet": 2,
+      "node": 86
+    },
+    {
+      "type": "MLC",
+      "subnet": 2,
+      "node": 104
+    },
+    {
+      "type": "MLC",
+      "subnet": 2,
+      "node": 109
+    },
+    {
+      "type": "MLC",
+      "subnet": 16,
+      "node": 126
+    },
+    {
+      "type": "MLC",
+      "subnet": 17,
+      "node": 34
+    }
+  ]
+}

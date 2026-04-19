@@ -1,8 +1,7 @@
 """Tests for PanjaRelaySwitch (switch platform)."""
 from __future__ import annotations
 
-import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -10,7 +9,6 @@ from panja_bridge.switch import PanjaRelaySwitch
 from panja_bridge.const import (
     DEVICE_TYPE_RL6,
     RL_FUNCTION_SET_STATE,
-    RL_FUNCTION_GET_STATE,
     RELAY_STATE_ON,
     RELAY_STATE_OFF,
     MSG_TYPE_EVENT,
@@ -30,15 +28,10 @@ def make_coordinator(send_calls: list) -> MagicMock:
     return coord
 
 
-def make_switch(coord, channel: int = 0, node_id: int = 1) -> PanjaRelaySwitch:
-    return PanjaRelaySwitch(
-        coordinator=coord,
-        device_type=DEVICE_TYPE_RL6,
-        node_id=node_id,
-        channel=channel,
-        name=f"Test Relay {node_id}/{channel}",
-        unique_id=f"test_{node_id}_{channel}",
-    )
+def make_switch(coord, node_id: int = 1) -> PanjaRelaySwitch:
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    return PanjaRelaySwitch(coord, entry, DEVICE_TYPE_RL6, 1, node_id)
 
 
 # ---------------------------------------------------------------------------
@@ -56,8 +49,6 @@ async def test_switch_registers_on_add():
     coord.async_register.assert_called_once_with(
         DEVICE_TYPE_RL6, 1, sw._handle_event
     )
-    # Also sends GET_STATE
-    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_GET_STATE, [0])]
 
 
 @pytest.mark.asyncio
@@ -75,10 +66,10 @@ async def test_switch_unregisters_on_remove():
 
 
 def test_switch_handles_on_event():
-    """State should become True on relay-on event for matching channel."""
+    """State should become True on relay-on event."""
     sends = []
     coord = make_coordinator(sends)
-    sw = make_switch(coord, channel=0)
+    sw = make_switch(coord)
     sw.async_write_ha_state = MagicMock()
 
     msg = {
@@ -86,7 +77,7 @@ def test_switch_handles_on_event():
         "device_type": DEVICE_TYPE_RL6,
         "node_id": 1,
         "function": RL_FUNCTION_SET_STATE,
-        "data": [0, RELAY_STATE_ON],
+        "data": [RELAY_STATE_ON],
     }
     sw._handle_event(msg)
 
@@ -97,7 +88,7 @@ def test_switch_handles_on_event():
 def test_switch_handles_off_event():
     sends = []
     coord = make_coordinator(sends)
-    sw = make_switch(coord, channel=0)
+    sw = make_switch(coord)
     sw.async_write_ha_state = MagicMock()
 
     msg = {
@@ -105,30 +96,22 @@ def test_switch_handles_off_event():
         "device_type": DEVICE_TYPE_RL6,
         "node_id": 1,
         "function": RL_FUNCTION_SET_STATE,
-        "data": [0, RELAY_STATE_OFF],
+        "data": [RELAY_STATE_OFF],
     }
     sw._handle_event(msg)
 
     assert sw.is_on is False
 
 
-def test_switch_ignores_wrong_channel():
-    """Events for a different channel should be ignored."""
+def test_switch_handles_empty_data():
+    """Empty data should not crash or change state."""
     sends = []
     coord = make_coordinator(sends)
-    sw = make_switch(coord, channel=2)
+    sw = make_switch(coord)
     sw.async_write_ha_state = MagicMock()
 
-    msg = {
-        "type": MSG_TYPE_EVENT,
-        "device_type": DEVICE_TYPE_RL6,
-        "node_id": 1,
-        "function": RL_FUNCTION_SET_STATE,
-        "data": [5, RELAY_STATE_ON],  # channel 5, not 2
-    }
-    sw._handle_event(msg)
+    sw._handle_event({"type": MSG_TYPE_EVENT, "data": []})
 
-    assert sw.is_on is None  # unchanged
     sw.async_write_ha_state.assert_not_called()
 
 
@@ -136,19 +119,19 @@ def test_switch_ignores_wrong_channel():
 async def test_switch_turn_on_sends_command():
     sends = []
     coord = make_coordinator(sends)
-    sw = make_switch(coord, channel=1)
+    sw = make_switch(coord)
 
     await sw.async_turn_on()
 
-    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [1, RELAY_STATE_ON])]
+    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [RELAY_STATE_ON])]
 
 
 @pytest.mark.asyncio
 async def test_switch_turn_off_sends_command():
     sends = []
     coord = make_coordinator(sends)
-    sw = make_switch(coord, channel=1)
+    sw = make_switch(coord)
 
     await sw.async_turn_off()
 
-    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [1, RELAY_STATE_OFF])]
+    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [RELAY_STATE_OFF])]

@@ -71,10 +71,10 @@ enum class PortState : std::uint8_t {
 // ---------------------------------------------------------------------------
 
 struct AckPending {
-    std::uint16_t              sequenceNumber{};
-    std::vector<std::uint8_t>  payload{};
-    int                        retriesLeft{kMaxRetries};
-    std::chrono::steady_clock::time_point sentAt{};
+    std::uint16_t              sequence_number{};
+    std::vector<std::uint8_t>  payload;
+    int                        retries_left{kMaxRetries};
+    std::chrono::steady_clock::time_point sent_at;
 };
 
 // ---------------------------------------------------------------------------
@@ -93,12 +93,12 @@ public:
 
     /// Construct an IpxPort for the given host MAC address and socket.
     ///
-    /// @param hostMac      6-byte host MAC (used as OriginAddress in packets).
+    /// @param host_mac      6-byte host MAC (used as OriginAddress in packets).
     /// @param socket       Socket used to transmit packets.  Must outlive this object.
     /// @param registry     Device registry to populate on MCU discovery.
-    explicit IpxPort(std::array<std::uint8_t, 6> hostMac,
-                     ISocket&                    socket,
-                     DeviceRegistry&             registry);
+    explicit IpxPort(std::array<std::uint8_t, 6> host_mac,
+                     ISocket*                    socket,
+                     DeviceRegistry*             registry);
 
     // -----------------------------------------------------------------------
     // Event-loop interface
@@ -124,14 +124,14 @@ public:
 
     /// The MCU's 6-byte address (valid only when state == Initialized).
     const std::array<std::uint8_t, 6>& McuAddress() const noexcept {
-        return mcuAddress_;
+        return mcu_address_;
     }
 
     /// The port number advertised by the MCU (valid only when Initialized).
-    std::uint16_t McuPort() const noexcept { return mcuPort_; }
+    std::uint16_t McuPort() const noexcept { return mcu_port_; }
 
     /// Number of consecutive ACK timeouts detected since last successful ACK.
-    int TimeoutCount() const noexcept { return timeoutCount_; }
+    int TimeoutCount() const noexcept { return timeout_count_; }
 
     // -----------------------------------------------------------------------
     // Event callback
@@ -149,7 +149,7 @@ public:
 
     /// Register (or clear) the device-event callback.
     /// The callback is invoked on each inbound SendMessage packet from the MCU.
-    void SetEventCallback(EventCallback cb) { eventCallback_ = std::move(cb); }
+    void SetEventCallback(EventCallback cb) { event_callback_ = std::move(cb); }
 
     /// Send a kCommand message to the MCU as a PHAST SendMessage packet.
     /// The Message must have type == kCommand.  Silently ignores other types.
@@ -166,8 +166,8 @@ public:
 
     /// Build a raw MCU_ACK reply packet directed at the given MCU address/port.
     std::vector<std::uint8_t> BuildMcuAck(
-        const std::array<std::uint8_t, 6>& mcuAddr,
-        std::uint16_t                      mcuPort) const;
+        const std::array<std::uint8_t, 6>& mcu_addr,
+        std::uint16_t                      mcu_port) const;
 
     /// Build a raw NETWORK_HEARTBEAT packet.
     /// Constructs a minimal PhastSimplePacket heartbeat (management message).
@@ -190,9 +190,23 @@ private:
     void HandleAckMessage(std::span<const std::uint8_t> body);
     void HandleSendMessage(std::span<const std::uint8_t> body);
 
+    /// Handle a kLink (PacketType 0x02) inbound packet carrying MCU→LM device events.
+    /// Body layout: PhastLinkPacket(3) + device_type(1) + subnet(1) + node(1) + FC(1) + data.
+    void HandleLinkMessage(std::span<const std::uint8_t> body);
+
     /// Dispatch on device type and function code; populate and fire the callback.
     void DispatchDeviceEvent(std::uint8_t device_type,
+                             std::uint32_t node_id,
                              std::span<const std::uint8_t> phast_data);
+
+    /// Build the FC=0x03 PHAST command payload for RL8/AS16/MLC commands.
+    /// Returns the wrapped bytes: [subnet][node][0x00][attr][0x00][flags][msg_id][data...].
+    /// Returns empty vector if device_type/function combination is not recognised.
+    static std::vector<std::uint8_t> BuildPhastCommand(std::uint8_t  device_type,
+                                                       std::uint8_t  function,
+                                                       std::uint8_t  subnet,
+                                                       std::uint32_t node_id,
+                                                       std::span<const std::uint8_t> data);
 
     std::uint16_t NextSequence();
 
@@ -200,29 +214,29 @@ private:
     // State
     // -----------------------------------------------------------------------
 
-    std::array<std::uint8_t, 6>            hostMac_{};
-    ISocket&                               socket_;
-    DeviceRegistry&                        registry_;
+    std::array<std::uint8_t, 6>            host_mac_{};
+    ISocket*                                socket_;
+    DeviceRegistry*                         registry_;
     PortState                              state_{PortState::Uninit};
 
     // MCU address and port (set on MCU_PRESENT)
-    std::array<std::uint8_t, 6>            mcuAddress_{};
-    std::uint16_t                          mcuPort_{0};
+    std::array<std::uint8_t, 6>            mcu_address_{};
+    std::uint16_t                          mcu_port_{0};
 
     // Sequence number counter
-    std::uint16_t                          nextSeq_{1};
+    std::uint16_t                          next_seq_{1};
 
     // Timer tracking
-    std::chrono::steady_clock::time_point  lastBroadcastAt_{};
-    std::chrono::steady_clock::time_point  lastHeartbeatAt_{};
+    std::chrono::steady_clock::time_point  last_broadcast_at_;
+    std::chrono::steady_clock::time_point  last_heartbeat_at_;
 
     // ACK-pending table (one entry per outstanding packet)
-    std::optional<AckPending>              ackPending_;
+    std::optional<AckPending>              ack_pending_;
 
     // Accumulated timeout counter
-    int                                    timeoutCount_{0};
+    int                                    timeout_count_{0};
 
-    EventCallback                          eventCallback_;
+    EventCallback                          event_callback_;
 };
 
 } // namespace panja
