@@ -90,7 +90,7 @@ static std::vector<std::uint8_t> buildAckPayload(std::uint16_t ackSeq)
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
     const auto len = static_cast<std::uint16_t>(sizeof(PacketHeader));
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kAckMessage);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kMcuAck);
     hdr->AckSequenceNumber =
         static_cast<ushort_t>((ackSeq >> 8) | (ackSeq << 8));
     return pkt;
@@ -269,7 +269,7 @@ TEST_F(IpxPortTest, InitializedDoesNotSendHeartbeatImmediately) {
             const auto* hdr =
                 reinterpret_cast<const PacketHeader*>(s.payload.data());
             if (hdr->PacketType ==
-                static_cast<std::uint8_t>(PacketType::kSendMessage)) {
+                static_cast<std::uint8_t>(PacketType::kLink)) {
                 gotHB = true;
             }
         }
@@ -289,7 +289,7 @@ TEST_F(IpxPortTest, InitializedSendsHeartbeatAfterInterval) {
             const auto* hdr =
                 reinterpret_cast<const PacketHeader*>(s.payload.data());
             if (hdr->PacketType ==
-                static_cast<std::uint8_t>(PacketType::kSendMessage)) {
+                static_cast<std::uint8_t>(PacketType::kLink)) {
                 gotHB = true;
             }
         }
@@ -458,7 +458,7 @@ TEST_F(IpxPortTest, BuildHeartbeatHasSendMessagePacketType) {
     ASSERT_GE(pkt.size(), sizeof(PacketHeader));
     const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
     EXPECT_EQ(hdr->PacketType,
-              static_cast<std::uint8_t>(PacketType::kSendMessage));
+              static_cast<std::uint8_t>(PacketType::kLink));
 }
 
 TEST_F(IpxPortTest, BuildHeartbeatHasCorrectMinimumSize) {
@@ -667,7 +667,7 @@ TEST_F(IpxPortTest, KLinkTooShortBodyIsDropped) {
 // SendCommand FC=0x03 encoding tests
 // =============================================================================
 
-// Offset of the FC=0x03 wrapped payload bytes within a kSendMessage packet.
+// Offset of the FC=0x03 wrapped payload bytes within a kLink (0x02) packet.
 static constexpr std::size_t kPhastPayloadOffset =
     sizeof(PacketHeader) + sizeof(PacketSendMessage) +
     sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket);

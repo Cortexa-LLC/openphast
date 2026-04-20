@@ -14,9 +14,10 @@
 // The TcpServer uses loopback so no special privileges are needed.
 // =============================================================================
 
-#include "panja/ipx_port.h"
+#include "panja/constants.h"
 #include "panja/device_registry.h"
 #include "panja/i_socket.h"
+#include "panja/ipx_port.h"
 #include "panja/packet.h"
 #include "panja/protocol.h"
 #include "panja/tcp_server.h"
@@ -82,7 +83,7 @@ BuildSendMessagePacket(std::uint8_t subnet, std::uint8_t /*node*/,
     std::vector<std::uint8_t> pkt(totalSize, 0x00);
 
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kSendMessage);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kLink);
     const std::uint16_t len = static_cast<std::uint16_t>(totalSize);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
 
@@ -92,6 +93,7 @@ BuildSendMessagePacket(std::uint8_t subnet, std::uint8_t /*node*/,
         static_cast<std::uint8_t>(sizeof(PhastLinkPacket) +
                                   sizeof(PhastSimplePacket) +
                                   data.size());
+    send->Domain        = kPhastDomain;
     send->MessageLength = phastSize;
 
     auto* link = reinterpret_cast<PhastLinkPacket*>(
@@ -238,7 +240,7 @@ TEST(IpxPortEventCallback, TooShortPacketDoesNotFireCallback) {
     // Packet too short to contain PhastLinkPacket + PhastSimplePacket.
     std::vector<std::uint8_t> pkt(sizeof(PacketHeader) + 1, 0x00);
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kSendMessage);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kLink);
 
     port.OnReceive(pkt);
     EXPECT_EQ(callCount, 0);

@@ -267,7 +267,7 @@ TEST_F(SimulatorIntegrationTest, AnnouncesDevicesOnStart) {
 
     sim_.Start();
 
-    auto frames = DrainFrames(PacketType::kSendMessage, 2,
+    auto frames = DrainFrames(PacketType::kLink, 2,
                                std::chrono::milliseconds{2000});
 
     int version_count = 0;
@@ -277,7 +277,7 @@ TEST_F(SimulatorIntegrationTest, AnnouncesDevicesOnStart) {
 
         PacketHeader hdr{};
         std::memcpy(&hdr, f.payload.data(), sizeof(hdr));
-        if (static_cast<PacketType>(hdr.PacketType) != PacketType::kSendMessage) continue;
+        if (static_cast<PacketType>(hdr.PacketType) != PacketType::kLink) continue;
 
         const std::size_t simple_offset =
             sizeof(PacketHeader) + sizeof(PacketSendMessage);

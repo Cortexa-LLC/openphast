@@ -102,14 +102,18 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
     case PacketType::kDeviceOffline:
         HandleDeviceOffline(body);
         break;
-    case PacketType::kAckMessage:
+    case PacketType::kMcuAck:
         HandleAckMessage(body);
         break;
     case PacketType::kLink:
-        HandleLinkMessage(body);
-        break;
-    case PacketType::kSendMessage:
-        HandleSendMessage(body);
+        // Disambiguate body format by the Domain byte at body[2]:
+        //   kPhastDomain (1) → complex PacketSendMessage body (management/events)
+        //   otherwise        → simple PhastLinkPacket body (direct device event)
+        if (body.size() >= 3 && body[2] == kPhastDomain) {
+            HandleSendMessage(body);
+        } else {
+            HandleLinkMessage(body);
+        }
         break;
     default:
         break;  // Ignore other packet types.
@@ -241,7 +245,7 @@ std::vector<std::uint8_t> IpxPort::BuildHeartbeat() const {
     hdr->SequenceNumber    = static_cast<ushort_t>((seq >> 8) | (seq << 8));
     hdr->AckSequenceNumber = 0;
     hdr->unknown           = 0;
-    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kSendMessage);
+    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kLink);
 
     auto* send = reinterpret_cast<PacketSendMessage*>(
         pkt.data() + sizeof(PacketHeader));
@@ -713,7 +717,7 @@ void IpxPort::SendCommand(const Message& msg) {
     hdr->SequenceNumber    = 0;
     hdr->AckSequenceNumber = 0;
     hdr->unknown           = 0;
-    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kSendMessage);
+    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kLink);
 
     // ---- PacketSendMessage ----
     auto* send = reinterpret_cast<PacketSendMessage*>(

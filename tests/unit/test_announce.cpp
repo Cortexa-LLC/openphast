@@ -61,13 +61,14 @@ BuildVersionPacket(std::uint8_t device_type, std::uint8_t subnet,
 
     // PacketHeader
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kSendMessage);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kLink);
     const std::uint16_t len = static_cast<std::uint16_t>(totalSize);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
 
     // PacketSendMessage
     auto* send = reinterpret_cast<PacketSendMessage*>(
         pkt.data() + sizeof(PacketHeader));
+    send->Domain        = kPhastDomain;
     send->MessageLength = static_cast<std::uint8_t>(
         sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) +
         sizeof(FunctionVersion));
@@ -109,12 +110,13 @@ BuildAppSendMessagePacket(std::uint8_t subnet, std::uint8_t function,
     std::vector<std::uint8_t> pkt(totalSize, 0x00);
 
     auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
-    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kSendMessage);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kLink);
     const std::uint16_t len = static_cast<std::uint16_t>(totalSize);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
 
     auto* send = reinterpret_cast<PacketSendMessage*>(
         pkt.data() + sizeof(PacketHeader));
+    send->Domain        = kPhastDomain;
     send->MessageLength = static_cast<std::uint8_t>(
         sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) + data.size());
 

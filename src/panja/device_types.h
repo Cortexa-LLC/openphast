@@ -49,16 +49,16 @@ enum class PhastDeviceType : std::uint8_t {
 
 // ---------------------------------------------------------------------------
 // Packet type codes — top-level framing between host and MCU.
+// Values from premise/panja/PanjaDriver.h (PACKETTYPE_* constants).
 // ---------------------------------------------------------------------------
 enum class PacketType : std::uint8_t {
-    kClientPresent      = 0x00,
-    kLinkState          = 0x01,
-    kLink               = 0x02,
-    kSendMessage        = 0x06,
-    kAckMessage         = 0x07,
-    kMcuPresent         = 0x0b,
-    kMcuAck             = 0x0c,
-    kDeviceOffline      = 0x14,
+    kClientPresent  = 0x01,  ///< Client-present broadcast (PACKETTYPE_CLIENT_PRESENT).
+    kLink           = 0x02,  ///< Device event / management message (PACKETTYPE_MESSAGE).
+    kMcuPresent     = 0x03,  ///< MCU-present reply (PACKETTYPE_MCU_PRESENT).
+    kMcuAck         = 0x05,  ///< Client ACK of MCU_PRESENT (PACKETTYPE_MCU_ACK).
+    kDeviceOffline  = 0x08,  ///< Device went offline (PACKETTYPE_MCU_DEVICE_OFFLINE).
+    kLinkReset      = 0x0f,  ///< Link-reset packet (PACKETTYPE_LINK).
+    kMcuLinkState   = 0x10,  ///< MCU link-state update (PACKETTYPE_MCU_LINK_STATE).
 };
 
 // ---------------------------------------------------------------------------

@@ -287,7 +287,7 @@ void PanjaSimulator::AnnounceDevices() {
         std::memcpy(body.data() + off, &simple_pkt, sizeof(simple_pkt)); off += sizeof(simple_pkt);
         std::memcpy(body.data() + off, &ver,        sizeof(ver));
 
-        auto payload = BuildPhastPayload(PacketType::kSendMessage,
+        auto payload = BuildPhastPayload(PacketType::kLink,
                                          std::span<const uint8_t>(body));
 
         SendRawFrame(fd_, ifindex, src_mac_, kBroadcastMac, kPanjaPort,
@@ -340,7 +340,7 @@ void PanjaSimulator::RunLoop() {
                     SendMcuPresent();
                     AnnounceDevices();
                     break;
-                case PacketType::kSendMessage:
+                case PacketType::kLink:
                     HandleInboundMessage(body);
                     break;
                 default:
@@ -543,7 +543,7 @@ void PanjaSimulator::SendDeviceEvent(std::size_t                  devIdx,
     std::memcpy(body.data() + off, &simple_pkt, sizeof(simple_pkt)); off += sizeof(simple_pkt);
     std::memcpy(body.data() + off, data.data(), data.size());
 
-    auto payload = BuildPhastPayload(PacketType::kSendMessage,
+    auto payload = BuildPhastPayload(PacketType::kLink,
                                      std::span<const uint8_t>(body));
 
     SendRawFrame(fd_, ifindex, src_mac_, kBroadcastMac, kPanjaPort,
