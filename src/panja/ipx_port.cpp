@@ -107,8 +107,14 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
         break;
     case PacketType::kLink:
         // Disambiguate body format by the Domain byte at body[2]:
-        //   kPhastDomain (1) → complex PacketSendMessage body (management/events)
-        //   otherwise        → simple PhastLinkPacket body (direct device event)
+        //   kPhastDomain (0x1e) → complex PacketSendMessage body (Priority +
+        //                         MessageLength + Domain + PhastLinkPacket + ...)
+        //   otherwise           → simple PhastLinkPacket body
+        //                         (Type + Service + Subnet + device/FC data)
+        //
+        // Note: PacketSendMessage places Domain at body[2]; PACKET_RECEIVED_MESSAGE
+        // (real MCU→host format) places Domain at body[1].  HandleLinkMessage handles
+        // the latter format; a future refactor should unify these paths.
         if (body.size() >= 3 && body[2] == kPhastDomain) {
             HandleSendMessage(body);
         } else {

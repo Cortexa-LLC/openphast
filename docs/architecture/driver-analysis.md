@@ -82,16 +82,20 @@ Offset  Size  Field               Notes
 
 | Constant | Value | Direction | Purpose |
 |---|---|---|---|
-| `PACKETTYPE_MESSAGE` | 0x01 | Both | Application message (send/receive) |
-| `PACKETTYPE_MCU_PRESENT` | 0x05 | MCU→Host | MCU announces itself; no data payload |
-| `PACKETTYPE_MCU_ACK` | 0x06 | MCU→Host | MCU acknowledges a host packet |
+| `PACKETTYPE_CLIENT_PRESENT` | 0x01 | Host→MCU | Broadcast "I'm here"; no body; always seq 0 |
+| `PACKETTYPE_MESSAGE` | 0x02 | Both | Application message wrapping device/mgmt data |
+| `PACKETTYPE_MCU_PRESENT` | 0x03 | MCU→Host | MCU announces itself; body = `PACKET_MCU_PRESENT` |
+| `PACKETTYPE_MCU_ACK` | 0x05 | MCU→Host | MCU acknowledges a host packet; body = `PACKET_MCU_ACK` |
+| `PACKETTYPE_MCU_DEVICE_OFFLINE` | 0x08 | MCU→Host | MCU reports a device has gone offline |
+| `PACKETTYPE_LINK` | 0x0f | Host→MCU | Periodic "I'm here" link-reset packet; body all-zero |
 | `PACKETTYPE_MCU_LINK_STATE` | 0x10 | MCU→Host | MCU confirms it is now linked/initialized |
-| `PACKETTYPE_LINK` | 0x11 | Host→MCU | Outgoing link-request packet |
+
+Values are authoritative from `premise/panja/PanjaDriver.h` `enum PACKET_TYPES` and verified against wire captures in `docs/panja/PacketFormat.md`.
 
 ### 2.3 Application Data Packets
 
 **Receiving (PACKET_RECEIVED_MESSAGE)**  
-Follows the PACKET_HEADER when `PacketType == PACKETTYPE_MESSAGE`:
+Follows the PACKET_HEADER when `PacketType == PACKETTYPE_MESSAGE` (inbound from MCU):
 
 ```
 Offset  Size  Field          Notes
@@ -191,7 +195,7 @@ PacketHeader->AckSequenceNumber = 0;   // 0 for non-ACK direction
 m_SequenceNumber++;
 ```
 
-Special case: `PACKETTYPE_MCU_PRESENT` and `PACKETTYPE_LINK` packets always use sequence number 0 (the MCU presence announcement never needs acknowledgement from the host's perspective).
+Special case: `PACKETTYPE_CLIENT_PRESENT` and `PACKETTYPE_LINK` packets always use sequence number 0 (the presence broadcast never needs acknowledgement from the host's perspective).
 
 ### PHAST-layer Packet Numbers
 

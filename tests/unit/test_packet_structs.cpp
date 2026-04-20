@@ -904,7 +904,7 @@ TEST(ProtocolConstants, Priorities) {
 }
 
 TEST(ProtocolConstants, Domains) {
-    EXPECT_EQ(kPhastDomain,   static_cast<std::uint8_t>(1));
+    EXPECT_EQ(kPhastDomain,   static_cast<std::uint8_t>(0x1e));  // PHAST_DOMAIN wire value
     EXPECT_EQ(kEchelonDomain, static_cast<std::uint8_t>(0));
 }
 

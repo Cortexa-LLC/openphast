@@ -50,8 +50,8 @@ inline constexpr std::uint8_t kDefaultUIPriority  = 7;
 // ---------------------------------------------------------------------------
 // Domain identifiers
 // ---------------------------------------------------------------------------
-inline constexpr std::uint8_t kPhastDomain    = 1;
-inline constexpr std::uint8_t kEchelonDomain  = 0;
+inline constexpr std::uint8_t kPhastDomain    = 0x1e;  ///< PHAST_DOMAIN wire value
+inline constexpr std::uint8_t kEchelonDomain  = 0;     ///< Used only when re-addressing a device
 
 // ---------------------------------------------------------------------------
 // PHAST packet flag bits

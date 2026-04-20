@@ -510,7 +510,7 @@ static std::vector<std::uint8_t> buildKLinkPayload(
     link->Type    = 0x01U;
     link->Service = static_cast<std::uint8_t>(
         PhastLinkMessageService::kUnacknowledged);
-    link->Subnet  = 0x1eU;
+    link->Subnet  = 0x01U;  // Must not equal kPhastDomain (0x1e) — see OnReceive dispatch.
     off += sizeof(PhastLinkPacket);
 
     pkt[off++] = device_type;
