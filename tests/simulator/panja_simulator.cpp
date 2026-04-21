@@ -233,6 +233,8 @@ void PanjaSimulator::SendMcuPresent() {
     if (ifindex == 0) return;
 
     PacketMcuPresent pres{};
+    std::memcpy(&pres.McuAddress, src_mac_, sizeof(src_mac_));
+    pres.Port = kPanjaPort;
     std::span<const uint8_t> body_span(
         reinterpret_cast<const uint8_t*>(&pres), sizeof(pres));
     auto payload = BuildPhastPayload(PacketType::kMcuPresent, body_span);
