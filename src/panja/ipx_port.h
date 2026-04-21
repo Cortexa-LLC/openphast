@@ -137,14 +137,20 @@ public:
     // Event callback
     // -----------------------------------------------------------------------
 
-    /// Callback type invoked when the MCU sends a device event (SendMessage).
+    /// Callback type invoked when the MCU sends a device event or announce.
     ///
-    /// The callback receives a fully-populated Message with:
+    /// For kEvent messages the callback receives:
     ///   type        = kEvent
-    ///   device_type = Subnet from PhastLinkPacket (routing key)
-    ///   node_id     = 0 (not parsed in current implementation)
-    ///   function    = FunctionCode from the PhastSimplePacket
-    ///   data        = any trailing bytes after the PhastSimplePacket header
+    ///   device_type = wire device type (from registry, or 0 if unknown)
+    ///   node_id     = source node (from PacketReceivedMessage.Node)
+    ///   function    = FunctionCode from PhastSimplePacket
+    ///   data        = typed or raw bytes after PhastSimplePacket
+    ///
+    /// For kAnnounce messages (Version packet) the callback receives:
+    ///   type        = kAnnounce
+    ///   device_type = wire device type from FunctionVersion.DeviceType
+    ///   subnet      = FunctionVersion.Subnet
+    ///   node_id     = FunctionVersion.Node
     using EventCallback = std::function<void(const Message&)>;
 
     /// Register (or clear) the device-event callback.
@@ -188,11 +194,12 @@ private:
     void HandleMcuPresent(std::span<const std::uint8_t> body);
     void HandleDeviceOffline(std::span<const std::uint8_t> body);
     void HandleAckMessage(std::span<const std::uint8_t> body);
-    void HandleSendMessage(std::span<const std::uint8_t> body);
 
-    /// Handle a kLink (PacketType 0x02) inbound packet carrying MCU→LM device events.
-    /// Body layout: PhastLinkPacket(3) + device_type(1) + subnet(1) + node(1) + FC(1) + data.
-    void HandleLinkMessage(std::span<const std::uint8_t> body);
+    /// Handle an inbound kLink (PacketType 0x0f) packet from the MCU.
+    /// Body layout: PacketReceivedMessage(4) + PhastSimplePacket(5) + optional data.
+    /// Management packets (kVersion) register the device and emit kAnnounce.
+    /// Application packets dispatch to DispatchDeviceEvent via registry lookup.
+    void HandleReceivedMessage(std::span<const std::uint8_t> body);
 
     /// Dispatch on device type and function code; populate and fire the callback.
     void DispatchDeviceEvent(std::uint8_t device_type,

@@ -103,8 +103,16 @@ public:
 
     // ---- Test-observation counters -----------------------------------------
     int McuPresentCount()     const noexcept;
+    int McuPresentSentCount() const noexcept;  ///< Alias for McuPresentCount
     int ClientPresentCount()  const noexcept;
     int DeviceEventCount()    const noexcept; ///< Total events emitted
+
+    // ---- Accessors ---------------------------------------------------------
+    std::array<std::uint8_t, 6> Mac() const noexcept {
+        std::array<std::uint8_t, 6> m{};
+        for (std::size_t i = 0; i < 6U; ++i) m[i] = src_mac_[i];
+        return m;
+    }
 
     // ---- Build helpers (public for unit testing) ---------------------------
     /// Build a PHAST payload with the given PacketType wrapper and body.
@@ -171,6 +179,7 @@ private:
 };
 
 // Inline accessors
-inline int PanjaSimulator::McuPresentCount()    const noexcept { return mcu_present_count_.load(std::memory_order_relaxed); }
-inline int PanjaSimulator::ClientPresentCount() const noexcept { return client_present_count_.load(std::memory_order_relaxed); }
-inline int PanjaSimulator::DeviceEventCount()   const noexcept { return device_event_count_.load(std::memory_order_relaxed); }
+inline int PanjaSimulator::McuPresentCount()     const noexcept { return mcu_present_count_.load(std::memory_order_relaxed); }
+inline int PanjaSimulator::McuPresentSentCount() const noexcept { return mcu_present_count_.load(std::memory_order_relaxed); }
+inline int PanjaSimulator::ClientPresentCount()  const noexcept { return client_present_count_.load(std::memory_order_relaxed); }
+inline int PanjaSimulator::DeviceEventCount()    const noexcept { return device_event_count_.load(std::memory_order_relaxed); }

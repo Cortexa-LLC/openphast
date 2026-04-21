@@ -68,15 +68,14 @@ private:
 // Helpers — build minimal PHAST packets for injection into IpxPort
 // ---------------------------------------------------------------------------
 
-/// Build a minimal SendMessage packet (PacketHeader + PacketSendMessage +
-/// PhastLinkPacket + PhastSimplePacket + optional data).
+/// Build a minimal MCU→host kLink packet (PacketHeader + PacketReceivedMessage +
+/// PhastSimplePacket + optional data) that matches the real wire format.
 static std::vector<std::uint8_t>
-BuildSendMessagePacket(std::uint8_t subnet, std::uint8_t /*node*/,
+BuildSendMessagePacket(std::uint8_t subnet, std::uint8_t node,
                        std::uint8_t function,
                        std::vector<std::uint8_t> data = {}) {
     const std::size_t totalSize = sizeof(PacketHeader) +
-                                  sizeof(PacketSendMessage) +
-                                  sizeof(PhastLinkPacket) +
+                                  sizeof(PacketReceivedMessage) +
                                   sizeof(PhastSimplePacket) +
                                   data.size();
 
@@ -87,31 +86,23 @@ BuildSendMessagePacket(std::uint8_t subnet, std::uint8_t /*node*/,
     const std::uint16_t len = static_cast<std::uint16_t>(totalSize);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
 
-    auto* send = reinterpret_cast<PacketSendMessage*>(
+    auto* recv = reinterpret_cast<PacketReceivedMessage*>(
         pkt.data() + sizeof(PacketHeader));
-    const std::uint8_t phastSize =
-        static_cast<std::uint8_t>(sizeof(PhastLinkPacket) +
-                                  sizeof(PhastSimplePacket) +
-                                  data.size());
-    send->Domain        = kPhastDomain;
-    send->MessageLength = phastSize;
-
-    auto* link = reinterpret_cast<PhastLinkPacket*>(
-        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
-    link->Subnet = subnet;
-    // Note: PhastLinkPacket has no Node field; node param is included in
-    // data payload by convention (not used by handleSendMessage directly).
+    recv->MessageLength = static_cast<std::uint8_t>(
+        sizeof(PhastSimplePacket) + data.size());
+    recv->Domain = kPhastDomain;
+    recv->Subnet = subnet;
+    recv->Node   = node;
 
     auto* phast = reinterpret_cast<PhastSimplePacket*>(
-        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage) +
-        sizeof(PhastLinkPacket));
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketReceivedMessage));
     phast->FunctionCode = function;
 
     if (!data.empty()) {
         std::copy(data.begin(), data.end(),
                   pkt.begin() + static_cast<std::ptrdiff_t>(
-                      sizeof(PacketHeader) + sizeof(PacketSendMessage) +
-                      sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket)));
+                      sizeof(PacketHeader) + sizeof(PacketReceivedMessage) +
+                      sizeof(PhastSimplePacket)));
     }
 
     return pkt;

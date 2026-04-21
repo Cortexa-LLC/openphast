@@ -250,15 +250,13 @@ void PanjaSimulator::AnnounceDevices() {
     if (ifindex == 0) return;
 
     for (const auto& dev : devices_) {
-        // Body: PacketSendMessage + PhastLinkPacket + PhastSimplePacket + FunctionVersion
-        PacketSendMessage send_msg{};
-        send_msg.Priority      = 0;
-        send_msg.Domain        = kPhastDomain;
-
-        PhastLinkPacket link_pkt{};
-        link_pkt.Type    = 0;
-        link_pkt.Service = static_cast<uint8_t>(PhastLinkMessageService::kUnacknowledged);
-        link_pkt.Subnet  = dev.wireType;  // wire device-type routing key
+        // Body: PacketReceivedMessage + PhastSimplePacket + FunctionVersion
+        PacketReceivedMessage recv_msg{};
+        recv_msg.Domain        = kPhastDomain;
+        recv_msg.Subnet        = dev.subnet;
+        recv_msg.Node          = dev.node;
+        recv_msg.MessageLength = static_cast<uint8_t>(
+            sizeof(PhastSimplePacket) + sizeof(FunctionVersion));
 
         PhastSimplePacket simple_pkt{};
         simple_pkt.Flags        = kPhastPacketFlagManagement;
@@ -270,20 +268,13 @@ void PanjaSimulator::AnnounceDevices() {
             static_cast<uint8_t>(sizeof(PhastSimplePacket) + sizeof(FunctionVersion));
 
         FunctionVersion ver{};
-        ver.DeviceType  = static_cast<uint8_t>(dev.type);
-        ver.Subnet      = dev.subnet;
-        ver.Node        = dev.node;
+        ver.DeviceType = dev.wireType;
+        ver.Subnet     = dev.subnet;
+        ver.Node       = dev.node;
 
-        send_msg.MessageLength = static_cast<uint8_t>(
-            sizeof(PhastLinkPacket) +
-            sizeof(PhastSimplePacket) +
-            sizeof(FunctionVersion));
-
-        std::vector<uint8_t> body(sizeof(send_msg) + sizeof(link_pkt) +
-                                   sizeof(simple_pkt) + sizeof(ver), 0U);
+        std::vector<uint8_t> body(sizeof(recv_msg) + sizeof(simple_pkt) + sizeof(ver), 0U);
         std::size_t off = 0;
-        std::memcpy(body.data() + off, &send_msg,   sizeof(send_msg));   off += sizeof(send_msg);
-        std::memcpy(body.data() + off, &link_pkt,   sizeof(link_pkt));   off += sizeof(link_pkt);
+        std::memcpy(body.data() + off, &recv_msg,   sizeof(recv_msg));   off += sizeof(recv_msg);
         std::memcpy(body.data() + off, &simple_pkt, sizeof(simple_pkt)); off += sizeof(simple_pkt);
         std::memcpy(body.data() + off, &ver,        sizeof(ver));
 
@@ -505,7 +496,7 @@ void PanjaSimulator::EmitDMSKeyState(std::size_t devIdx) {
 
 // ---------------------------------------------------------------------------
 // SendDeviceEvent — transmit one device event frame
-// Body layout: PacketSendMessage + PhastLinkPacket + PhastSimplePacket + data
+// Body layout: PacketReceivedMessage + PhastSimplePacket + data
 // ---------------------------------------------------------------------------
 void PanjaSimulator::SendDeviceEvent(std::size_t                  devIdx,
                                       uint8_t                       functionCode,
@@ -516,17 +507,11 @@ void PanjaSimulator::SendDeviceEvent(std::size_t                  devIdx,
 
     const auto& dev = devices_[devIdx];
 
-    PacketSendMessage send_msg{};
-    send_msg.Priority = 0;
-    send_msg.Domain   = kPhastDomain;
-    send_msg.MessageLength = static_cast<uint8_t>(
-        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) + data.size());
-
-    // link->Subnet is the wire device-type routing key
-    PhastLinkPacket link_pkt{};
-    link_pkt.Type    = 0;
-    link_pkt.Service = static_cast<uint8_t>(PhastLinkMessageService::kUnacknowledged);
-    link_pkt.Subnet  = dev.wireType;  // wire device-type routing key
+    PacketReceivedMessage recv_msg{};
+    recv_msg.Domain        = kPhastDomain;
+    recv_msg.Subnet        = dev.subnet;
+    recv_msg.Node          = dev.node;
+    recv_msg.MessageLength = static_cast<uint8_t>(sizeof(PhastSimplePacket) + data.size());
 
     PhastSimplePacket simple_pkt{};
     simple_pkt.Flags        = 0;
@@ -535,11 +520,9 @@ void PanjaSimulator::SendDeviceEvent(std::size_t                  devIdx,
     simple_pkt.FunctionCode = functionCode;
     simple_pkt.Length       = static_cast<uint8_t>(sizeof(PhastSimplePacket) + data.size());
 
-    std::vector<uint8_t> body(
-        sizeof(send_msg) + sizeof(link_pkt) + sizeof(simple_pkt) + data.size(), 0U);
+    std::vector<uint8_t> body(sizeof(recv_msg) + sizeof(simple_pkt) + data.size(), 0U);
     std::size_t off = 0;
-    std::memcpy(body.data() + off, &send_msg,   sizeof(send_msg));   off += sizeof(send_msg);
-    std::memcpy(body.data() + off, &link_pkt,   sizeof(link_pkt));   off += sizeof(link_pkt);
+    std::memcpy(body.data() + off, &recv_msg,   sizeof(recv_msg));   off += sizeof(recv_msg);
     std::memcpy(body.data() + off, &simple_pkt, sizeof(simple_pkt)); off += sizeof(simple_pkt);
     std::memcpy(body.data() + off, data.data(), data.size());
 

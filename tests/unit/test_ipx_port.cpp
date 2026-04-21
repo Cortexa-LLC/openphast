@@ -484,18 +484,18 @@ TEST_F(IpxPortTest, BuildHeartbeatHasManagementFlag) {
 // kLink (PacketType::kLink = 0x02) event handler tests
 // =============================================================================
 
-/// Build a raw kLink payload for OnReceive().
-/// Full layout: PacketHeader(14) + PhastLinkPacket(3) + device_type(1) +
-///              subnet(1) + node(1) + FC(1) + data.
+/// Build a raw kLink payload for OnReceive() using the MCU→host wire format.
+/// Full layout: PacketHeader(14) + PacketReceivedMessage(4) + PhastSimplePacket(5) + data.
+/// The device type is resolved from the registry by (subnet, node) at dispatch time;
+/// callers must pre-register the device before sending an event packet.
 static std::vector<std::uint8_t> buildKLinkPayload(
-    std::uint8_t                         device_type,
     std::uint8_t                         subnet,
     std::uint8_t                         node,
     std::uint8_t                         fc,
     std::initializer_list<std::uint8_t>  data = {})
 {
     const std::size_t body_size =
-        sizeof(PhastLinkPacket) + 1U + 1U + 1U + 1U + data.size();
+        sizeof(PacketReceivedMessage) + sizeof(PhastSimplePacket) + data.size();
     const std::size_t total = sizeof(PacketHeader) + body_size;
 
     std::vector<std::uint8_t> pkt(total, 0U);
@@ -506,17 +506,18 @@ static std::vector<std::uint8_t> buildKLinkPayload(
     hdr->PacketType = static_cast<std::uint8_t>(PacketType::kLink);
 
     std::size_t off = sizeof(PacketHeader);
-    auto* link = reinterpret_cast<PhastLinkPacket*>(pkt.data() + off);
-    link->Type    = 0x01U;
-    link->Service = static_cast<std::uint8_t>(
-        PhastLinkMessageService::kUnacknowledged);
-    link->Subnet  = 0x01U;  // Must not equal kPhastDomain (0x1e) — see OnReceive dispatch.
-    off += sizeof(PhastLinkPacket);
+    auto* recv = reinterpret_cast<PacketReceivedMessage*>(pkt.data() + off);
+    recv->MessageLength = static_cast<std::uint8_t>(sizeof(PhastSimplePacket) + data.size());
+    recv->Domain = kPhastDomain;
+    recv->Subnet = subnet;
+    recv->Node   = node;
+    off += sizeof(PacketReceivedMessage);
 
-    pkt[off++] = device_type;
-    pkt[off++] = subnet;
-    pkt[off++] = node;
-    pkt[off++] = fc;
+    auto* phast = reinterpret_cast<PhastSimplePacket*>(pkt.data() + off);
+    phast->Flags        = 0U;
+    phast->FunctionCode = fc;
+    off += sizeof(PhastSimplePacket);
+
     for (std::uint8_t b : data) { pkt[off++] = b; }
 
     return pkt;
@@ -530,11 +531,13 @@ TEST_F(IpxPortTest, KLinkImsKeyStateEmitsKEvent) {
     port.Tick(t0);
     sendMcuPresent();
 
+    registry.RegisterDevice(kWireDeviceType::kIMS, 0x02U, 0x07U);
+
     std::optional<Message> captured;
     port.SetEventCallback([&](const Message& m) { captured = m; });
 
     auto pkt = buildKLinkPayload(
-        kWireDeviceType::kIMS, 0x02U, 0x07U,
+        0x02U, 0x07U,
         static_cast<std::uint8_t>(FunctionCodeIMS::kKeyState),
         {0x05U, 0x01U, 0x00U});
 
@@ -559,11 +562,13 @@ TEST_F(IpxPortTest, KLinkMlcLevelEventEmitsKEvent) {
     port.Tick(t0);
     sendMcuPresent();
 
+    registry.RegisterDevice(kWireDeviceType::kMLC, 0x03U, 0x01U);
+
     std::optional<Message> captured;
     port.SetEventCallback([&](const Message& m) { captured = m; });
 
     auto pkt = buildKLinkPayload(
-        kWireDeviceType::kMLC, 0x03U, 0x01U,
+        0x03U, 0x01U,
         static_cast<std::uint8_t>(FunctionCodeMLC::kAttachedButtonEvent),
         {0x64U, 0x00U, 0x01U});
 
@@ -588,11 +593,13 @@ TEST_F(IpxPortTest, KLinkDmsKeyStateEmitsKEvent) {
     port.Tick(t0);
     sendMcuPresent();
 
+    registry.RegisterDevice(kWireDeviceType::kDMS, 0x04U, 0x02U);
+
     std::optional<Message> captured;
     port.SetEventCallback([&](const Message& m) { captured = m; });
 
     auto pkt = buildKLinkPayload(
-        kWireDeviceType::kDMS, 0x04U, 0x02U,
+        0x04U, 0x02U,
         static_cast<std::uint8_t>(FunctionCodeIMS::kKeyState),
         {0x01U, 0x02U, 0x00U});
 
@@ -610,43 +617,51 @@ TEST_F(IpxPortTest, KLinkDmsKeyStateEmitsKEvent) {
 // Unknown FC / device_type on kLink → no callback, no crash
 // ---------------------------------------------------------------------------
 
-TEST_F(IpxPortTest, KLinkUnknownFcForImsIsDropped) {
+// Unknown FC for a known device type → no typed extractor match →
+// raw-event fallback path fires the callback with the raw bytes.
+TEST_F(IpxPortTest, KLinkUnknownFcForImsFiresRawEvent) {
     port.Tick(t0);
     sendMcuPresent();
+
+    registry.RegisterDevice(kWireDeviceType::kIMS, 0x01U, 0x01U);
 
     bool called = false;
     port.SetEventCallback([&](const Message&) { called = true; });
 
-    auto pkt = buildKLinkPayload(
-        kWireDeviceType::kIMS, 0x01U, 0x01U, 0xffU, {0x00U});
+    auto pkt = buildKLinkPayload(0x01U, 0x01U, 0xffU, {0x00U});
     EXPECT_NO_THROW(port.OnReceive(pkt));
-    EXPECT_FALSE(called);
+    EXPECT_TRUE(called);  // raw-event path fires for unknown FC
 }
 
-TEST_F(IpxPortTest, KLinkUnknownFcForMlcIsDropped) {
+TEST_F(IpxPortTest, KLinkUnknownFcForMlcFiresRawEvent) {
     port.Tick(t0);
     sendMcuPresent();
+
+    registry.RegisterDevice(kWireDeviceType::kMLC, 0x02U, 0x01U);
 
     bool called = false;
     port.SetEventCallback([&](const Message&) { called = true; });
 
     auto pkt = buildKLinkPayload(
-        kWireDeviceType::kMLC, 0x01U, 0x01U,
+        0x02U, 0x01U,
         static_cast<std::uint8_t>(FunctionCodeMLC::kGetStatus), {});
     EXPECT_NO_THROW(port.OnReceive(pkt));
-    EXPECT_FALSE(called);
+    EXPECT_TRUE(called);  // raw-event path fires for unknown FC
 }
 
-TEST_F(IpxPortTest, KLinkUnknownDeviceTypeIsDropped) {
+// Unknown device type (no registry entry) → device_type=0 →
+// raw-event fallback path fires the callback.
+TEST_F(IpxPortTest, KLinkUnregisteredDeviceFiresRawEvent) {
     port.Tick(t0);
     sendMcuPresent();
 
+    // No device registered at (0x01, 0x01).
     bool called = false;
     port.SetEventCallback([&](const Message&) { called = true; });
 
-    auto pkt = buildKLinkPayload(0xffU, 0x01U, 0x01U, 0x0aU, {0x00U});
+    auto pkt = buildKLinkPayload(0x01U, 0x01U, 0x0aU, {0x00U});
     EXPECT_NO_THROW(port.OnReceive(pkt));
-    EXPECT_FALSE(called);
+    EXPECT_TRUE(called);  // raw-event path fires; device_type=0
 }
 
 TEST_F(IpxPortTest, KLinkTooShortBodyIsDropped) {

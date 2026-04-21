@@ -106,19 +106,10 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
         HandleAckMessage(body);
         break;
     case PacketType::kLink:
-        // Disambiguate body format by the Domain byte at body[2]:
-        //   kPhastDomain (0x1e) → complex PacketSendMessage body (Priority +
-        //                         MessageLength + Domain + PhastLinkPacket + ...)
-        //   otherwise           → simple PhastLinkPacket body
-        //                         (Type + Service + Subnet + device/FC data)
-        //
-        // Note: PacketSendMessage places Domain at body[2]; PACKET_RECEIVED_MESSAGE
-        // (real MCU→host format) places Domain at body[1].  HandleLinkMessage handles
-        // the latter format; a future refactor should unify these paths.
-        if (body.size() >= 3 && body[2] == kPhastDomain) {
-            HandleSendMessage(body);
-        } else {
-            HandleLinkMessage(body);
+        // PacketReceivedMessage (MCU→host): Domain byte is at body[1].
+        // Other kLink body formats (e.g. diagnostic) are silently ignored.
+        if (body.size() >= 2 && body[1] == kPhastDomain) {
+            HandleReceivedMessage(body);
         }
         break;
     default:
@@ -314,163 +305,6 @@ std::uint16_t IpxPort::NextSequence() {
     return seq;
 }
 
-// Forward declarations of static payload extractors used by HandleLinkMessage.
-// Full definitions follow the HandleSendMessage group below.
-static bool ExtractImsPayload(std::uint8_t fn,
-                               std::span<const std::uint8_t> payload,
-                               std::vector<std::uint8_t>& out);
-static bool ExtractMlcLinkPayload(std::uint8_t fn,
-                                   std::span<const std::uint8_t> payload,
-                                   std::vector<std::uint8_t>& out);
-
-// ---------------------------------------------------------------------------
-// HandleLinkMessage — inbound kLink (PacketType 0x02) MCU→LM device events
-// ---------------------------------------------------------------------------
-
-void IpxPort::HandleLinkMessage(std::span<const std::uint8_t> body) {
-    if (!event_callback_) {
-        return;  // No listener registered; discard.
-    }
-
-    // kLink body layout:
-    //   PhastLinkPacket (3) + device_type (1) + subnet (1) + node (1) +
-    //   FC (1) + optional data bytes.
-    //
-    // device_type: wire device type byte (kWireDeviceType values).
-    // subnet/node: address of the originating device.
-    // FC: function code identifying the event type.
-    constexpr std::size_t kMinSize =
-        sizeof(PhastLinkPacket) +   // 3 bytes: Type, Service, Subnet
-        1U +                        // device_type
-        1U +                        // subnet
-        1U +                        // node
-        1U;                         // FC (minimum — data may follow)
-    if (body.size() < kMinSize) {
-        return;
-    }
-
-    // Skip PhastLinkPacket (3 bytes).
-    const std::size_t dev_offset = sizeof(PhastLinkPacket);
-    const std::uint8_t device_type = body[dev_offset];
-    const std::uint8_t subnet      = body[dev_offset + 1U];
-    const std::uint8_t node_byte   = body[dev_offset + 2U];
-    const std::uint8_t fn          = body[dev_offset + 3U];
-
-    // Resolve to the logical node_id from the registry if possible.
-    const auto maybe_node = registry_->LookupNodeBySubnet(subnet);
-    const std::uint32_t node_id = maybe_node.has_value()
-                                   ? static_cast<std::uint32_t>(*maybe_node)
-                                   : static_cast<std::uint32_t>(node_byte);
-
-    // Data payload follows the FC byte.
-    const auto payload = body.subspan(dev_offset + 4U);
-
-    Message msg;
-    msg.type        = MessageType::kEvent;
-    msg.device_type = device_type;
-    msg.node_id     = node_id;
-    msg.function    = fn;
-
-    // --- IMS / DMS button and menu events ---
-    if (device_type == kWireDeviceType::kIMS ||
-        device_type == kWireDeviceType::kDMS) {
-        bool extracted = ExtractImsPayload(fn, payload, msg.data);
-        if (!extracted) {
-            // Unknown FC for IMS/DMS on the kLink path — discard silently.
-            return;
-        }
-        event_callback_(msg);
-        return;
-    }
-
-    // --- MLC level / button events ---
-    if (device_type == kWireDeviceType::kMLC) {
-        bool extracted = ExtractMlcLinkPayload(fn, payload, msg.data);
-        if (!extracted) {
-            // Unknown FC for MLC on the kLink path — discard silently.
-            return;
-        }
-        event_callback_(msg);
-        return;
-    }
-
-    // Unknown device type on kLink path — discard silently.
-}
-
-// ---------------------------------------------------------------------------
-// handleSendMessage — inbound device event from MCU
-// ---------------------------------------------------------------------------
-
-void IpxPort::HandleSendMessage(std::span<const std::uint8_t> body) {
-    if (!event_callback_) {
-        return;  // No listener registered; discard.
-    }
-
-    // body layout: PacketSendMessage (3) + PhastLinkPacket (3) +
-    //              PhastSimplePacket (5) + optional data bytes.
-    constexpr std::size_t kMinSize =
-        sizeof(PacketSendMessage) +
-        sizeof(PhastLinkPacket) +
-        sizeof(PhastSimplePacket);
-    if (body.size() < kMinSize) {
-        return;
-    }
-
-    const auto* link = reinterpret_cast<const PhastLinkPacket*>(
-        body.data() + sizeof(PacketSendMessage));
-    const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
-        body.data() + sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
-
-    // -----------------------------------------------------------------------
-    // Management packet — check for Version function code first.
-    // -----------------------------------------------------------------------
-    if (phast->Flags & kPhastPacketFlagManagement) {
-        if (phast->FunctionCode ==
-                static_cast<std::uint8_t>(FunctionCodeManagement::kVersion)) {
-            // Payload follows the PhastSimplePacket header.
-            const std::size_t version_offset =
-                sizeof(PacketSendMessage) +
-                sizeof(PhastLinkPacket) +
-                sizeof(PhastSimplePacket);
-            if (body.size() < version_offset + sizeof(FunctionVersion)) {
-                return;  // Packet too short to contain FunctionVersion.
-            }
-            const auto* fv = reinterpret_cast<const FunctionVersion*>(
-                body.data() + version_offset);
-
-            // Register the device so subsequent events can resolve node_id.
-            registry_->RegisterDevice(fv->DeviceType, fv->Subnet, fv->Node);
-
-            // Emit the announce message to Home Assistant.
-            Message ann;
-            ann.type        = MessageType::kAnnounce;
-            ann.device_type = fv->DeviceType;
-            ann.subnet      = fv->Subnet;
-            ann.node_id     = fv->Node;
-            event_callback_(ann);
-        }
-        // Other management packets are silently ignored.
-        return;
-    }
-
-    // -----------------------------------------------------------------------
-    // Application (non-management) packet — build event and dispatch.
-    // -----------------------------------------------------------------------
-    const std::uint8_t wire_dev_type = link->Subnet;  // routing key
-
-    // Resolve node_id from the Version-populated registry when available.
-    // For non-Version SendMessage events we know only the routing subnet,
-    // so use the subnet-only lookup as the best approximation.
-    const auto maybe_node = registry_->LookupNodeBySubnet(link->Subnet);
-    const std::uint32_t node_id = maybe_node.has_value()
-                                   ? static_cast<std::uint32_t>(*maybe_node)
-                                   : 0U;
-
-    // Any bytes after the fixed headers are payload data.
-    const auto phast_data = body.subspan(sizeof(PacketSendMessage) +
-                                        sizeof(PhastLinkPacket));
-    DispatchDeviceEvent(wire_dev_type, node_id, phast_data);
-}
 
 // ---------------------------------------------------------------------------
 // DispatchDeviceEvent — validate per-device packet and fire the callback.
@@ -529,25 +363,28 @@ static bool ExtractAsPayload(std::uint8_t                      fn,
     return true;
 }
 
-/// Extract MLC level/button event payload from a kLink body.
-/// Returns true and fills `out` on success for known MLC FC values.
-/// FC=0x0b (kAttachedButtonEvent): data=[level, ramp_dir, done].
-static bool ExtractMlcLinkPayload(std::uint8_t                    fn,
-                                   std::span<const std::uint8_t>   payload,
-                                   std::vector<std::uint8_t>&      out) {
-    constexpr std::uint8_t kFcAttachedButton =
-        static_cast<std::uint8_t>(FunctionCodeMLC::kAttachedButtonEvent);
-
-    if (fn != kFcAttachedButton) {
-        return false;
+/// Extract MLC level/button event payload for known MLC function codes.
+/// FC=0x06 (kBasicStatus): FunctionMlcBasicStatus (4 bytes).
+/// FC=0x0b (kAttachedButtonEvent): [level, ramp_dir, done] (3 bytes).
+static bool ExtractMlcPayload(std::uint8_t                    fn,
+                               std::span<const std::uint8_t>   payload,
+                               std::vector<std::uint8_t>&      out) {
+    if (fn == static_cast<std::uint8_t>(FunctionCodeMLC::kBasicStatus)) {
+        if (payload.size() < sizeof(FunctionMlcBasicStatus)) {
+            return false;
+        }
+        out.assign(payload.begin(), payload.begin() + sizeof(FunctionMlcBasicStatus));
+        return true;
     }
-    // Capture-confirmed layout: [level, ramp_dir, done], minimum 3 bytes.
-    constexpr std::size_t kMinPayload = 3U;
-    if (payload.size() < kMinPayload) {
-        return false;
+    if (fn == static_cast<std::uint8_t>(FunctionCodeMLC::kAttachedButtonEvent)) {
+        constexpr std::size_t kMinPayload = 3U;
+        if (payload.size() < kMinPayload) {
+            return false;
+        }
+        out.assign(payload.begin(), payload.begin() + kMinPayload);
+        return true;
     }
-    out.assign(payload.begin(), payload.begin() + kMinPayload);
-    return true;
+    return false;
 }
 
 /// Attempt to extract a typed payload for the given device_type.
@@ -569,6 +406,9 @@ static bool TryExtractTypedPayload(std::uint8_t                   device_type,
     if (device_type == kWireDeviceType::kAS16 ||
         device_type == kWireDeviceType::kAS8) {
         return ExtractAsPayload(fn, payload, out);
+    }
+    if (device_type == kWireDeviceType::kMLC) {
+        return ExtractMlcPayload(fn, payload, out);
     }
     return false;  // Unknown device type — use raw-event path.
 }
@@ -600,6 +440,69 @@ void IpxPort::DispatchDeviceEvent(std::uint8_t                      device_type,
     // pass through the raw event so higher layers can observe all packets.
     msg.data.assign(payload.begin(), payload.end());
     event_callback_(msg);
+}
+
+// ---------------------------------------------------------------------------
+// HandleReceivedMessage — inbound kLink packet from MCU
+// ---------------------------------------------------------------------------
+
+void IpxPort::HandleReceivedMessage(std::span<const std::uint8_t> body) {
+    // Body layout: PacketReceivedMessage (4) + PhastSimplePacket (5) + optional data.
+    constexpr std::size_t kMinSize =
+        sizeof(PacketReceivedMessage) + sizeof(PhastSimplePacket);
+    if (body.size() < kMinSize) {
+        return;
+    }
+
+    const auto* recv = reinterpret_cast<const PacketReceivedMessage*>(body.data());
+    const std::uint8_t subnet = recv->Subnet;
+    const std::uint8_t node   = recv->Node;
+
+    // PhastSimplePacket immediately follows PacketReceivedMessage.
+    const auto phast_data = body.subspan(sizeof(PacketReceivedMessage));
+    const auto* phast = reinterpret_cast<const PhastSimplePacket*>(phast_data.data());
+
+    if (phast->Flags & kPhastPacketFlagManagement) {
+        if (phast->FunctionCode ==
+                static_cast<std::uint8_t>(FunctionCodeManagement::kVersion)) {
+            const std::size_t fv_offset =
+                sizeof(PacketReceivedMessage) + sizeof(PhastSimplePacket);
+            if (body.size() < fv_offset + sizeof(FunctionVersion)) {
+                return;  // Packet too short to contain FunctionVersion.
+            }
+            const auto* fv = reinterpret_cast<const FunctionVersion*>(
+                body.data() + fv_offset);
+
+            // Register the device so subsequent events can resolve device_type.
+            registry_->RegisterDevice(fv->DeviceType, fv->Subnet, fv->Node);
+
+            // Emit the announce message to Home Assistant.
+            if (event_callback_) {
+                Message ann;
+                ann.type        = MessageType::kAnnounce;
+                ann.device_type = fv->DeviceType;
+                ann.subnet      = fv->Subnet;
+                ann.node_id     = fv->Node;
+                event_callback_(ann);
+            }
+        }
+        // Other management packets are silently ignored.
+        return;
+    }
+
+    if (!event_callback_) {
+        return;
+    }
+
+    // Resolve device type from the registry using (subnet, node).
+    const auto entry = registry_->Find(DeviceKey{subnet, node});
+    const std::uint8_t device_type = entry.has_value()
+        ? static_cast<std::uint8_t>(entry->type)
+        : 0U;
+
+    DispatchDeviceEvent(device_type,
+                        static_cast<std::uint32_t>(node),
+                        phast_data);
 }
 
 // ---------------------------------------------------------------------------

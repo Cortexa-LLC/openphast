@@ -46,14 +46,13 @@ private:
 // Packet builders
 // ---------------------------------------------------------------------------
 
-/// Build a management Version SendMessage packet carrying a FunctionVersion
-/// payload with the given fields.
+/// Build a management Version packet carrying a FunctionVersion payload.
+/// Uses the MCU→host wire format: PacketReceivedMessage + PhastSimplePacket + FunctionVersion.
 static std::vector<std::uint8_t>
 BuildVersionPacket(std::uint8_t device_type, std::uint8_t subnet,
                    std::uint8_t node_id) {
     const std::size_t totalSize = sizeof(PacketHeader) +
-                                  sizeof(PacketSendMessage) +
-                                  sizeof(PhastLinkPacket) +
+                                  sizeof(PacketReceivedMessage) +
                                   sizeof(PhastSimplePacket) +
                                   sizeof(FunctionVersion);
 
@@ -65,31 +64,26 @@ BuildVersionPacket(std::uint8_t device_type, std::uint8_t subnet,
     const std::uint16_t len = static_cast<std::uint16_t>(totalSize);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
 
-    // PacketSendMessage
-    auto* send = reinterpret_cast<PacketSendMessage*>(
+    // PacketReceivedMessage
+    auto* recv = reinterpret_cast<PacketReceivedMessage*>(
         pkt.data() + sizeof(PacketHeader));
-    send->Domain        = kPhastDomain;
-    send->MessageLength = static_cast<std::uint8_t>(
-        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) +
-        sizeof(FunctionVersion));
-
-    // PhastLinkPacket
-    auto* link = reinterpret_cast<PhastLinkPacket*>(
-        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
-    link->Subnet = subnet;
+    recv->Domain        = kPhastDomain;
+    recv->Subnet        = subnet;
+    recv->Node          = node_id;
+    recv->MessageLength = static_cast<std::uint8_t>(
+        sizeof(PhastSimplePacket) + sizeof(FunctionVersion));
 
     // PhastSimplePacket — management flag + Version function code
     auto* phast = reinterpret_cast<PhastSimplePacket*>(
-        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage) +
-        sizeof(PhastLinkPacket));
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketReceivedMessage));
     phast->Flags        = kPhastPacketFlagManagement;
     phast->FunctionCode =
         static_cast<std::uint8_t>(FunctionCodeManagement::kVersion);
 
     // FunctionVersion payload
     auto* fv = reinterpret_cast<FunctionVersion*>(
-        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage) +
-        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket));
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketReceivedMessage) +
+        sizeof(PhastSimplePacket));
     fv->DeviceType = device_type;
     fv->Subnet     = subnet;
     fv->Node       = node_id;
@@ -97,13 +91,15 @@ BuildVersionPacket(std::uint8_t device_type, std::uint8_t subnet,
     return pkt;
 }
 
-/// Build a normal (non-management) SendMessage packet.
+/// Build a normal (non-management) application packet from MCU→host.
+/// Uses the MCU→host wire format: PacketReceivedMessage + PhastSimplePacket + data.
+/// @param node  Source device node (used for registry lookup in HandleReceivedMessage).
 static std::vector<std::uint8_t>
-BuildAppSendMessagePacket(std::uint8_t subnet, std::uint8_t function,
+BuildAppSendMessagePacket(std::uint8_t subnet, std::uint8_t node,
+                          std::uint8_t function,
                           std::vector<std::uint8_t> data = {}) {
     const std::size_t totalSize = sizeof(PacketHeader) +
-                                  sizeof(PacketSendMessage) +
-                                  sizeof(PhastLinkPacket) +
+                                  sizeof(PacketReceivedMessage) +
                                   sizeof(PhastSimplePacket) +
                                   data.size();
 
@@ -114,27 +110,24 @@ BuildAppSendMessagePacket(std::uint8_t subnet, std::uint8_t function,
     const std::uint16_t len = static_cast<std::uint16_t>(totalSize);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
 
-    auto* send = reinterpret_cast<PacketSendMessage*>(
+    auto* recv = reinterpret_cast<PacketReceivedMessage*>(
         pkt.data() + sizeof(PacketHeader));
-    send->Domain        = kPhastDomain;
-    send->MessageLength = static_cast<std::uint8_t>(
-        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) + data.size());
-
-    auto* link = reinterpret_cast<PhastLinkPacket*>(
-        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
-    link->Subnet = subnet;
+    recv->Domain        = kPhastDomain;
+    recv->Subnet        = subnet;
+    recv->Node          = node;
+    recv->MessageLength = static_cast<std::uint8_t>(
+        sizeof(PhastSimplePacket) + data.size());
 
     auto* phast = reinterpret_cast<PhastSimplePacket*>(
-        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage) +
-        sizeof(PhastLinkPacket));
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketReceivedMessage));
     phast->Flags        = 0;  // NOT management
     phast->FunctionCode = function;
 
     if (!data.empty()) {
         std::copy(data.begin(), data.end(),
                   pkt.begin() + static_cast<std::ptrdiff_t>(
-                      sizeof(PacketHeader) + sizeof(PacketSendMessage) +
-                      sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket)));
+                      sizeof(PacketHeader) + sizeof(PacketReceivedMessage) +
+                      sizeof(PhastSimplePacket)));
     }
 
     return pkt;
@@ -329,8 +322,7 @@ TEST_F(AnnouncePortFixture, TooShortVersionPacketDropped) {
     auto pkt = BuildVersionPacket(5, 2, 7);
     // Truncate to just before FunctionVersion payload.
     const std::size_t headerBytes = sizeof(PacketHeader) +
-                                    sizeof(PacketSendMessage) +
-                                    sizeof(PhastLinkPacket) +
+                                    sizeof(PacketReceivedMessage) +
                                     sizeof(PhastSimplePacket);
     pkt.resize(headerBytes);
     // Fix the PacketHeader length field.
@@ -348,8 +340,8 @@ TEST_F(AnnouncePortFixture, TooShortVersionPacketDropped) {
 
 TEST_F(AnnouncePortFixture, RegularEventNodeIdZeroWithoutRegistration) {
     // No Version packet seen — node_id must default to 0.
-    auto pkt = BuildAppSendMessagePacket(/*subnet=*/2, /*function=*/0x01,
-                                         {0x01});
+    auto pkt = BuildAppSendMessagePacket(/*subnet=*/2, /*node=*/0,
+                                         /*function=*/0x01, {0x01});
     port.OnReceive(pkt);
 
     ASSERT_EQ(received.size(), 1U);
@@ -364,8 +356,8 @@ TEST_F(AnnouncePortFixture, RegularEventNodeIdFromRegistryAfterVersion) {
     EXPECT_EQ(received[0].type, MessageType::kAnnounce);
 
     // Now receive a regular event on the same subnet.
-    port.OnReceive(BuildAppSendMessagePacket(/*subnet=*/2, /*function=*/0x01,
-                                             {0x01}));
+    port.OnReceive(BuildAppSendMessagePacket(/*subnet=*/2, /*node=*/7,
+                                             /*function=*/0x01, {0x01}));
 
     ASSERT_EQ(received.size(), 2U);
     EXPECT_EQ(received[1].type,    MessageType::kEvent);
@@ -377,7 +369,7 @@ TEST_F(AnnouncePortFixture, RegularEventOnDifferentSubnetGetsOwnNode) {
     port.OnReceive(BuildVersionPacket(3, 4, 9));   // subnet 4 → node 9
 
     // Regular event on subnet 4.
-    port.OnReceive(BuildAppSendMessagePacket(4, 0x01, {0x01}));
+    port.OnReceive(BuildAppSendMessagePacket(4, 9, 0x01, {0x01}));
 
     ASSERT_EQ(received.size(), 3U);
     EXPECT_EQ(received[2].node_id, 9U);

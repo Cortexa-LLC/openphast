@@ -150,6 +150,20 @@ static_assert(offsetof(PacketSendMessage, Priority)      == 0);
 static_assert(offsetof(PacketSendMessage, MessageLength) == 1);
 static_assert(offsetof(PacketSendMessage, Domain)        == 2);
 
+/// Header of an inbound PACKETTYPE_LINK packet from MCU→host.
+/// Immediately follows PacketHeader; the PhastSimplePacket comes next.
+struct PANJA_PACKED PacketReceivedMessage {
+    byte_t MessageLength;  ///< Inclusive length of data that follows.
+    byte_t Domain;         ///< Always kPhastDomain (0x1e).
+    byte_t Subnet;         ///< Source device subnet.
+    byte_t Node;           ///< Source device node.
+};
+static_assert(sizeof(PacketReceivedMessage) == 4, "PacketReceivedMessage must be 4 bytes");
+static_assert(offsetof(PacketReceivedMessage, MessageLength) == 0);
+static_assert(offsetof(PacketReceivedMessage, Domain)        == 1);
+static_assert(offsetof(PacketReceivedMessage, Subnet)        == 2);
+static_assert(offsetof(PacketReceivedMessage, Node)          == 3);
+
 /// Addressing portion of an outgoing packet (follows PacketSendMessage).
 /// Only Subnet/Node addressing is used; Neuron addressing is commented out.
 struct PANJA_PACKED PhastLinkPacket {

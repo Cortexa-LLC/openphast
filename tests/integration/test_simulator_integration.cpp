@@ -280,7 +280,7 @@ TEST_F(SimulatorIntegrationTest, AnnouncesDevicesOnStart) {
         if (static_cast<PacketType>(hdr.PacketType) != PacketType::kLink) continue;
 
         const std::size_t simple_offset =
-            sizeof(PacketHeader) + sizeof(PacketSendMessage);
+            sizeof(PacketHeader) + sizeof(PacketReceivedMessage);
         if (f.payload.size() < simple_offset + sizeof(PhastSimplePacket)) continue;
 
         PhastSimplePacket simple{};
