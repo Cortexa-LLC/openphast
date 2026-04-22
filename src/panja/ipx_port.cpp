@@ -129,25 +129,6 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
     const std::size_t body_offset = sizeof(PacketHeader);
     const auto body = payload.subspan(body_offset);
 
-    // Debug: log every inbound packet with OriginAddress and hex dump.
-    std::cerr << "[ipx_port] RX size=" << payload.size()
-              << " PacketType=0x" << std::hex << std::setw(2) << std::setfill('0')
-              << static_cast<int>(hdr->PacketType)
-              << " origin=" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[0])
-              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[1])
-              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[2])
-              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[3])
-              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[4])
-              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[5])
-              << std::dec << " state=" << static_cast<int>(state_) << "\n";
-    // Hex dump entire payload for diagnosis.
-    std::cerr << "[ipx_port] HEX:";
-    for (std::size_t i = 0; i < payload.size(); ++i) {
-        std::cerr << " " << std::hex << std::setw(2) << std::setfill('0')
-                  << static_cast<int>(payload[i]);
-    }
-    std::cerr << std::dec << "\n";
-
     // If the MCU sends kMcuAck while we are still in Broadcasting state it means
     // the MCU is already active on the network (e.g., connected to Landmark).
     // Synthesise MCU presence: extract MAC from OriginAddress, enter Linking state,
