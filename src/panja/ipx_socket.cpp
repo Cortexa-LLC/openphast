@@ -1,6 +1,13 @@
 // =============================================================================
 // panja/ipx_socket.cpp
 // AF_PACKET raw Ethernet I/O implementation for the panja-bridge daemon.
+//
+// Frame format: IEEE 802.3 + LLC (not Ethernet II / EtherType 0x8137).
+// The Panja MCU uses 802.3 LLC framing with DSAP=0xE0, SSAP=0xE0, Ctrl=0x03.
+//
+// Wire layout:
+//   [dst_mac(6)][src_mac(6)][length(2)][DSAP=0xE0][SSAP=0xE0][Ctrl=0x03]
+//   [IPX header(30)][payload...]
 // =============================================================================
 
 #include "panja/ipx_socket.h"
@@ -10,18 +17,18 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <stdexcept>
-#include <string>
 #include <vector>
 
 // ---------------------------------------------------------------------------
 // Platform-specific includes
 // ---------------------------------------------------------------------------
 #if defined(__linux__)
+#  include <cerrno>
+#  include <cstdio>
 #  include <fcntl.h>
-#  include <net/ethernet.h>   // ETH_ALEN, ETH_P_IPX, ETHERTYPE_IPX
+#  include <net/ethernet.h>   // ETH_ALEN, ETH_P_802_3
 #  include <net/if.h>         // ifreq, IFNAMSIZ
 #  include <sys/ioctl.h>
 #  include <sys/socket.h>
@@ -33,24 +40,32 @@
 namespace panja {
 
 // ---------------------------------------------------------------------------
-// Wire-format constants
+// Wire-format constants — 802.3 LLC
 // ---------------------------------------------------------------------------
 
-/// Ethernet type for IPX (Novell).
-static constexpr uint16_t kEthPIpx = 0x8137U;
+/// Maximum value of the 802.3 length field (values > 1500 are EtherTypes).
+static constexpr uint16_t kMax8023Len   = 1500U;
 
-/// Minimum number of bytes in a valid received raw Ethernet frame (no IPX body):
-///   6 dst + 6 src + 2 EtherType + 30 IPX = 44 bytes.
-static constexpr std::size_t kMinFrameSize = 6U + 6U + 2U + 30U;
+/// LLC header bytes: DSAP=IPX, SSAP=IPX, Control=UI (unnumbered information).
+static constexpr uint8_t  kLlcDsap      = 0xE0U;
+static constexpr uint8_t  kLlcSsap      = 0xE0U;
+static constexpr uint8_t  kLlcCtrl      = 0x03U;
+static constexpr std::size_t kLlcLen    = 3U;
 
-/// Offset of EtherType field in a raw Ethernet frame.
-static constexpr std::size_t kEtherTypeOffset = 12U;
+/// Minimum raw frame: 6 dst + 6 src + 2 length + 3 LLC + 30 IPX = 47 bytes.
+static constexpr std::size_t kMinFrameSize = 6U + 6U + 2U + kLlcLen + 30U;
+
+/// Offset of the 802.3 length field in a raw frame.
+static constexpr std::size_t kLengthOffset = 12U;
+
+/// Offset of the LLC header (DSAP, SSAP, Ctrl) in a raw frame.
+static constexpr std::size_t kLlcOffset    = 14U;
+
+/// Byte offset of the IPX header relative to the start of the Ethernet frame.
+static constexpr std::size_t kIpxOffset    = 17U;  // 6 + 6 + 2 + 3
 
 /// Standard IPX header length (RFC 1132 §4).
 static constexpr std::size_t kIpxHdrLen = 30U;
-
-/// Byte offset of the IPX header relative to the start of the Ethernet frame.
-static constexpr std::size_t kIpxOffset = 14U;  // 6 + 6 + 2
 
 // IPX header field offsets (relative to start of IPX header):
 //   0  checksum       2 bytes   always 0xFFFF
@@ -75,6 +90,10 @@ static constexpr std::size_t kIpxOffSrcNet      = 18U;
 static constexpr std::size_t kIpxOffSrcNode     = 22U;
 static constexpr std::size_t kIpxOffSrcSocket   = 28U;
 
+/// Maximum payload for a single 802.3 LLC + IPX frame.
+/// 802.3 length field max (1500) − LLC header (3) − IPX header (30) = 1467 bytes.
+static constexpr std::size_t kMaxPayload = kMax8023Len - kLlcLen - kIpxHdrLen;
+
 // ---------------------------------------------------------------------------
 // Helper: write big-endian 16-bit value into a buffer
 // ---------------------------------------------------------------------------
@@ -95,6 +114,9 @@ static uint16_t ReadU16BE(const uint8_t* buf) {
 
 // ---------------------------------------------------------------------------
 // IpxSocket::BuildFrame  (static, public, no OS calls)
+//
+// Builds a complete 802.3 LLC frame:
+//   [dst(6)][src(6)][length(2)][DSAP][SSAP][Ctrl][IPX(30)][payload]
 // ---------------------------------------------------------------------------
 std::vector<uint8_t> IpxSocket::BuildFrame(
     const std::array<uint8_t, 6>& src_mac,
@@ -103,15 +125,20 @@ std::vector<uint8_t> IpxSocket::BuildFrame(
     uint16_t                      dest_socket,
     std::span<const uint8_t>      payload)
 {
-    // Total frame = Ethernet header(14) + IPX header(30) + payload
-    const std::size_t ipx_len   = kIpxHdrLen + payload.size();
-    const std::size_t frame_len = kIpxOffset + ipx_len;
+    if (payload.size() > kMaxPayload) {
+        throw std::runtime_error("IpxSocket::BuildFrame: payload exceeds 802.3 LLC frame limit");
+    }
+
+    // 802.3 length field covers everything after the length field itself:
+    //   LLC(3) + IPX(30) + payload
+    std::size_t llc_ipx_len = kLlcLen + kIpxHdrLen + payload.size();
+    std::size_t frame_len   = 6U + 6U + 2U + llc_ipx_len;
 
     std::vector<uint8_t> frame(frame_len, 0U);
     uint8_t* p = frame.data();
 
     // -----------------------------------------------------------------------
-    // Ethernet header
+    // 802.3 Ethernet header
     // -----------------------------------------------------------------------
     // Destination MAC
     std::ranges::copy(dest_mac, p);
@@ -119,9 +146,16 @@ std::vector<uint8_t> IpxSocket::BuildFrame(
     // Source MAC
     std::ranges::copy(src_mac, p);
     p += 6U;
-    // EtherType: IPX = 0x8137
-    WriteU16BE(p, kEthPIpx);
+    // 802.3 length field (LLC + IPX + payload)
+    WriteU16BE(p, static_cast<uint16_t>(llc_ipx_len));
     p += 2U;
+
+    // -----------------------------------------------------------------------
+    // LLC header (3 bytes): DSAP=0xE0, SSAP=0xE0, Ctrl=0x03
+    // -----------------------------------------------------------------------
+    *p++ = kLlcDsap;
+    *p++ = kLlcSsap;
+    *p++ = kLlcCtrl;
 
     // -----------------------------------------------------------------------
     // IPX header (30 bytes)
@@ -131,7 +165,7 @@ std::vector<uint8_t> IpxSocket::BuildFrame(
     // checksum: 0xFFFF (disabled)
     WriteU16BE(ipx + kIpxOffChecksum, 0xFFFFU);
     // length: IPX header + payload (big-endian)
-    WriteU16BE(ipx + kIpxOffLength, static_cast<uint16_t>(ipx_len));
+    WriteU16BE(ipx + kIpxOffLength, static_cast<uint16_t>(kIpxHdrLen + payload.size()));
     // transport_control: 0
     ipx[kIpxOffTransport] = 0U;
     // packet_type: 0 (unknown/raw)
@@ -159,6 +193,9 @@ std::vector<uint8_t> IpxSocket::BuildFrame(
 
 // ---------------------------------------------------------------------------
 // IpxSocket::ParseFrame  (static, public, no OS calls)
+//
+// Parses a raw 802.3 LLC frame received from AF_PACKET.
+// Returns nullopt for any non-IPX or malformed frame.
 // ---------------------------------------------------------------------------
 std::optional<IpxFrame> IpxSocket::ParseFrame(std::span<const uint8_t> raw)
 {
@@ -166,16 +203,23 @@ std::optional<IpxFrame> IpxSocket::ParseFrame(std::span<const uint8_t> raw)
         return std::nullopt;
     }
 
-    // Validate EtherType
-    const uint16_t eth_type = ReadU16BE(raw.data() + kEtherTypeOffset);
-    if (eth_type != kEthPIpx) {
+    // Validate 802.3: length field must be ≤ 1500 (Ethernet II has EtherType > 1500).
+    uint16_t length_field = ReadU16BE(raw.data() + kLengthOffset);
+    if (length_field > kMax8023Len) {
+        return std::nullopt;
+    }
+
+    // Validate LLC header: DSAP=0xE0 (IPX), SSAP=0xE0 (IPX), Ctrl=0x03 (UI).
+    if (raw[kLlcOffset]      != kLlcDsap ||
+        raw[kLlcOffset + 1U] != kLlcSsap ||
+        raw[kLlcOffset + 2U] != kLlcCtrl) {
         return std::nullopt;
     }
 
     const uint8_t* ipx = raw.data() + kIpxOffset;
 
     // Read IPX length and sanity-check it
-    const uint16_t ipx_len = ReadU16BE(ipx + kIpxOffLength);
+    uint16_t ipx_len = ReadU16BE(ipx + kIpxOffLength);
     if (ipx_len < kIpxHdrLen) {
         return std::nullopt;
     }
@@ -195,7 +239,7 @@ std::optional<IpxFrame> IpxSocket::ParseFrame(std::span<const uint8_t> raw)
 
     // payload (bytes after the 30-byte IPX header)
     const uint8_t* payload_start = ipx + kIpxHdrLen;
-    const std::size_t payload_len = static_cast<std::size_t>(ipx_len) - kIpxHdrLen;
+    std::size_t payload_len = static_cast<std::size_t>(ipx_len) - kIpxHdrLen;
     frame.payload.assign(payload_start, payload_start + payload_len);
 
     return frame;
@@ -207,21 +251,32 @@ std::optional<IpxFrame> IpxSocket::ParseFrame(std::span<const uint8_t> raw)
 
 #if defined(__linux__)
 
+/// AF_PACKET ETH_P_ALL — receive every frame; we filter 802.3 LLC in ParseFrame.
+///
+/// Linux's eth_type_trans() classifies 802.3 LLC frames (length field ≤ 1500)
+/// with protocol ETH_P_802_2 (0x0004), NOT ETH_P_802_3 (0x0001).  Binding to
+/// ETH_P_ALL ensures we receive all frames including 802.3 LLC, then ParseFrame
+/// discards anything that is not a valid IPX 802.3 LLC frame.
+static constexpr uint16_t kEthPAll = 0x0003U;
+
 IpxSocket::IpxSocket(std::string_view interface_name, uint16_t src_socket)
     : src_socket_(src_socket)
 {
-    // Open AF_PACKET raw socket for ETH_P_IPX
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-    fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(kEthPIpx));
+    // snprintf buffer for error messages that include the errno description.
+    char errbuf[256];
+
+    // Open AF_PACKET raw socket, binding to ETH_P_ALL so the kernel delivers
+    // 802.3 LLC frames (which eth_type_trans() classifies as ETH_P_802_2, not
+    // ETH_P_802_3).  ParseFrame filters non-IPX frames after receipt.
+    fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(kEthPAll));
     if (fd_ < 0) {
-        throw std::runtime_error(
-            std::string("IpxSocket: socket() failed: ") + std::strerror(errno));
+        std::snprintf(errbuf, sizeof(errbuf),
+                      "IpxSocket: socket() failed: %s", std::strerror(errno));
+        throw std::runtime_error(errbuf);
     }
 
     // ---- Get interface index via SIOCGIFINDEX ---------
     struct ifreq ifr{};
-    // interface_name is guaranteed not to exceed IFNAMSIZ in practice, but we
-    // protect against truncation explicitly.
     if (interface_name.size() >= IFNAMSIZ) {
         ::close(fd_);
         fd_ = -1;
@@ -231,51 +286,75 @@ IpxSocket::IpxSocket(std::string_view interface_name, uint16_t src_socket)
     ifr.ifr_name[interface_name.size()] = '\0';
 
     if (::ioctl(fd_, SIOCGIFINDEX, &ifr) < 0) {
+        std::snprintf(errbuf, sizeof(errbuf),
+                      "IpxSocket: SIOCGIFINDEX failed for %.*s: %s",
+                      static_cast<int>(interface_name.size()), interface_name.data(),
+                      std::strerror(errno));
         ::close(fd_);
         fd_ = -1;
-        throw std::runtime_error(
-            std::string("IpxSocket: SIOCGIFINDEX failed for ") +
-            std::string(interface_name) + ": " + std::strerror(errno));
+        throw std::runtime_error(errbuf);
     }
     if_index_ = ifr.ifr_ifindex;
 
     // ---- Get interface hardware (MAC) address --------
     if (::ioctl(fd_, SIOCGIFHWADDR, &ifr) < 0) {
+        std::snprintf(errbuf, sizeof(errbuf),
+                      "IpxSocket: SIOCGIFHWADDR failed for %.*s: %s",
+                      static_cast<int>(interface_name.size()), interface_name.data(),
+                      std::strerror(errno));
         ::close(fd_);
         fd_ = -1;
-        throw std::runtime_error(
-            std::string("IpxSocket: SIOCGIFHWADDR failed for ") +
-            std::string(interface_name) + ": " + std::strerror(errno));
+        throw std::runtime_error(errbuf);
     }
     std::memcpy(src_mac_.data(), ifr.ifr_hwaddr.sa_data, 6U);
 
     // ---- Bind to the interface -------------------------
     const struct sockaddr_ll sa{
         .sll_family   = AF_PACKET,
-        .sll_protocol = htons(kEthPIpx),
+        .sll_protocol = htons(kEthPAll),
         .sll_ifindex  = if_index_,
     };
 
-    if (::bind(fd_, reinterpret_cast<const struct sockaddr*>(&sa), sizeof(sa)) < 0) {
-        ::close(fd_);
-        fd_ = -1;
-        throw std::runtime_error(
-            std::string("IpxSocket: bind() failed: ") + std::strerror(errno));
+    {
+        const void* sa_ptr = &sa;
+        if (::bind(fd_, static_cast<const struct sockaddr*>(sa_ptr), sizeof(sa)) < 0) {
+            std::snprintf(errbuf, sizeof(errbuf),
+                          "IpxSocket: bind() failed: %s", std::strerror(errno));
+            ::close(fd_);
+            fd_ = -1;
+            throw std::runtime_error(errbuf);
+        }
+    }
+
+    // ---- Enable promiscuous mode to capture all frames on the segment,
+    //      including unicast MCU_PRESENT responses sent to other clients.
+    {
+        struct packet_mreq mr{};
+        mr.mr_ifindex = if_index_;
+        mr.mr_type    = PACKET_MR_PROMISC;
+        // Non-fatal: log but continue if unavailable (e.g., insufficient caps).
+        if (::setsockopt(fd_, SOL_PACKET, PACKET_ADD_MEMBERSHIP,
+                         &mr, sizeof(mr)) < 0) {
+            std::fprintf(stderr, "IpxSocket: promiscuous mode unavailable: %s\n",
+                         std::strerror(errno));
+        }
     }
 
     // ---- Set non-blocking --------------------------------
     int flags = ::fcntl(fd_, F_GETFL, 0);
     if (flags < 0) {
+        std::snprintf(errbuf, sizeof(errbuf),
+                      "IpxSocket: F_GETFL failed: %s", std::strerror(errno));
         ::close(fd_);
         fd_ = -1;
-        throw std::runtime_error(
-            std::string("IpxSocket: F_GETFL failed: ") + std::strerror(errno));
+        throw std::runtime_error(errbuf);
     }
     if (::fcntl(fd_, F_SETFL, flags | O_NONBLOCK) < 0) {
+        std::snprintf(errbuf, sizeof(errbuf),
+                      "IpxSocket: F_SETFL failed: %s", std::strerror(errno));
         ::close(fd_);
         fd_ = -1;
-        throw std::runtime_error(
-            std::string("IpxSocket: F_SETFL failed: ") + std::strerror(errno));
+        throw std::runtime_error(errbuf);
     }
 }
 
@@ -299,19 +378,19 @@ bool IpxSocket::SendFrame(const std::array<uint8_t, 6>& dest_mac,
     // sendto() with sockaddr_ll specifying the destination interface + MAC
     sockaddr_ll sa{
         .sll_family   = AF_PACKET,
-        .sll_protocol = htons(kEthPIpx),
+        .sll_protocol = htons(kEthPAll),
         .sll_ifindex  = if_index_,
         .sll_halen    = 6U,
     };
     std::ranges::copy(dest_mac, sa.sll_addr);
 
+    const void* sa_ptr = &sa;
     const ssize_t sent = ::sendto(
         fd_,
         frame.data(),
         frame.size(),
         0,
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        reinterpret_cast<const struct sockaddr*>(&sa),
+        static_cast<const struct sockaddr*>(sa_ptr),
         sizeof(sa));
 
     return sent == static_cast<ssize_t>(frame.size());
@@ -345,8 +424,6 @@ IpxSocket::IpxSocket(std::string_view /*interface_name*/, uint16_t /*src_socket*
     // AF_PACKET is Linux-only; nothing to open on macOS/other platforms.
     // fd_ stays -1.
 }
-
-IpxSocket::~IpxSocket() = default;
 
 bool IpxSocket::SendFrame(const std::array<uint8_t, 6>& /*dest_mac*/,
                           uint16_t                      /*dest_socket*/,

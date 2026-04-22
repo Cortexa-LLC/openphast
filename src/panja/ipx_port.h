@@ -4,16 +4,22 @@
 // panja/ipx_port.h
 // Per-MCU connection state machine for the panja-bridge daemon.
 //
-// One IpxPort instance exists per discovered MCU.  It drives the three-phase
+// One IpxPort instance exists per discovered MCU.  It drives the four-phase
 // connection lifecycle:
 //
-//   Uninit → Broadcasting → Initialized
+//   Uninit → Broadcasting → Linking → Initialized
 //
 //  • Uninit:       Initial state.  Waits for the first Tick() to start.
 //  • Broadcasting: Sends CLIENT_PRESENT broadcast every kBroadcastInterval.
-//                  Transitions to Initialized when an MCU_PRESENT is received.
-//  • Initialized:  MCU acknowledged.  Sends heartbeat every kHeartbeatInterval.
+//                  Transitions to Linking when an MCU_PRESENT is received.
+//  • Linking:      Sends kLinkReset (0x0f) and waits for MCU_ACK.
+//                  On ACK, broadcasts FUNCTION_LINK_STATE{kNotLinked} to
+//                  trigger all devices to send FUNCTION_VERSION announces.
+//                  Transitions to Initialized after the broadcast is sent.
+//  • Initialized:  Fully linked.  Sends heartbeat every kHeartbeatInterval.
 //                  Tracks ACK/sequence numbers with 3-retry timeout detection.
+//                  Each inbound FUNCTION_VERSION triggers a per-device
+//                  FUNCTION_LINK_STATE{kNormalReadyMode} reply.
 //
 // Callers must invoke Tick(now) regularly (e.g., from an event loop) to drive
 // timers and retransmissions.
@@ -56,14 +62,23 @@ inline constexpr int kAckTimeoutMs          = 3'000;
 /// Maximum number of send attempts before declaring timeout.
 inline constexpr int kMaxRetries            = 3;
 
+/// How often (in milliseconds) to re-send FUNCTION_LINK_STATE{kNotLinked}
+/// during the initial enumeration burst (= kUnlinkedFrequency in tenths-of-s).
+inline constexpr int kLinkingBurstIntervalMs = 2'000;
+
+/// How many additional NOT_LINKED broadcasts to send after the first one.
+/// 14 additional × 2 s = 28 s of re-broadcasts (30 s total).
+inline constexpr int kLinkingBurstCount     = 15;
+
 // ---------------------------------------------------------------------------
-// PortState — the three states of the connection lifecycle
+// PortState — the four states of the connection lifecycle
 // ---------------------------------------------------------------------------
 
 enum class PortState : std::uint8_t {
     Uninit       = 0,  ///< Not yet initialised.
     Broadcasting = 1,  ///< Sending CLIENT_PRESENT, waiting for MCU_PRESENT.
-    Initialized  = 2,  ///< MCU acknowledged; heartbeat active.
+    Linking      = 2,  ///< Sent kLinkReset; awaiting MCU_ACK to broadcast NOT_LINKED.
+    Initialized  = 3,  ///< Fully linked; heartbeat active.
 };
 
 // ---------------------------------------------------------------------------
@@ -179,6 +194,19 @@ public:
     /// Constructs a minimal PhastSimplePacket heartbeat (management message).
     std::vector<std::uint8_t> BuildHeartbeat() const;
 
+    /// Build a kLinkReset (0x0f) packet — triggers MCU_ACK, then we send NOT_LINKED.
+    std::vector<std::uint8_t> BuildLinkReset() const;
+
+    /// Build a FUNCTION_LINK_STATE{kNotLinked} broadcast packet.
+    /// Sent after the kLinkReset ACK is received.  Causes all devices on the
+    /// MCU to respond with FUNCTION_VERSION announces.
+    std::vector<std::uint8_t> BuildLinkStateNotLinked() const;
+
+    /// Build a FUNCTION_LINK_STATE{kNormalReadyMode} unicast for one device.
+    /// Sent after each FUNCTION_VERSION is received from a specific device.
+    std::vector<std::uint8_t> BuildLinkStateNormalReady(std::uint8_t subnet,
+                                                         std::uint8_t node) const;
+
 private:
     // -----------------------------------------------------------------------
     // Internal helpers
@@ -187,6 +215,9 @@ private:
     void SendClientPresent();
     void SendMcuAck();
     void SendHeartbeat();
+    void SendLinkReset();
+    void SendLinkStateNotLinked();
+    void SendLinkStateNormalReady(std::uint8_t subnet, std::uint8_t node);
 
     /// Send payload immediately and queue it for ACK tracking.
     void SendWithAck(std::vector<std::uint8_t> payload);
@@ -236,6 +267,10 @@ private:
     // Timer tracking
     std::chrono::steady_clock::time_point  last_broadcast_at_;
     std::chrono::steady_clock::time_point  last_heartbeat_at_;
+    std::chrono::steady_clock::time_point  last_not_linked_at_;
+
+    // Linking burst: periodic NOT_LINKED re-broadcasts after initial enumeration.
+    int                                    linking_burst_remaining_{0};
 
     // ACK-pending table (one entry per outstanding packet)
     std::optional<AckPending>              ack_pending_;

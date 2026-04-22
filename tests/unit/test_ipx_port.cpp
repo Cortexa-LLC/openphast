@@ -139,6 +139,16 @@ protected:
         auto pkt = buildMcuPresentPayload(kMcuMac, kMcuPort);
         port.OnReceive(pkt);
     }
+
+    /// Advance the port through the full Uninit→Broadcasting→Linking→Initialized
+    /// sequence.  After this call, port.State() == PortState::Initialized.
+    void advanceToInitialized() {
+        port.Tick(t0);         // Uninit → Broadcasting, sends CLIENT_PRESENT
+        sendMcuPresent();      // Broadcasting → Linking, sends MCU_ACK + kLinkReset
+        // ACK for kLinkReset causes: send LINK_STATE_NOT_LINKED → Initialized.
+        auto ack = buildAckPayload(1);
+        port.OnReceive(ack);
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -218,13 +228,13 @@ TEST_F(IpxPortTest, ClientPresentSizeEqualsHeaderOnly) {
 }
 
 // ---------------------------------------------------------------------------
-// Broadcasting → Initialized on MCU_PRESENT
+// Broadcasting → Linking on MCU_PRESENT
 // ---------------------------------------------------------------------------
 
-TEST_F(IpxPortTest, McuPresentTransitionsToInitialized) {
+TEST_F(IpxPortTest, McuPresentTransitionsToLinking) {
     port.Tick(t0);
     sendMcuPresent();
-    EXPECT_EQ(port.State(), PortState::Initialized);
+    EXPECT_EQ(port.State(), PortState::Linking);
 }
 
 TEST_F(IpxPortTest, McuPresentStoresAddress) {
@@ -252,17 +262,90 @@ TEST_F(IpxPortTest, McuPresentSendsAck) {
     EXPECT_TRUE(gotAck) << "Expected at least one MCU_ACK after MCU_PRESENT";
 }
 
+TEST_F(IpxPortTest, McuPresentSendsLinkReset) {
+    port.Tick(t0);
+    sock.clearSends();
+    sendMcuPresent();
+    // Expect at least one kLinkReset (0x0f) packet.
+    bool gotLinkReset = false;
+    for (const auto& s : sock.sends()) {
+        if (s.payload.size() >= sizeof(PacketHeader)) {
+            const auto* hdr =
+                reinterpret_cast<const PacketHeader*>(s.payload.data());
+            if (hdr->PacketType ==
+                static_cast<std::uint8_t>(PacketType::kLinkReset)) {
+                gotLinkReset = true;
+            }
+        }
+    }
+    EXPECT_TRUE(gotLinkReset) << "Expected kLinkReset after MCU_PRESENT";
+}
+
+// ---------------------------------------------------------------------------
+// Linking → Initialized on MCU_ACK
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, AckInLinkingTransitionsToInitialized) {
+    port.Tick(t0);
+    sendMcuPresent();  // → Linking
+    auto ack = buildAckPayload(1);
+    port.OnReceive(ack);
+    EXPECT_EQ(port.State(), PortState::Initialized);
+}
+
+TEST_F(IpxPortTest, AckInLinkingBroadcastsLinkStateNotLinked) {
+    port.Tick(t0);
+    sendMcuPresent();
+    sock.clearSends();
+
+    auto ack = buildAckPayload(1);
+    port.OnReceive(ack);
+
+    // Expect a kLink (0x02) packet with management FC=0x03 (FUNCTION_LINK_STATE).
+    bool gotLinkState = false;
+    for (const auto& s : sock.sends()) {
+        if (s.payload.size() < sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+                                   sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) +
+                                   sizeof(FunctionLinkState)) {
+            continue;
+        }
+        const auto* hdr = reinterpret_cast<const PacketHeader*>(s.payload.data());
+        if (hdr->PacketType != static_cast<std::uint8_t>(PacketType::kLink)) {
+            continue;
+        }
+        const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
+            s.payload.data() + sizeof(PacketHeader) +
+            sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
+        if ((phast->Flags & kPhastPacketFlagManagement) &&
+            phast->FunctionCode ==
+                static_cast<std::uint8_t>(FunctionCodeManagement::kLinkState)) {
+            const auto* ls = reinterpret_cast<const FunctionLinkState*>(
+                reinterpret_cast<const std::uint8_t*>(phast) +
+                sizeof(PhastSimplePacket));
+            if (ls->LinkState == static_cast<std::uint8_t>(LinkState::kNotLinked)) {
+                gotLinkState = true;
+            }
+        }
+    }
+    EXPECT_TRUE(gotLinkState)
+        << "Expected FUNCTION_LINK_STATE{kNotLinked} broadcast after kLinkReset ACK";
+}
+
+TEST_F(IpxPortTest, AdvanceToInitializedHelperWorks) {
+    advanceToInitialized();
+    EXPECT_EQ(port.State(), PortState::Initialized);
+}
+
 // ---------------------------------------------------------------------------
 // Initialized — heartbeat timer
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, InitializedDoesNotSendHeartbeatImmediately) {
-    port.Tick(t0);
-    sendMcuPresent();
+    advanceToInitialized();
     sock.clearSends();
     // Tick just after becoming initialized — heartbeat not yet due.
     port.Tick(t0 + 1ms);
-    // No heartbeat yet.
+    // No heartbeat yet — only kLink (0x02) management packets count.
     bool gotHB = false;
     for (const auto& s : sock.sends()) {
         if (s.payload.size() >= sizeof(PacketHeader)) {
@@ -278,8 +361,7 @@ TEST_F(IpxPortTest, InitializedDoesNotSendHeartbeatImmediately) {
 }
 
 TEST_F(IpxPortTest, InitializedSendsHeartbeatAfterInterval) {
-    port.Tick(t0);
-    sendMcuPresent();
+    advanceToInitialized();
     sock.clearSends();
     // Advance past heartbeat interval.
     port.Tick(t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100));
@@ -302,11 +384,10 @@ TEST_F(IpxPortTest, InitializedSendsHeartbeatAfterInterval) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, AckReceivedClearsTimeoutCount) {
-    port.Tick(t0);
-    sendMcuPresent();
+    advanceToInitialized();
     sock.clearSends();
 
-    // Force a heartbeat send.
+    // Force a heartbeat send (triggers ACK-pending entry).
     port.Tick(t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100));
 
     // Send back an ACK.
@@ -316,8 +397,7 @@ TEST_F(IpxPortTest, AckReceivedClearsTimeoutCount) {
 }
 
 TEST_F(IpxPortTest, TimeoutIncrementsAfterMaxRetries) {
-    port.Tick(t0);
-    sendMcuPresent();
+    advanceToInitialized();
 
     // Force a heartbeat — triggers ACK-pending entry.
     auto hbTime = t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100);
@@ -333,9 +413,9 @@ TEST_F(IpxPortTest, TimeoutIncrementsAfterMaxRetries) {
 }
 
 TEST_F(IpxPortTest, RetryResendsPacket) {
-    port.Tick(t0);
-    sendMcuPresent();
+    advanceToInitialized();
 
+    // Force a heartbeat — triggers ACK-pending entry.
     auto hbTime = t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100);
     port.Tick(hbTime);
     const std::size_t beforeRetry = sock.sendCount();
@@ -352,9 +432,9 @@ TEST_F(IpxPortTest, RetryResendsPacket) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, AckAfterRetryResetsTimeoutCount) {
-    port.Tick(t0);
-    sendMcuPresent();
+    advanceToInitialized();
 
+    // Force a heartbeat — triggers ACK-pending entry.
     auto hbTime = t0 + std::chrono::milliseconds(kHeartbeatIntervalMs + 100);
     port.Tick(hbTime);
 
@@ -692,8 +772,7 @@ static constexpr std::size_t kPhastPayloadOffset =
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, SendCommandRL8HasFc03AndCorrectPayload) {
-    port.Tick(t0);
-    sendMcuPresent();
+    advanceToInitialized();
     sock.clearSends();
 
     Message cmd;
@@ -734,8 +813,7 @@ TEST_F(IpxPortTest, SendCommandRL8HasFc03AndCorrectPayload) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, SendCommandAS16HasFc03AndCorrectPayload) {
-    port.Tick(t0);
-    sendMcuPresent();
+    advanceToInitialized();
     sock.clearSends();
 
     Message cmd;
@@ -775,8 +853,7 @@ TEST_F(IpxPortTest, SendCommandAS16HasFc03AndCorrectPayload) {
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, SendCommandMlcHasFc03AndCorrectPayload) {
-    port.Tick(t0);
-    sendMcuPresent();
+    advanceToInitialized();
     sock.clearSends();
 
     Message cmd;
@@ -837,4 +914,282 @@ TEST(WireDeviceTypeValues, SB1Is16) {
 
 TEST(WireDeviceTypeValues, SB2Is17) {
     EXPECT_EQ(kWireDeviceType::kSB2, 17U);
+}
+
+// ---------------------------------------------------------------------------
+// BuildLinkReset layout
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, BuildLinkResetHasCorrectPacketType) {
+    auto pkt = port.BuildLinkReset();
+    ASSERT_GE(pkt.size(), sizeof(PacketHeader));
+    const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
+    EXPECT_EQ(hdr->PacketType,
+              static_cast<std::uint8_t>(PacketType::kLinkReset));
+}
+
+TEST_F(IpxPortTest, BuildLinkResetSizeEqualsHeaderOnly) {
+    auto pkt = port.BuildLinkReset();
+    EXPECT_EQ(pkt.size(), sizeof(PacketHeader));
+}
+
+// ---------------------------------------------------------------------------
+// BuildLinkStateNotLinked layout
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, BuildLinkStateNotLinkedHasCorrectPacketType) {
+    auto pkt = port.BuildLinkStateNotLinked();
+    ASSERT_GE(pkt.size(), sizeof(PacketHeader));
+    const auto* hdr = reinterpret_cast<const PacketHeader*>(pkt.data());
+    EXPECT_EQ(hdr->PacketType, static_cast<std::uint8_t>(PacketType::kLink));
+}
+
+TEST_F(IpxPortTest, BuildLinkStateNotLinkedHasManagementFC) {
+    const std::size_t expected_min =
+        sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) +
+        sizeof(FunctionLinkState);
+    auto pkt = port.BuildLinkStateNotLinked();
+    ASSERT_GE(pkt.size(), expected_min);
+    const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
+        pkt.data() + sizeof(PacketHeader) +
+        sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
+    EXPECT_EQ(phast->FunctionCode,
+              static_cast<std::uint8_t>(FunctionCodeManagement::kLinkState));
+    EXPECT_EQ(phast->Flags & kPhastPacketFlagManagement, kPhastPacketFlagManagement);
+    const auto* ls = reinterpret_cast<const FunctionLinkState*>(
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket));
+    EXPECT_EQ(ls->LinkState, static_cast<std::uint8_t>(LinkState::kNotLinked));
+}
+
+// ---------------------------------------------------------------------------
+// BuildLinkStateNormalReady layout
+// ---------------------------------------------------------------------------
+
+TEST_F(IpxPortTest, BuildLinkStateNormalReadyHasNodeByte) {
+    // Unicast layout includes a Node byte after PhastLinkPacket.
+    const std::size_t expected =
+        sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+        sizeof(PhastLinkPacket) + 1U +  // Node byte
+        sizeof(PhastSimplePacket) + sizeof(FunctionLinkState);
+    auto pkt = port.BuildLinkStateNormalReady(0x02U, 0x07U);
+    EXPECT_EQ(pkt.size(), expected);
+    // Verify node byte at the right offset.
+    const std::size_t node_offset =
+        sizeof(PacketHeader) + sizeof(PacketSendMessage) + sizeof(PhastLinkPacket);
+    EXPECT_EQ(pkt[node_offset], 0x07U);  // node
+    // Verify PhastLinkPacket.Subnet = device subnet.
+    const auto* link = reinterpret_cast<const PhastLinkPacket*>(
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
+    EXPECT_EQ(link->Subnet, 0x02U);  // subnet
+}
+
+TEST_F(IpxPortTest, BuildLinkStateNormalReadyHasNormalReadyState) {
+    const std::size_t node_offset =
+        sizeof(PacketHeader) + sizeof(PacketSendMessage) + sizeof(PhastLinkPacket);
+    auto pkt = port.BuildLinkStateNormalReady(0x01U, 0x05U);
+    ASSERT_GE(pkt.size(), node_offset + 1U + sizeof(PhastSimplePacket) +
+                              sizeof(FunctionLinkState));
+    const auto* ls = reinterpret_cast<const FunctionLinkState*>(
+        pkt.data() + node_offset + 1U + sizeof(PhastSimplePacket));
+    EXPECT_EQ(ls->LinkState,
+              static_cast<std::uint8_t>(LinkState::kNormalReadyMode));
+}
+
+// ---------------------------------------------------------------------------
+// FUNCTION_VERSION → registers device and sends kNormalReadyMode
+// ---------------------------------------------------------------------------
+
+/// Build a management kLink packet carrying a FUNCTION_VERSION body.
+/// Wire layout (from Devices.pcapng, confirmed by kBodyLinkExtra=5):
+///   PacketHeader(14) + PacketReceivedMessage(4) + PhastSimplePacket(5)
+///   + kBodyLinkExtra(5) + FunctionVersion(13).
+static std::vector<std::uint8_t> buildVersionPayload(
+    std::uint8_t subnet, std::uint8_t node, std::uint8_t device_type)
+{
+    constexpr std::size_t kBodyLinkExtra = 5U;
+    const std::size_t body_size =
+        sizeof(PacketReceivedMessage) + sizeof(PhastSimplePacket) +
+        kBodyLinkExtra + sizeof(FunctionVersion);
+    const std::size_t total = sizeof(PacketHeader) + body_size;
+
+    std::vector<std::uint8_t> pkt(total, 0U);
+
+    auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
+    const auto len16 = static_cast<std::uint16_t>(total);
+    hdr->Length = static_cast<panja::ushort_t>((len16 >> 8) | (len16 << 8));
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kLink);
+
+    std::size_t off = sizeof(PacketHeader);
+    auto* recv = reinterpret_cast<PacketReceivedMessage*>(pkt.data() + off);
+    recv->MessageLength = static_cast<std::uint8_t>(body_size - 1U);
+    recv->Domain = kPhastDomain;
+    recv->Subnet = subnet;
+    recv->Node   = node;
+    off += sizeof(PacketReceivedMessage);
+
+    auto* phast = reinterpret_cast<PhastSimplePacket*>(pkt.data() + off);
+    phast->Flags        = kPhastPacketFlagManagement;
+    phast->FunctionCode =
+        static_cast<std::uint8_t>(FunctionCodeManagement::kVersion);
+    off += sizeof(PhastSimplePacket) + kBodyLinkExtra;
+
+    auto* fv = reinterpret_cast<FunctionVersion*>(pkt.data() + off);
+    fv->DeviceType = device_type;
+    fv->Subnet     = subnet;
+    fv->Node       = node;
+
+    return pkt;
+}
+
+TEST_F(IpxPortTest, VersionPacketRegistersDeviceAndEmitsAnnounce) {
+    port.Tick(t0);
+    sendMcuPresent();
+
+    std::optional<Message> captured;
+    port.SetEventCallback([&](const Message& m) { captured = m; });
+
+    auto pkt = buildVersionPayload(0x01U, 0x05U, kWireDeviceType::kMLC);
+    port.OnReceive(pkt);
+
+    ASSERT_TRUE(captured.has_value());
+    EXPECT_EQ(captured->type, MessageType::kAnnounce);
+    EXPECT_EQ(captured->device_type, kWireDeviceType::kMLC);
+    EXPECT_EQ(captured->subnet, 0x01U);
+    EXPECT_EQ(captured->node_id, 0x05U);
+
+    // Device should also be in the registry.
+    auto entry = registry.Find({0x01U, 0x05U});
+    ASSERT_TRUE(entry.has_value());
+}
+
+TEST_F(IpxPortTest, VersionPacketSendsLinkStateNormalReady) {
+    port.Tick(t0);
+    sendMcuPresent();
+    sock.clearSends();
+
+    auto pkt = buildVersionPayload(0x02U, 0x07U, kWireDeviceType::kIMS);
+    port.OnReceive(pkt);
+
+    // Expect a kLink (0x02) packet with kNormalReadyMode link state.
+    bool gotNormalReady = false;
+    for (const auto& s : sock.sends()) {
+        const std::size_t node_offset =
+            sizeof(PacketHeader) + sizeof(PacketSendMessage) + sizeof(PhastLinkPacket);
+        if (s.payload.size() < node_offset + 1U + sizeof(PhastSimplePacket) +
+                                    sizeof(FunctionLinkState)) {
+            continue;
+        }
+        const auto* hdr = reinterpret_cast<const PacketHeader*>(s.payload.data());
+        if (hdr->PacketType != static_cast<std::uint8_t>(PacketType::kLink)) {
+            continue;
+        }
+        const auto* link = reinterpret_cast<const PhastLinkPacket*>(
+            s.payload.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
+        if (link->Subnet != 0x02U) {
+            continue;
+        }
+        if (s.payload[node_offset] != 0x07U) {
+            continue;
+        }
+        const auto* phast = reinterpret_cast<const PhastSimplePacket*>(
+            s.payload.data() + node_offset + 1U);
+        if (phast->FunctionCode !=
+            static_cast<std::uint8_t>(FunctionCodeManagement::kLinkState)) {
+            continue;
+        }
+        const auto* ls = reinterpret_cast<const FunctionLinkState*>(
+            s.payload.data() + node_offset + 1U + sizeof(PhastSimplePacket));
+        if (ls->LinkState == static_cast<std::uint8_t>(LinkState::kNormalReadyMode)) {
+            gotNormalReady = true;
+        }
+    }
+    EXPECT_TRUE(gotNormalReady)
+        << "Expected FUNCTION_LINK_STATE{kNormalReadyMode} unicast after VERSION";
+}
+
+// ---------------------------------------------------------------------------
+// Broadcasting → Initialized via kMcuAck (MCU already linked to another client)
+// ---------------------------------------------------------------------------
+
+// Build a kMcuAck packet with a specific OriginAddress (simulates MCU broadcasting
+// its spontaneous ACK heartbeat while already connected to Landmark).
+static std::vector<std::uint8_t> buildMcuAckWithOrigin(
+    const std::array<std::uint8_t, 6>& origin)
+{
+    std::vector<std::uint8_t> pkt(sizeof(PacketHeader) + 3U, 0);
+    auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
+    const auto len = static_cast<std::uint16_t>(pkt.size());
+    hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
+    std::ranges::copy(origin, hdr->OriginAddress.id);
+    hdr->PacketType = static_cast<std::uint8_t>(PacketType::kMcuAck);
+    return pkt;
+}
+
+TEST_F(IpxPortTest, McuAckInBroadcastingFromExternalTransitionsToLinking) {
+    port.Tick(t0);  // Uninit → Broadcasting
+    ASSERT_EQ(port.State(), PortState::Broadcasting);
+
+    auto pkt = buildMcuAckWithOrigin(kMcuMac);
+    port.OnReceive(pkt);
+
+    EXPECT_EQ(port.State(), PortState::Linking);
+}
+
+TEST_F(IpxPortTest, McuAckInBroadcastingFromExternalStoresMcuAddress) {
+    port.Tick(t0);
+    auto pkt = buildMcuAckWithOrigin(kMcuMac);
+    port.OnReceive(pkt);
+
+    EXPECT_EQ(port.McuAddress(), kMcuMac);
+}
+
+TEST_F(IpxPortTest, McuAckInBroadcastingSendsLinkReset) {
+    port.Tick(t0);
+    sock.clearSends();
+
+    auto pkt = buildMcuAckWithOrigin(kMcuMac);
+    port.OnReceive(pkt);
+
+    // kMcuAck in Broadcasting → Linking → must immediately send LINK_RESET.
+    bool gotLinkReset = false;
+    for (const auto& s : sock.sends()) {
+        if (s.payload.size() >= sizeof(PacketHeader)) {
+            const auto* hdr =
+                reinterpret_cast<const PacketHeader*>(s.payload.data());
+            if (hdr->PacketType ==
+                static_cast<std::uint8_t>(PacketType::kLinkReset)) {
+                gotLinkReset = true;
+            }
+        }
+    }
+    EXPECT_TRUE(gotLinkReset)
+        << "Expected kLinkReset after kMcuAck detected in Broadcasting state";
+}
+
+TEST_F(IpxPortTest, McuAckInBroadcastingThenAckTransitionsToInitialized) {
+    port.Tick(t0);
+
+    // First kMcuAck in Broadcasting → Linking + LINK_RESET sent.
+    auto pkt1 = buildMcuAckWithOrigin(kMcuMac);
+    port.OnReceive(pkt1);
+    ASSERT_EQ(port.State(), PortState::Linking);
+
+    // Second kMcuAck (MCU heartbeat or LINK_RESET ack) → Initialized + NOT_LINKED.
+    auto pkt2 = buildAckPayload(0);
+    port.OnReceive(pkt2);
+    EXPECT_EQ(port.State(), PortState::Initialized);
+}
+
+TEST_F(IpxPortTest, McuAckInBroadcastingFromSelfDoesNotTransition) {
+    port.Tick(t0);  // Uninit → Broadcasting
+    ASSERT_EQ(port.State(), PortState::Broadcasting);
+
+    // A kMcuAck with our own host MAC as origin should NOT trigger the transition
+    // (it would be our own looped-back packet).
+    auto pkt = buildMcuAckWithOrigin(kHostMac);
+    port.OnReceive(pkt);
+
+    EXPECT_EQ(port.State(), PortState::Broadcasting);
 }

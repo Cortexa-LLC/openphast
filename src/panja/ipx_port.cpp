@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <iostream>
+#include <iomanip>
 #include <ranges>
 #include <stdexcept>
 
@@ -49,6 +51,26 @@ void IpxPort::Tick(std::chrono::steady_clock::time_point now) {
         break;
     }
 
+    case PortState::Linking: {
+        // --- ACK timeout handling for kLinkReset ---
+        if (ack_pending_.has_value()) {
+            auto elapsed =
+                std::chrono::duration_cast<Ms>(now - ack_pending_->sent_at).count();
+            if (elapsed >= kAckTimeoutMs) {
+                if (ack_pending_->retries_left > 0) {
+                    --ack_pending_->retries_left;
+                    socket_->Send(ack_pending_->payload);
+                    ack_pending_->sent_at = now;
+                } else {
+                    // All retries exhausted — MCU not responding to kLinkReset.
+                    ++timeout_count_;
+                    ack_pending_.reset();
+                }
+            }
+        }
+        break;
+    }
+
     case PortState::Initialized: {
         // --- ACK timeout handling ---
         if (ack_pending_.has_value()) {
@@ -64,6 +86,18 @@ void IpxPort::Tick(std::chrono::steady_clock::time_point now) {
                     ++timeout_count_;
                     ack_pending_.reset();
                 }
+            }
+        }
+
+        // --- Linking burst: re-send NOT_LINKED every 2 s until burst exhausted ---
+        if (linking_burst_remaining_ > 0) {
+            auto nl_elapsed =
+                std::chrono::duration_cast<Ms>(now - last_not_linked_at_).count();
+            if (nl_elapsed >= kLinkingBurstIntervalMs) {
+                SendLinkStateNotLinked();
+                last_not_linked_at_ = now;
+                --linking_burst_remaining_;
+                std::cerr << "[ipx_port] NOT_LINKED burst, remaining=" << linking_burst_remaining_ << "\n";
             }
         }
 
@@ -95,6 +129,51 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
     const std::size_t body_offset = sizeof(PacketHeader);
     const auto body = payload.subspan(body_offset);
 
+    // Debug: log every inbound packet with OriginAddress and hex dump.
+    std::cerr << "[ipx_port] RX size=" << payload.size()
+              << " PacketType=0x" << std::hex << std::setw(2) << std::setfill('0')
+              << static_cast<int>(hdr->PacketType)
+              << " origin=" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[0])
+              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[1])
+              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[2])
+              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[3])
+              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[4])
+              << ":" << std::setw(2) << static_cast<int>(hdr->OriginAddress.id[5])
+              << std::dec << " state=" << static_cast<int>(state_) << "\n";
+    // Hex dump entire payload for diagnosis.
+    std::cerr << "[ipx_port] HEX:";
+    for (std::size_t i = 0; i < payload.size(); ++i) {
+        std::cerr << " " << std::hex << std::setw(2) << std::setfill('0')
+                  << static_cast<int>(payload[i]);
+    }
+    std::cerr << std::dec << "\n";
+
+    // If the MCU sends kMcuAck while we are still in Broadcasting state it means
+    // the MCU is already active on the network (e.g., connected to Landmark).
+    // Synthesise MCU presence: extract MAC from OriginAddress, enter Linking state,
+    // and send LINK_RESET.  The next kMcuAck (either a specific response to our
+    // LINK_RESET or the MCU's periodic heartbeat) will cause HandleAckMessage to
+    // send NOT_LINKED and transition to Initialized.
+    if (ptype == PacketType::kMcuAck && state_ == PortState::Broadcasting) {
+        // Only act when the packet is from an external source (not our own MAC).
+        const bool from_self =
+            hdr->OriginAddress.id[0] == host_mac_[0] &&
+            hdr->OriginAddress.id[1] == host_mac_[1] &&
+            hdr->OriginAddress.id[2] == host_mac_[2] &&
+            hdr->OriginAddress.id[3] == host_mac_[3] &&
+            hdr->OriginAddress.id[4] == host_mac_[4] &&
+            hdr->OriginAddress.id[5] == host_mac_[5];
+        if (!from_self) {
+            std::ranges::copy(hdr->OriginAddress.id, mcu_address_.begin());
+            mcu_port_ = kPanjaPort;
+            std::cerr << "[ipx_port] MCU detected via kMcuAck in Broadcasting → "
+                         "Linking; sending LINK_RESET\n";
+            state_ = PortState::Linking;
+            SendLinkReset();
+            return;
+        }
+    }
+
     switch (ptype) {
     case PacketType::kMcuPresent:
         HandleMcuPresent(body);
@@ -113,7 +192,10 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
         }
         break;
     default:
-        break;  // Ignore other packet types.
+        std::cerr << "[ipx_port] RX unhandled PacketType=0x"
+                  << std::hex << std::setw(2) << std::setfill('0')
+                  << static_cast<int>(hdr->PacketType) << std::dec << "\n";
+        break;
     }
 }
 
@@ -123,6 +205,8 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
 
 void IpxPort::HandleMcuPresent(std::span<const std::uint8_t> body) {
     if (body.size() < sizeof(PacketMcuPresent)) {
+        std::cerr << "[ipx_port] MCU_PRESENT body too small: " << body.size()
+                  << " < " << sizeof(PacketMcuPresent) << "\n";
         return;
     }
 
@@ -135,14 +219,26 @@ void IpxPort::HandleMcuPresent(std::span<const std::uint8_t> body) {
         (static_cast<std::uint16_t>(mcu->Port >> 8) & 0x00ff) |
         (static_cast<std::uint16_t>(mcu->Port << 8) & 0xff00));
 
-    // Transition to Initialized state.
-    state_ = PortState::Initialized;
+    std::cerr << "[ipx_port] MCU_PRESENT from "
+              << std::hex
+              << static_cast<int>(mcu_address_[0]) << ":"
+              << static_cast<int>(mcu_address_[1]) << ":"
+              << static_cast<int>(mcu_address_[2]) << ":"
+              << static_cast<int>(mcu_address_[3]) << ":"
+              << static_cast<int>(mcu_address_[4]) << ":"
+              << static_cast<int>(mcu_address_[5])
+              << std::dec << " port=" << mcu_port_
+              << " → Linking\n";
 
-    // Send MCU_ACK reply.
+    // Transition to Linking state — must send kLinkReset and await ACK
+    // before broadcasting FUNCTION_LINK_STATE{kNotLinked} to enumerate devices.
+    state_ = PortState::Linking;
+
+    // Send MCU_ACK reply (not ACK-tracked; MCU doesn't ACK the ACK).
     SendMcuAck();
 
-    // Start the heartbeat clock from now (no immediate send).
-    last_heartbeat_at_ = std::chrono::steady_clock::now();
+    // Send kLinkReset with ACK tracking — HandleAckMessage will complete linking.
+    SendLinkReset();
 }
 
 // ---------------------------------------------------------------------------
@@ -164,17 +260,25 @@ void IpxPort::HandleDeviceOffline(std::span<const std::uint8_t> body) {
 // ---------------------------------------------------------------------------
 
 void IpxPort::HandleAckMessage(std::span<const std::uint8_t> body) {
-    // The ACK carries the sequence number that is being acknowledged in the
-    // AckSequenceNumber field of the HEADER (not body).  The sequence number
-    // lives in the header already parsed by the caller.  However, we need
-    // to re-examine the header here.
-    //
-    // Simpler approach: clear ack_pending_ on any inbound ACK_MESSAGE.
-    // The protocol only allows one outstanding ACK at a time in the original
-    // driver, so any ACK clears the pending slot.
+    // Clear outstanding ACK-pending slot.  Any ACK clears the slot because
+    // the protocol allows only one outstanding acknowledged packet at a time.
     (void)body;
     ack_pending_.reset();
     timeout_count_ = 0;
+
+    std::cerr << "[ipx_port] ACK received, state=" << static_cast<int>(state_) << "\n";
+
+    if (state_ == PortState::Linking) {
+        // kLinkReset was ACK'd — broadcast FUNCTION_LINK_STATE{kNotLinked}
+        // to all devices.  This triggers every device on the MCU to send a
+        // FUNCTION_VERSION announcement so we can populate the registry.
+        SendLinkStateNotLinked();
+        last_not_linked_at_    = std::chrono::steady_clock::now();
+        linking_burst_remaining_ = kLinkingBurstCount - 1;  // Already sent one.
+        std::cerr << "[ipx_port] NOT_LINKED sent → Initialized, burst=" << linking_burst_remaining_ << "\n";
+        state_ = PortState::Initialized;
+        last_heartbeat_at_ = std::chrono::steady_clock::now();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -261,6 +365,148 @@ std::vector<std::uint8_t> IpxPort::BuildHeartbeat() const {
     return pkt;
 }
 
+std::vector<std::uint8_t> IpxPort::BuildLinkReset() const {
+    // kLinkReset: PacketHeader only (no body), PacketType = 0x0f.
+    // Embeds the current sequence number so the MCU's ACK can be matched.
+    std::vector<std::uint8_t> pkt(sizeof(PacketHeader), 0);
+    auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
+    const auto total = static_cast<std::uint16_t>(sizeof(PacketHeader));
+    hdr->Length = static_cast<ushort_t>((total >> 8) | (total << 8));
+    std::ranges::copy(host_mac_, hdr->OriginAddress.id);
+    const std::uint16_t seq = next_seq_;  // Read only — SendWithAck advances it.
+    hdr->SequenceNumber    = static_cast<ushort_t>((seq >> 8) | (seq << 8));
+    hdr->AckSequenceNumber = 0;
+    hdr->unknown           = 0;
+    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kLinkReset);
+    return pkt;
+}
+
+// ---------------------------------------------------------------------------
+// BuildLinkStatePacket — common builder for FUNCTION_LINK_STATE messages.
+//
+// On-wire layout (based on PanjaDriver::SendFunctionPacket):
+//   PacketHeader(14) + PacketSendMessage(3) + PhastLinkPacket(3)
+//   [+ Node(1) if subnet_node] + PhastSimplePacket(5) + FunctionLinkState(2)
+//
+// PHAST_LINK_MESSAGE_TYPE_SUBNET_BROADCAST (0x03): no Node byte, Subnet=0.
+// PHAST_LINK_MESSAGE_TYPE_SUBNET_NODE      (0x01): Node byte present.
+// ---------------------------------------------------------------------------
+
+std::vector<std::uint8_t> IpxPort::BuildLinkStateNotLinked() const {
+    // Broadcast to all devices (no Node byte).
+    // Service = UNACKNOWLEDGED (fire-and-forget broadcast).
+    const bool has_node = false;
+    const std::size_t total =
+        sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+        sizeof(PhastLinkPacket) + (has_node ? 1U : 0U) +
+        sizeof(PhastSimplePacket) + sizeof(FunctionLinkState);
+
+    std::vector<std::uint8_t> pkt(total, 0);
+
+    auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
+    const auto len = static_cast<std::uint16_t>(total);
+    hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
+    std::ranges::copy(host_mac_, hdr->OriginAddress.id);
+    hdr->SequenceNumber    = 0;  // Unacknowledged — no sequence number needed.
+    hdr->AckSequenceNumber = 0;
+    hdr->unknown           = 0;
+    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kLink);
+
+    auto* send = reinterpret_cast<PacketSendMessage*>(
+        pkt.data() + sizeof(PacketHeader));
+    const std::size_t msg_body =
+        sizeof(PhastLinkPacket) + (has_node ? 1U : 0U) +
+        sizeof(PhastSimplePacket) + sizeof(FunctionLinkState);
+    send->Priority      = kDefaultPriority;
+    send->MessageLength = static_cast<std::uint8_t>(msg_body);
+    send->Domain        = kPhastDomain;
+
+    auto* link = reinterpret_cast<PhastLinkPacket*>(
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
+    link->Type    = static_cast<std::uint8_t>(PhastLinkMessageType::kSubnetBroadcast);
+    link->Service = static_cast<std::uint8_t>(PhastLinkMessageService::kUnacknowledged);
+    link->Subnet  = kBroadcastSubnet;
+
+    // PhastSimplePacket immediately follows PhastLinkPacket (no Node byte).
+    auto* phast = reinterpret_cast<PhastSimplePacket*>(
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+        sizeof(PhastLinkPacket));
+    phast->Flags        = kPhastPacketFlagManagement;
+    phast->Length       = static_cast<std::uint8_t>(
+        sizeof(PhastSimplePacket) + sizeof(FunctionLinkState));
+    phast->PacketNumber = 0;
+    phast->Priority     = kDefaultPriority;
+    phast->FunctionCode = static_cast<std::uint8_t>(FunctionCodeManagement::kLinkState);
+
+    auto* ls = reinterpret_cast<FunctionLinkState*>(
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket));
+    ls->LinkState = static_cast<std::uint8_t>(LinkState::kNotLinked);
+    ls->LinkTimer = kUnlinkedFrequency;
+
+    return pkt;
+}
+
+std::vector<std::uint8_t> IpxPort::BuildLinkStateNormalReady(
+    std::uint8_t subnet, std::uint8_t node) const
+{
+    // Unicast to a specific device (includes Node byte after PhastLinkPacket).
+    // Service = UNACKNOWLEDGED (simplification; PanjaDriver uses REQUEST_RESPONSE
+    // but we don't need the ACK for correct enumeration behaviour).
+    const bool has_node = true;
+    const std::size_t total =
+        sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+        sizeof(PhastLinkPacket) + (has_node ? 1U : 0U) +
+        sizeof(PhastSimplePacket) + sizeof(FunctionLinkState);
+
+    std::vector<std::uint8_t> pkt(total, 0);
+
+    auto* hdr = reinterpret_cast<PacketHeader*>(pkt.data());
+    const auto len = static_cast<std::uint16_t>(total);
+    hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
+    std::ranges::copy(host_mac_, hdr->OriginAddress.id);
+    hdr->SequenceNumber    = 0;  // Unacknowledged — no sequence number needed.
+    hdr->AckSequenceNumber = 0;
+    hdr->unknown           = 0;
+    hdr->PacketType        = static_cast<std::uint8_t>(PacketType::kLink);
+
+    auto* send = reinterpret_cast<PacketSendMessage*>(
+        pkt.data() + sizeof(PacketHeader));
+    const std::size_t msg_body =
+        sizeof(PhastLinkPacket) + (has_node ? 1U : 0U) +
+        sizeof(PhastSimplePacket) + sizeof(FunctionLinkState);
+    send->Priority      = kDefaultPriority;
+    send->MessageLength = static_cast<std::uint8_t>(msg_body);
+    send->Domain        = kPhastDomain;
+
+    auto* link = reinterpret_cast<PhastLinkPacket*>(
+        pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
+    link->Type    = static_cast<std::uint8_t>(PhastLinkMessageType::kSubnetNode);
+    link->Service = static_cast<std::uint8_t>(PhastLinkMessageService::kUnacknowledged);
+    link->Subnet  = subnet;
+
+    // Insert Node byte immediately after PhastLinkPacket.
+    const std::size_t node_offset =
+        sizeof(PacketHeader) + sizeof(PacketSendMessage) + sizeof(PhastLinkPacket);
+    pkt[node_offset] = node;
+
+    // PhastSimplePacket follows the Node byte.
+    auto* phast = reinterpret_cast<PhastSimplePacket*>(pkt.data() + node_offset + 1U);
+    phast->Flags        = kPhastPacketFlagManagement;
+    phast->Length       = static_cast<std::uint8_t>(
+        sizeof(PhastSimplePacket) + sizeof(FunctionLinkState));
+    phast->PacketNumber = 0;
+    phast->Priority     = kDefaultPriority;
+    phast->FunctionCode = static_cast<std::uint8_t>(FunctionCodeManagement::kLinkState);
+
+    auto* ls = reinterpret_cast<FunctionLinkState*>(
+        pkt.data() + node_offset + 1U + sizeof(PhastSimplePacket));
+    ls->LinkState = static_cast<std::uint8_t>(LinkState::kNormalReadyMode);
+    ls->LinkTimer = kLinkedFrequency;
+
+    return pkt;
+}
+
 // ---------------------------------------------------------------------------
 // Private send helpers
 // ---------------------------------------------------------------------------
@@ -278,6 +524,21 @@ void IpxPort::SendMcuAck() {
 void IpxPort::SendHeartbeat() {
     auto pkt = BuildHeartbeat();
     SendWithAck(std::move(pkt));
+}
+
+void IpxPort::SendLinkReset() {
+    auto pkt = BuildLinkReset();
+    SendWithAck(std::move(pkt));
+}
+
+void IpxPort::SendLinkStateNotLinked() {
+    auto pkt = BuildLinkStateNotLinked();
+    socket_->Send(pkt);
+}
+
+void IpxPort::SendLinkStateNormalReady(std::uint8_t subnet, std::uint8_t node) {
+    auto pkt = BuildLinkStateNormalReady(subnet, node);
+    socket_->Send(pkt);
 }
 
 void IpxPort::SendWithAck(std::vector<std::uint8_t> payload) {
@@ -447,7 +708,17 @@ void IpxPort::DispatchDeviceEvent(std::uint8_t                      device_type,
 // ---------------------------------------------------------------------------
 
 void IpxPort::HandleReceivedMessage(std::span<const std::uint8_t> body) {
-    // Body layout: PacketReceivedMessage (4) + PhastSimplePacket (5) + optional data.
+    // Body layout (confirmed from Landmark/Captures/Devices.pcapng hex decode):
+    //   PacketReceivedMessage (4) + PhastSimplePacket (5) + kBodyLinkExtra (5) + data.
+    //
+    // The 5-byte kBodyLinkExtra region sits between PhastSimplePacket and the function
+    // payload (e.g. FunctionVersion).  Its exact semantic is unknown but it is present
+    // in every kLink VERSION frame captured from the real Panja MCU.  Without skipping
+    // it, fv->DeviceType reads as 0x01 for every device and fv->Subnet/Node are wrong.
+    //
+    // Device network address (subnet, node) comes from PacketReceivedMessage, NOT from
+    // FunctionVersion.Subnet/Node (which are device-type-specific constants, not addrs).
+    constexpr std::size_t kBodyLinkExtra = 5U;
     constexpr std::size_t kMinSize =
         sizeof(PacketReceivedMessage) + sizeof(PhastSimplePacket);
     if (body.size() < kMinSize) {
@@ -466,7 +737,7 @@ void IpxPort::HandleReceivedMessage(std::span<const std::uint8_t> body) {
         if (phast->FunctionCode ==
                 static_cast<std::uint8_t>(FunctionCodeManagement::kVersion)) {
             const std::size_t fv_offset =
-                sizeof(PacketReceivedMessage) + sizeof(PhastSimplePacket);
+                sizeof(PacketReceivedMessage) + sizeof(PhastSimplePacket) + kBodyLinkExtra;
             if (body.size() < fv_offset + sizeof(FunctionVersion)) {
                 return;  // Packet too short to contain FunctionVersion.
             }
@@ -474,15 +745,21 @@ void IpxPort::HandleReceivedMessage(std::span<const std::uint8_t> body) {
                 body.data() + fv_offset);
 
             // Register the device so subsequent events can resolve device_type.
-            registry_->RegisterDevice(fv->DeviceType, fv->Subnet, fv->Node);
+            // Use subnet/node from PacketReceivedMessage — fv->Subnet and fv->Node
+            // are device-type constants, not network addresses.
+            registry_->RegisterDevice(fv->DeviceType, subnet, node);
+
+            // Tell the device to enter normal ready mode.  Per PanjaDriver,
+            // this is sent unicast (SUBNET_NODE) after each VERSION announce.
+            SendLinkStateNormalReady(subnet, node);
 
             // Emit the announce message to Home Assistant.
             if (event_callback_) {
                 Message ann;
                 ann.type        = MessageType::kAnnounce;
                 ann.device_type = fv->DeviceType;
-                ann.subnet      = fv->Subnet;
-                ann.node_id     = fv->Node;
+                ann.subnet      = subnet;
+                ann.node_id     = node;
                 event_callback_(ann);
             }
         }
