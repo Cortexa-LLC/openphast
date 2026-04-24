@@ -245,7 +245,7 @@ sequenceDiagram
     loop every ~16s
         D->>M: CLIENT_PRESENT (broadcast)
     end
-    M->>D: MCU_PRESENT (announces itself)
+    M->>D: MCU_PRESENT (announces itself, unicast to D's MAC)
     D->>M: LINK (reset; request version IDs)
     Dev->>D: MESSAGE / VERSION (DeviceType, FirmwareVersion, NeuronID)
     Note over D: Enumerate all devices on MCU
@@ -260,6 +260,8 @@ sequenceDiagram
     D->>Dev: MESSAGE / command (set relay, set display, send IR…)
     M->>D: MCU_ACK
 ```
+
+**Multiple clients:** The MCU maintains a client table keyed by `(MAC, src_socket)`. Multiple software clients (e.g. Landmark + panja-bridge) can be registered simultaneously; each receives its own independent unicast `kLink` announcement stream. The MCU client table limit is not documented but is expected to be ≥8 based on AMX's multi-controller deployment model. Client registrations are TTL-based — entries expire when `CLIENT_PRESENT` stops arriving. See `docs/architecture/driver-analysis.md` → *MCU Client Registration Model* for full analysis and migration implications.
 
 ---
 

@@ -856,12 +856,38 @@ All Panja MCUs impose a hard 256-byte maximum on the entire IPX frame. The drive
 
 ### Instance Port Allocation
 
-Each MCU gets its own UDP port in the range:
+Each MCU gets its own **client-side** IPX port in the range:
 ```
 INSTANCE_PORT_START = 0x4070  (base)
-INSTANCE_PORT_RANGE = 16       (max MCUs)
+INSTANCE_PORT_RANGE = 16       (max MCUs managed by one Landmark instance)
 ```
 `FindFreePort()` scans existing `CIpxPort` objects to find the next unused port in this range. The well-known Panja port is `PANJA_PORT = 0x1111`.
+
+> **Important:** These ports are **client-allocated** (one per MCU being managed), not a limit on the number of clients. A client connecting to a single MCU uses exactly one port (e.g. `0x4070`). Landmark happened to use `0x4C90` (also in range). panja-bridge uses `0x4070`.
+
+### MCU Client Registration Model
+
+`CLIENT_PRESENT` is a broadcast (`FF:FF:FF:FF:FF:FF`, no body, `seq=0`). Any Ethernet client sends it periodically to register with every MCU on the segment. The MCU responds with `MCU_PRESENT` unicast to the sender's MAC and begins sending `kLink` VERSION announcements unicast to that client.
+
+**Multiple simultaneous clients are supported.** Evidence:
+- `INSTANCE_PORT_RANGE = 16` implies the protocol was designed for at least 16 concurrent controller instances.
+- AMX installations typically had multiple touch panels + NetLinx + Landmark all active simultaneously.
+- `kLink` announcements are unicast per-client; two clients each receive their own independent copy.
+
+**Registration lifecycle:**
+- Client registers via `CLIENT_PRESENT` broadcast; MCU adds `(MAC, src_socket)` to its client table.
+- Kept alive by periodic `CLIENT_PRESENT` (every 16 384 ms per spec; Landmark does ~1/s in practice).
+- Entries expire when `CLIENT_PRESENT` stops arriving (TTL-based eviction assumed from protocol design).
+
+**Coexistence (panja-bridge alongside Landmark):**
+- Both can run simultaneously; each gets its own unicast `kLink` stream without interfering.
+- Realistic MCU client table limit is ≥8 (single-client firmware would be unusable in any real installation). A limit of 1 is an extreme outlier.
+- LRU-eviction risk: if the table is exactly full and the MCU uses strict LRU, Landmark's aggressive 1/s broadcasts would always win over panja-bridge's 16s interval. Unlikely in practice.
+- **Verification:** run panja-bridge on VM while Landmark is up; if `MCU_PRESENT` arrives at the VM's MAC within a few seconds, the table has room and coexistence is confirmed.
+
+**Migration strategy:**
+- If coexistence is confirmed: run panja-bridge in shadow/read-only mode alongside Landmark; validate device enumeration and event delivery before cutting over.
+- If not: shut down Landmark, start panja-bridge, confirm 80+ device announcements via `nc 127.0.0.1 4196`, then permanently migrate to HA.
 
 ### Device Present Guard
 
