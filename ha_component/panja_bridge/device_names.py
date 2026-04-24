@@ -11,6 +11,24 @@ Public API
 ----------
 lookup_by_neuron_id(neuron_id: str) -> dict | None
 lookup_by_node(subnet: int, node: int) -> dict | None
+lookup_contacts(subnet: int, node: int) -> list[dict] | None
+lookup_zones(subnet: int, node: int) -> list[dict] | None
+lookup_channels(subnet: int, node: int) -> list[dict] | None
+
+Sub-device lookup functions
+---------------------------
+``lookup_contacts`` returns a list of ``{index, name, device_class}`` dicts for
+a PLC-IN7 device, or ``None`` if the device or its contacts are not in the cache.
+
+``lookup_zones`` returns a list of ``{index, name, room}`` dicts for a PLB-AS16
+device, or ``None`` if not found.
+
+``lookup_channels`` returns a list of ``{index, name}`` dicts for a PLC-RL8
+device, or ``None`` if not found.
+
+All three return ``None`` (not an empty list) when the device exists in the
+cache but has no sub-device list.  Callers should fall back to generic names
+(e.g. "Contact N", "Zone N", "Channel N") when ``None`` is returned.
 """
 
 from __future__ import annotations
@@ -27,8 +45,12 @@ _LOGGER = logging.getLogger(__name__)
 # Cache loading
 # ---------------------------------------------------------------------------
 
-# The JSON file is expected to sit in the same package directory as this file.
-_CACHE_PATH = Path(__file__).parent / "example_device_cache.json"
+# The JSON file is written by tools/merge_device_cache.py.
+# In dev: projects/example/device_cache.json (repo root, gitignored).
+# In HA deployment: the file is placed next to this module by the deploy workflow.
+_REPO_CACHE = Path(__file__).parent.parent.parent / "projects" / "example" / "device_cache.json"
+_LOCAL_CACHE = Path(__file__).parent / "example_device_cache.json"
+_CACHE_PATH = _REPO_CACHE if _REPO_CACHE.exists() else _LOCAL_CACHE
 
 _BY_NEURON_ID: dict[str, dict] = {}
 _BY_NODE: dict[tuple[int, int], dict] = {}
@@ -115,3 +137,96 @@ def lookup_by_node(subnet: int, node: int) -> Optional[dict]:
         # -> {"neuron_id": "010042FC7B00", "name": "Dining KP", ...}
     """
     return _BY_NODE.get((int(subnet), int(node)))
+
+
+def lookup_contacts(subnet: int, node: int) -> list[dict] | None:
+    """Return the contacts list for a PLC-IN7 device at *subnet* / *node*.
+
+    Returns a list of ``{index: int, name: str, device_class: str | None}``
+    dicts (one per contact input, 1-indexed), or ``None`` if the device is not
+    in the cache or has no contacts data.
+
+    Callers should fall back to generic names (``f"Contact {n}"``) when
+    ``None`` is returned.
+
+    Example::
+
+        contacts = lookup_contacts(1, 56)
+        # -> [
+        #     {"index": 1, "name": "Garage Door 1", "device_class": "garage_door"},
+        #     {"index": 2, "name": "Garage Door 2", "device_class": "garage_door"},
+        #     ...
+        #    ]
+    """
+    entry = _BY_NODE.get((int(subnet), int(node)))
+    if entry is None:
+        return None
+    return entry.get("contacts")  # type: ignore[return-value]
+
+
+def lookup_zones(subnet: int, node: int) -> list[dict] | None:
+    """Return the zones list for a PLB-AS16 device at *subnet* / *node*.
+
+    Returns a list of ``{index: int, name: str, room: str}`` dicts (one per
+    audio zone, 1-indexed), or ``None`` if not in the cache.
+
+    Callers should fall back to generic names (``f"Zone {n}"``) when ``None``
+    is returned.
+
+    Example::
+
+        zones = lookup_zones(1, 456)
+        # -> [
+        #     {"index": 1, "name": "Front Yard audio zone", "room": "Front Yard"},
+        #     {"index": 2, "name": "Back Yard audio zone",  "room": "Back Yard"},
+        #     ...
+        #    ]
+    """
+    entry = _BY_NODE.get((int(subnet), int(node)))
+    if entry is None:
+        return None
+    return entry.get("zones")  # type: ignore[return-value]
+
+
+def lookup_channels(subnet: int, node: int) -> list[dict] | None:
+    """Return the channels list for a PLC-RL8 device at *subnet* / *node*.
+
+    Returns a list of ``{index: int, name: str}`` dicts (one per relay output
+    channel, 1-indexed), or ``None`` if not in the cache.
+
+    Callers should fall back to generic names (``f"Channel {n}"``) when
+    ``None`` is returned.
+
+    Example::
+
+        channels = lookup_channels(1, 24)
+        # -> [
+        #     {"index": 1, "name": "Wine Rope Light"},
+        #     {"index": 2, "name": "Front Porch Cans"},
+        #    ]
+    """
+    entry = _BY_NODE.get((int(subnet), int(node)))
+    if entry is None:
+        return None
+    return entry.get("channels")  # type: ignore[return-value]
+
+
+def find_relay_channel_by_name(channel_name: str) -> tuple[int, int, int] | None:
+    """Search all RL8 devices in the cache for a channel matching *channel_name*.
+
+    Returns ``(subnet, node, channel_index)`` on success, or ``None`` if not found.
+    The channel_index is 1-based, matching the cache and the RL8 wire protocol.
+
+    Example::
+
+        result = find_relay_channel_by_name("Garage Door 1")
+        # -> (1, 136, 1)
+    """
+    for (subnet, node), entry in _BY_NODE.items():
+        channels = entry.get("channels")
+        if not channels:
+            continue
+        for ch in channels:
+            if ch.get("name") == channel_name:
+                return (subnet, node, ch["index"])
+    return None

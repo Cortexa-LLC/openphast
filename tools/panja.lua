@@ -23,24 +23,21 @@
 -- --------------------------------
 -- After install, all fields below work in the Wireshark filter bar:
 --
---   panja                                 All Panja packets
---   panja.hdr.packet_type == 0x01         CLIENT_PRESENT broadcasts
---   panja.hdr.packet_type == 0x02         LINK / device events (MCU→client)
---   panja.hdr.packet_type == 0x03         MCU_PRESENT broadcasts
---   panja.hdr.packet_type == 0x05         MCU_ACK (client ack of MCU_PRESENT)
---   panja.hdr.packet_type == 0x08         DEVICE_OFFLINE notifications
---   panja.hdr.packet_type == 0x10         MCU_LINK_STATE updates
---   panja.link.device_type == 3           IMS keypad events
---   panja.link.device_type == 20          DMS keypad events
---   panja.link.device_type == 35          MLC dimmer events
---   panja.link.subnet == 1                Subnet 1 devices only
---   panja.link.subnet == 1 and panja.link.node == 14   Master KP (s=1/n=14)
---   panja.link.subnet == 1 and panja.link.node == 72   Entry KP  (s=1/n=72)
---   panja.link.subnet == 2 and panja.link.node == 79   Kitchen KP (s=2/n=79)
---   panja.link.fc == 0x0a                 Key-press events (IMS/DMS)
---   panja.link.fc == 0x0b                 Level-change events (MLC)
---   panja.msg.fc == 0x01                  Version/announce packets
---   panja.msg.fc == 0x02                  Network heartbeat packets
+--   panja                                    All Panja packets
+--   panja.hdr.packet_type == 0x01            CLIENT_PRESENT broadcasts
+--   panja.hdr.packet_type == 0x02            LINK / device events (MCU→client)
+--   panja.hdr.packet_type == 0x03            MCU_PRESENT broadcasts
+--   panja.hdr.packet_type == 0x05            MCU_ACK heartbeats from MCU
+--   panja.hdr.packet_type == 0x08            DEVICE_OFFLINE notifications
+--   panja.hdr.packet_type == 0x10            MCU_LINK_STATE updates
+--   panja.recv.subnet == 1                   Inbound events from subnet 1 devices
+--   panja.recv.subnet == 1 and panja.recv.node == 14   Master KP (s=1/n=14)
+--   panja.recv.subnet == 1 and panja.recv.node == 72   Entry KP  (s=1/n=72)
+--   panja.recv.subnet == 2 and panja.recv.node == 79   Kitchen KP (s=2/n=79)
+--   panja.msg.fc == 0x0a                     Key-press events (IMS/DMS)
+--   panja.msg.fc == 0x0b                     Level-change events (MLC)
+--   panja.msg.fc == 0x01                     Version/announce packets
+--   panja.msg.fc == 0x02                     Network heartbeat packets
 --
 -- RAW FILTERS (no dissector needed)
 -- -----------------------------------
@@ -118,20 +115,22 @@ local pf_hdr_seq      = ProtoField.uint16("panja.hdr.seq",           "Sequence",
 local pf_hdr_ack_seq  = ProtoField.uint16("panja.hdr.ack_seq",       "Ack Sequence",  base.DEC)
 local pf_hdr_pkt_type = ProtoField.uint8 ("panja.hdr.packet_type",   "Packet Type",   base.HEX, PKT_TYPE)
 
--- LINK body (simple format): PhastLinkPacket(3) + device_type(1) + subnet(1) + node(1) + FC(1) + data[]
+-- LINK body (inbound MCU→client): PacketReceivedMessage(4) + PhastSimplePacket(5) + extra(5) + data
+-- PacketReceivedMessage: MessageLength(1) Domain(1) Subnet(1) Node(1)
+local pf_recv_msglen  = ProtoField.uint8 ("panja.recv.msg_length",   "Msg Length",    base.DEC)
+local pf_recv_domain  = ProtoField.uint8 ("panja.recv.domain",       "Domain",        base.HEX)
+local pf_recv_subnet  = ProtoField.uint8 ("panja.recv.subnet",       "Src Subnet",    base.DEC)
+local pf_recv_node    = ProtoField.uint8 ("panja.recv.node",         "Src Node",      base.DEC)
+
+-- LINK body (outbound client→MCU): PacketSendMessage(3) + PhastLinkPacket(3) + PhastSimplePacket(5) + data
 local pf_lp_type      = ProtoField.uint8 ("panja.link.lp_type",      "LP Type",       base.HEX)
 local pf_lp_service   = ProtoField.uint8 ("panja.link.lp_service",   "LP Service",    base.HEX)
 local pf_lp_subnet    = ProtoField.uint8 ("panja.link.lp_subnet",    "LP Subnet",     base.DEC)
-local pf_link_devtype = ProtoField.uint8 ("panja.link.device_type",  "Device Type",   base.DEC, WIRE_DEV)
-local pf_link_subnet  = ProtoField.uint8 ("panja.link.subnet",       "Subnet",        base.DEC)
-local pf_link_node    = ProtoField.uint8 ("panja.link.node",         "Node",          base.DEC)
-local pf_link_fc      = ProtoField.uint8 ("panja.link.fc",           "Function Code", base.HEX, LINK_FC)
-local pf_link_data    = ProtoField.bytes ("panja.link.data",         "Data")
-
--- LINK body (complex format): PacketSendMessage(3) + PhastLinkPacket(3) + PhastSimplePacket(5) + data[]
 local pf_msg_priority = ProtoField.uint8 ("panja.msg.priority",      "Priority",      base.DEC)
 local pf_msg_length   = ProtoField.uint8 ("panja.msg.length",        "Msg Length",    base.DEC)
 local pf_msg_domain   = ProtoField.uint8 ("panja.msg.domain",        "Domain",        base.HEX)
+
+-- PhastSimplePacket (shared inbound/outbound): Flags(1) Length(1) PacketNumber(1) Priority(1) FC(1)
 local pf_msg_flags    = ProtoField.uint8 ("panja.msg.phast_flags",   "PHAST Flags",   base.HEX)
 local pf_msg_plen     = ProtoField.uint8 ("panja.msg.phast_len",     "PHAST Length",  base.DEC)
 local pf_msg_pktnum   = ProtoField.uint8 ("panja.msg.pkt_num",       "Packet Num",    base.DEC)
@@ -155,8 +154,8 @@ local pf_ls_mcu       = ProtoField.bytes ("panja.ls.mcu_addr",       "MCU Addres
 
 panja.fields = {
     pf_hdr_length, pf_hdr_origin, pf_hdr_seq, pf_hdr_ack_seq, pf_hdr_pkt_type,
+    pf_recv_msglen, pf_recv_domain, pf_recv_subnet, pf_recv_node,
     pf_lp_type, pf_lp_service, pf_lp_subnet,
-    pf_link_devtype, pf_link_subnet, pf_link_node, pf_link_fc, pf_link_data,
     pf_msg_priority, pf_msg_length, pf_msg_domain,
     pf_msg_flags, pf_msg_plen, pf_msg_pktnum, pf_msg_ppri,
     pf_msg_fc, pf_msg_data,
@@ -173,9 +172,10 @@ local function is_mgmt(flags)
     return (flags % 2) == 1  -- kPhastPacketFlagManagement = 0x01
 end
 
--- kPhastDomain = 1 — distinguishes complex PacketSendMessage body (domain=1)
--- from simple PhastLinkPacket body (byte[2] = wire device type, values 2–35).
-local PHAST_DOMAIN = 1
+-- kPhastDomain = 0x1e — present at body[1] in inbound PacketReceivedMessage (MCU→client)
+-- and at body[2] in outbound PacketSendMessage (client→MCU).
+-- Used to distinguish these known kLink formats from diagnostic/unknown variants.
+local PHAST_DOMAIN = 0x1e
 
 -- ---------------------------------------------------------------------------
 -- Dissector function
@@ -224,38 +224,103 @@ function panja.dissector(buffer, pinfo, tree)
         info = "CLIENT_PRESENT"
 
     -- -----------------------------------------------------------------------
-    -- LINK (0x02) — device events (simple body) or management (complex body)
+    -- LINK (0x02) — device events or management packets.
     --
-    -- Disambiguated by body[2] (buffer offset 16):
-    --   == PHAST_DOMAIN (1) → complex PacketSendMessage body
-    --   otherwise           → simple PhastLinkPacket body
+    -- Two known body formats, identified by the Domain byte (kPhastDomain=0x1e):
     --
-    -- Simple body layout:
-    --   [0:3]  PhastLinkPacket: Type(1) Service(1) Subnet(1)
-    --   [3:1]  device_type   (kWireDeviceType value)
-    --   [4:1]  subnet        (originating device subnet)
-    --   [5:1]  node          (originating device node)
-    --   [6:1]  FC            (function code)
-    --   [7:]   data
+    -- Inbound (MCU→client): PacketReceivedMessage at body[0..3], Domain at body[1]
+    --   [0:4]  PacketReceivedMessage: MsgLen(1) Domain(1) Subnet(1) Node(1)
+    --   [4:5]  PhastSimplePacket: Flags(1) Len(1) PktNum(1) Pri(1) FC(1)
+    --   [9:5]  kBodyLinkExtra: unknown 5-byte region (always present in MCU frames)
+    --   [14:]  Function payload (FunctionVersion, key mask, level byte, etc.)
     --
-    -- Complex body layout:
-    --   [0:3]  PacketSendMessage: Priority(1) MessageLength(1) Domain(1)
-    --   [3:3]  PhastLinkPacket:   Type(1) Service(1) Subnet(1)
-    --   [6:5]  PhastSimplePacket: Flags(1) Length(1) PacketNumber(1)
-    --                             Priority(1) FunctionCode(1)
-    --   [11:]  data
+    -- Outbound (client→MCU): PacketSendMessage at body[0..2], Domain at body[2]
+    --   [0:3]  PacketSendMessage: Priority(1) MsgLen(1) Domain(1)
+    --   [3:3]  PhastLinkPacket: Type(1) Service(1) Subnet(1)
+    --   [6:5]  PhastSimplePacket: Flags(1) Len(1) PktNum(1) Pri(1) FC(1)
+    --   [11:]  Function payload
     -- -----------------------------------------------------------------------
     elseif pkt_type == 0x02 then
-        local is_complex = (body_len >= 3) and (buffer(16, 1):uint() == PHAST_DOMAIN)
+        local is_inbound  = body_len >= 2 and buffer(15, 1):uint() == PHAST_DOMAIN
+        local is_outbound = (not is_inbound) and
+                            body_len >= 3 and buffer(16, 1):uint() == PHAST_DOMAIN
 
-        if is_complex then
-            -- Complex format: PacketSendMessage + PhastLinkPacket + PhastSimplePacket
+        if is_inbound then
+            -- Inbound: PacketReceivedMessage(4) + PhastSimplePacket(5) + extra(5) + payload
+            if body_len < 9 then
+                pinfo.cols.info:set(info .. " [truncated]")
+                return buf_len
+            end
+
+            local sm = root:add(buffer(14, body_len), "Link Body (inbound MCU\226\134\146client)")
+
+            local device_subnet = buffer(16, 1):uint()
+            local device_node   = buffer(17, 1):uint()
+
+            sm:add(buffer(14, 4), "PacketReceivedMessage [4 bytes]")
+                :add(pf_recv_msglen, buffer(14, 1))
+                :add(pf_recv_domain, buffer(15, 1))
+                :add(pf_recv_subnet, buffer(16, 1))
+                :add(pf_recv_node,   buffer(17, 1))
+
+            local flags = buffer(18, 1):uint()
+            local fc    = buffer(22, 1):uint()
+
+            sm:add(buffer(18, 5), "PhastSimplePacket [5 bytes]")
+                :add(pf_msg_flags,  buffer(18, 1))
+                :add(pf_msg_plen,   buffer(19, 1))
+                :add(pf_msg_pktnum, buffer(20, 1))
+                :add(pf_msg_ppri,   buffer(21, 1))
+                :add(pf_msg_fc,     buffer(22, 1))
+
+            if buf_len > 23 then
+                sm:add(buffer(23, math.min(5, buf_len - 23)), "Extra [5 bytes, unknown]")
+            end
+            if buf_len > 28 then
+                sm:add(pf_msg_data, buffer(28))
+            end
+
+            if is_mgmt(flags) then
+                local fc_name = MGMT_FC[fc] or string.format("MGMT_FC=0x%02x", fc)
+                info = string.format("LINK %s s=%d n=%d", fc_name, device_subnet, device_node)
+
+                -- VERSION: FunctionVersion at offset 28 (after 4+5+5 header + extra)
+                -- Layout: DeviceType(1) Subnet(1) Node(1) FW.major(1) FW.minor(1) ...
+                -- Note: device addr comes from PacketReceivedMessage (offset 16/17),
+                --       not FunctionVersion.Subnet/Node (which are type constants).
+                if fc == 0x01 and buf_len >= 33 then
+                    local fv_dev  = buffer(28, 1):uint()
+                    local fv_fmaj = buffer(31, 1):uint()
+                    local fv_fmin = buffer(32, 1):uint()
+                    local dev_name = WIRE_DEV[fv_dev] or string.format("type%d", fv_dev)
+                    info = string.format("LINK VERSION %s s=%d n=%d fw=%d.%d",
+                                         dev_name, device_subnet, device_node,
+                                         fv_fmaj, fv_fmin)
+                end
+            else
+                -- Device event; payload (key mask, level, etc.) also starts at offset 28
+                local fc_name = LINK_FC[fc] or string.format("FC=0x%02x", fc)
+                info = string.format("LINK s=%d n=%d %s", device_subnet, device_node, fc_name)
+
+                if fc == 0x0a and buf_len >= 29 then
+                    local keymask = buffer(28, 1):uint()
+                    info = string.format("LINK s=%d n=%d KEY_STATE mask=0x%02x",
+                                         device_subnet, device_node, keymask)
+                elseif fc == 0x0b and buf_len >= 29 then
+                    local level = buffer(28, 1):uint()
+                    info = string.format("LINK s=%d n=%d LEVEL %d%%",
+                                         device_subnet, device_node, level)
+                end
+            end
+
+        elseif is_outbound then
+            -- Outbound: PacketSendMessage(3) + PhastLinkPacket(3) + PhastSimplePacket(5) + payload
             if body_len < 11 then
                 pinfo.cols.info:set(info .. " [truncated]")
                 return buf_len
             end
 
-            local sm = root:add(buffer(14, body_len), "Link Body (complex)")
+            local sm = root:add(buffer(14, body_len), "Link Body (outbound client\226\134\146MCU)")
 
             sm:add(buffer(14, 3), "PacketSendMessage [3 bytes]")
                 :add(pf_msg_priority, buffer(14, 1))
@@ -269,6 +334,7 @@ function panja.dissector(buffer, pinfo, tree)
 
             local flags = buffer(20, 1):uint()
             local fc    = buffer(24, 1):uint()
+
             sm:add(buffer(20, 5), "PhastSimplePacket [5 bytes]")
                 :add(pf_msg_flags,  buffer(20, 1))
                 :add(pf_msg_plen,   buffer(21, 1))
@@ -282,62 +348,16 @@ function panja.dissector(buffer, pinfo, tree)
 
             if is_mgmt(flags) then
                 local fc_name = MGMT_FC[fc] or string.format("MGMT_FC=0x%02x", fc)
-                info = "LINK " .. fc_name
-
-                -- VERSION packet: FunctionVersion payload (13 bytes)
-                if fc == 0x01 and buf_len >= 38 then
-                    local fv_dev  = buffer(25, 1):uint()
-                    local fv_sub  = buffer(26, 1):uint()
-                    local fv_node = buffer(27, 1):uint()
-                    local fv_fmaj = buffer(28, 1):uint()
-                    local fv_fmin = buffer(29, 1):uint()
-                    local dev_name = WIRE_DEV[fv_dev] or string.format("type%d", fv_dev)
-                    info = string.format("LINK VERSION %s s=%d n=%d fw=%d.%d",
-                                         dev_name, fv_sub, fv_node, fv_fmaj, fv_fmin)
-                end
+                info = "LINK OUT " .. fc_name
             else
-                info = string.format("LINK APP FC=0x%02x", fc)
+                local fc_name = LINK_FC[fc] or string.format("FC=0x%02x", fc)
+                info = string.format("LINK OUT %s", fc_name)
             end
 
         else
-            -- Simple format: PhastLinkPacket + device_type + subnet + node + FC + data
-            if body_len < 7 then
-                pinfo.cols.info:set(info .. " [truncated]")
-                return buf_len
-            end
-
-            local lk = root:add(buffer(14, body_len), "Link Body (simple)")
-            lk:add(buffer(14, 3), "PhastLinkPacket [3 bytes]")
-                :add(pf_lp_type,    buffer(14, 1))
-                :add(pf_lp_service, buffer(15, 1))
-                :add(pf_lp_subnet,  buffer(16, 1))
-
-            local dev_type = buffer(17, 1):uint()
-            local subnet   = buffer(18, 1):uint()
-            local node     = buffer(19, 1):uint()
-            local fc       = buffer(20, 1):uint()
-
-            lk:add(pf_link_devtype, buffer(17, 1))
-            lk:add(pf_link_subnet,  buffer(18, 1))
-            lk:add(pf_link_node,    buffer(19, 1))
-            lk:add(pf_link_fc,      buffer(20, 1))
-
-            if buf_len > 21 then
-                lk:add(pf_link_data, buffer(21))
-            end
-
-            local dev_name = WIRE_DEV[dev_type] or string.format("type%d", dev_type)
-            local fc_name  = LINK_FC[fc]        or string.format("FC=0x%02x", fc)
-            info = string.format("LINK %s s=%d n=%d %s", dev_name, subnet, node, fc_name)
-
-            if fc == 0x0a and buf_len >= 22 then
-                local keymask = buffer(21, 1):uint()
-                info = string.format("LINK %s s=%d n=%d KEY_STATE mask=0x%02x",
-                                     dev_name, subnet, node, keymask)
-            elseif fc == 0x0b and buf_len >= 22 then
-                local level = buffer(21, 1):uint()
-                info = string.format("LINK %s s=%d n=%d LEVEL %d%%", dev_name, subnet, node, level)
-            end
+            -- Unknown/diagnostic kLink format — show raw body
+            root:add(pf_msg_data, buffer(14))
+            info = "LINK [unknown format]"
         end
 
     -- -----------------------------------------------------------------------

@@ -11,22 +11,22 @@ __pycache__/
 .beads-credential-key
 sonar.env
 
-# Transient AI task packets (not shared)
-.ai/
-
 # Build artifacts
 build/
 
 # Clangd cache
 .cache/
 
-# Beads runtime task logs
-.beads/tasks/
-
-# Claude Code runtime state (logs, checkpoints)
-.claude/.coordination*
-.claude/.watchdog*
-
 # Packet captures and test recordings
 Landmark/
 Testing/
+
+# AI/LLM transient working files (not for version control)
+.ai/tasks/
+.beads/
+.claude/.coordination-checkpoint
+.claude/.watchdog-checkpoint
+.claude/settings.local.json
+
+# Site-specific project data (per-installation, not generic code)
+projects/
