@@ -1,4 +1,14 @@
-"""Media player platform — AS8/AS16/AMP8 audio switchers as HA media_player entities."""
+"""Media player platform — AS8/AS16 audio switchers as HA media_player entities.
+
+Each output zone of an AS8 or AS16 audio switcher is exposed as a separate
+:class:`PanjaAudioZone` entity.  This mirrors how :mod:`binary_sensor` creates
+one entity per IN7 contact rather than one entity per device.
+
+Zone names are looked up from the example device cache via
+:func:`~.device_names.lookup_zones`.  When no cache data is available the
+platform falls back to generic names ("Zone 1", "Zone 2", …) using the
+hardware maximum (16 for AS16, 8 for AS8).
+"""
 from __future__ import annotations
 
 import logging
@@ -17,16 +27,17 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import (
     AS_FUNCTION_GET_SETTINGS,
     AS_FUNCTION_SETTINGS,
-    AS_FUNCTION_SWITCH_CHANNEL,
     AS_FUNCTION_SET_VOLUME,
+    AS_FUNCTION_SWITCH_CHANNEL,
     AUDIO_SWITCHER_DEVICE_TYPES,
     DEVICE_MODEL_NAMES,
+    DEVICE_TYPE_AS16,
+    DEVICE_TYPE_AS8,
     DOMAIN,
-    MANUFACTURER,
     MSG_TYPE_EVENT,
 )
 from .coordinator import PanjaBridgeCoordinator
-from .device_names import lookup_by_node
+from .device_names import lookup_zones
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +48,10 @@ _SUPPORTED_FEATURES = (
     | MediaPlayerEntityFeature.VOLUME_MUTE
 )
 
+# Maximum number of output zones per device type when no cache data is available.
+_AS16_DEFAULT_NUM_ZONES = 16
+_AS8_DEFAULT_NUM_ZONES = 8
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -46,10 +61,11 @@ async def async_setup_entry(
     """Set up media_player entities via dynamic device discovery.
 
     Registers a discovery listener with the coordinator.  When the bridge
-    announces an audio device (AS8, AS16, or AMP8) the listener creates a
-    :class:`PanjaAudioSwitcher` entity and adds it to HA.  Entities are
-    de-duplicated by tracking which (device_type, subnet, node_id) tuples have
-    already been added in this session.
+    announces an audio device (AS8 or AS16) the listener looks up zone names
+    from the device cache and creates one :class:`PanjaAudioZone` entity per
+    output zone.  Entities are de-duplicated by tracking which
+    (device_type, subnet, node_id) tuples have already been added in this
+    session.
     """
     coordinator: PanjaBridgeCoordinator = hass.data[DOMAIN][entry.entry_id]
 
@@ -70,42 +86,66 @@ async def async_setup_entry(
             return
 
         _added.add(key)
-        _LOGGER.debug(
-            "panja_bridge: media_player discovery – type=%d subnet=%d node_id=%d",
-            device_type,
-            subnet,
-            node_id,
-        )
-        async_add_entities(
-            [PanjaAudioSwitcher(coordinator, entry, device_type, subnet, node_id)]
-        )
 
+        # Determine the list of (zone_index, zone_name) tuples.
+        # zone_index is 1-based to match the cache and the wire protocol.
+        zones_from_cache = lookup_zones(subnet, node_id)
+        if zones_from_cache is not None:
+            zone_iter = [(z["index"], z["name"]) for z in zones_from_cache]
+            _LOGGER.info(
+                "panja_bridge: AS%s found at s=%d n=%d — adding %d audio zones"
+                " (from cache)",
+                "16" if device_type == DEVICE_TYPE_AS16 else "8",
+                subnet,
+                node_id,
+                len(zone_iter),
+            )
+        else:
+            # No cache data — fall back to generic zone names.
+            num_zones = (
+                _AS16_DEFAULT_NUM_ZONES
+                if device_type == DEVICE_TYPE_AS16
+                else _AS8_DEFAULT_NUM_ZONES
+            )
+            zone_iter = [(i, f"Zone {i}") for i in range(1, num_zones + 1)]
+            _LOGGER.info(
+                "panja_bridge: AS%s found at s=%d n=%d — adding %d audio zones"
+                " (no cache, using defaults)",
+                "16" if device_type == DEVICE_TYPE_AS16 else "8",
+                subnet,
+                node_id,
+                num_zones,
+            )
+
+        entities = [
+            PanjaAudioZone(coordinator, entry, device_type, subnet, node_id, zone_index, zone_name)
+            for zone_index, zone_name in zone_iter
+        ]
+        async_add_entities(entities)
+
+    # async_register_discovery replays already-discovered devices automatically.
     coordinator.async_register_discovery(_discovery_callback)
 
 
-class PanjaAudioSwitcher(MediaPlayerEntity):
-    """A Panja AS8/AS16/AMP8 audio switcher as a HA media_player entity.
+class PanjaAudioZone(MediaPlayerEntity):
+    """Media player entity for a single output zone of an AS8 or AS16 audio switcher.
 
-    Wire protocol (Settings response):
-      {"type":"event","device_type":2|10|23,"node_id":<n>,"function":2,
-       "data":[<zone>,<source>,<volume>,<mute>]}
+    Each zone represents one output channel (speaker zone) in the audio matrix.
+    The entity subscribes to :data:`~.const.AS_FUNCTION_SETTINGS` events from
+    the coordinator and only processes those where ``data[0]`` matches this
+    zone's 1-based index.
 
-    Source select command:
-      {"type":"command","device_type":2|10|23,"node_id":<n>,"function":3,
-       "data":[<zone>,<source>]}
+    Wire protocol — event data layout for AS_FUNCTION_SETTINGS:
+        ``[zone, source, volume_0_255, muted_0_1]``
 
-    Volume command:
-      {"type":"command","device_type":2|10|23,"node_id":<n>,"function":4,
-       "data":[<zone>,<volume>]}
-
-    Entity naming and unique_id are deterministic so users can rename and
-    assign a room via the HA device registry UI without losing the entity.
+    Wire protocol — command data layout:
+        :data:`~.const.AS_FUNCTION_SWITCH_CHANNEL`:  ``[zone_index, source_idx]``
+        :data:`~.const.AS_FUNCTION_SET_VOLUME`:      ``[zone_index, volume_0_255]``
     """
 
-    _attr_should_poll = False
     _attr_has_entity_name = True
+    _attr_should_poll = False
     _attr_supported_features = _SUPPORTED_FEATURES
-    _attr_icon = "mdi:audio-video"
 
     def __init__(
         self,
@@ -114,72 +154,151 @@ class PanjaAudioSwitcher(MediaPlayerEntity):
         device_type: int,
         subnet: int,
         node_id: int,
+        zone_index: int,
+        zone_name: str,
     ) -> None:
+        """Initialise the audio zone entity.
+
+        Args:
+            coordinator: The shared :class:`~.coordinator.PanjaBridgeCoordinator`.
+            entry: The config entry that owns this entity.
+            device_type: Numeric device type (e.g. :data:`~.const.DEVICE_TYPE_AS16`).
+            subnet: PHAST subnet number of the device.
+            node_id: PHAST node ID of the device.
+            zone_index: 1-based output zone index (matches the cache and wire protocol).
+            zone_name: Human-readable zone name (e.g. "Grill Room").
+        """
         self._coordinator = coordinator
         self._entry = entry
         self._device_type = device_type
         self._subnet = subnet
         self._node_id = node_id
+        self._zone_index = zone_index
+        self._zone_name = zone_name
 
-        model_name = DEVICE_MODEL_NAMES.get(device_type, f"Device{device_type}")
-
-        self._attr_unique_id = (
-            f"{entry.entry_id}_{device_type}_{subnet}_{node_id}"
-        )
-        self._attr_name = f"Panja {model_name} {node_id}"
-
-        # Enrich name and area from device cache when available
-        cache_entry = lookup_by_node(subnet, node_id)
-        cached_name: str | None = cache_entry.get("name") if cache_entry else None
-        suggested_area: str | None = cache_entry.get("area") if cache_entry else None
-
-        self._attr_name = cached_name or self._attr_name
-
-        device_info_kwargs: dict = {
-            "identifiers": {(DOMAIN, f"{entry.entry_id}_{device_type}_{subnet}_{node_id}")},
-            "name": self._attr_name,
-            "manufacturer": MANUFACTURER,
-            "model": model_name,
-        }
-        if suggested_area:
-            device_info_kwargs["suggested_area"] = suggested_area
-
-        self._attr_device_info = DeviceInfo(**device_info_kwargs)
-
-        # Default source list; in future this could be persisted per device
-        self._attr_source_list: list[str] = [f"Source {i}" for i in range(8)]
-        self._attr_source: str | None = None
-        self._attr_volume_level: float | None = None
-        self._attr_is_volume_muted: bool | None = None
+        # State
+        self._source: str | None = None
+        self._source_list: list[str] = []
+        self._volume: float | None = None  # 0.0–1.0
+        self._muted: bool = False
         self._attr_state: MediaPlayerState = MediaPlayerState.IDLE
+
+        # Request initial settings from the device on startup.
+        # Unique ID: <entry_id>_as<type>_s<subnet>_n<node>_z<zone>
+        type_tag = "as16" if device_type == DEVICE_TYPE_AS16 else "as8"
+        self._attr_unique_id = (
+            f"{entry.entry_id}_{type_tag}_s{subnet}_n{node_id}_z{zone_index}"
+        )
+        self._attr_name = zone_name
 
     # ------------------------------------------------------------------
     # HA lifecycle
     # ------------------------------------------------------------------
 
     async def async_added_to_hass(self) -> None:
-        """Register event callback and request current settings."""
+        """Subscribe to coordinator events and request initial state."""
         self._coordinator.async_register(
             self._device_type, self._node_id, self._handle_event
         )
-        # Request current state from the device (zone 0 by default)
+        # Ask the device to report its current settings.
         await self._coordinator.async_send_command(
-            self._device_type, self._node_id, AS_FUNCTION_GET_SETTINGS, [0]
+            self._device_type,
+            self._node_id,
+            AS_FUNCTION_GET_SETTINGS,
+            [self._zone_index],
         )
 
     async def async_will_remove_from_hass(self) -> None:
-        """Deregister event callback."""
+        """Unsubscribe from coordinator events."""
         self._coordinator.async_unregister(
             self._device_type, self._node_id, self._handle_event
         )
 
     # ------------------------------------------------------------------
-    # Internal
+    # MediaPlayerEntity properties
+    # ------------------------------------------------------------------
+
+    @property
+    def state(self) -> MediaPlayerState:
+        """Return the state of this audio zone."""
+        return self._attr_state
+
+    @property
+    def volume_level(self) -> float | None:
+        """Return the volume level (0.0–1.0)."""
+        return self._volume
+
+    @property
+    def is_volume_muted(self) -> bool:
+        """Return True when the zone is muted."""
+        return self._muted
+
+    @property
+    def source(self) -> str | None:
+        """Return the current source name."""
+        return self._source
+
+    @property
+    def source_list(self) -> list[str]:
+        """Return the list of available source names."""
+        return self._source_list
+
+    # ------------------------------------------------------------------
+    # Commands
+    # ------------------------------------------------------------------
+
+    async def async_select_source(self, source: str) -> None:
+        """Route *source* to this zone."""
+        if source not in self._source_list:
+            _LOGGER.warning("PanjaAudioZone: unknown source %r", source)
+            return
+        source_idx = self._source_list.index(source)
+        await self._coordinator.async_send_command(
+            self._device_type,
+            self._node_id,
+            AS_FUNCTION_SWITCH_CHANNEL,
+            [self._zone_index, source_idx],
+        )
+
+    async def async_set_volume_level(self, volume: float) -> None:
+        """Set zone volume (0.0–1.0 → 0–255)."""
+        raw = round(volume * 255)
+        await self._coordinator.async_send_command(
+            self._device_type,
+            self._node_id,
+            AS_FUNCTION_SET_VOLUME,
+            [self._zone_index, raw],
+        )
+
+    async def async_mute_volume(self, mute: bool) -> None:
+        """Mute by setting volume to 0; unmute by requesting current settings.
+
+        The AS16/AS8 protocol does not have a dedicated mute function code.
+        Muting is implemented by sending a zero volume; unmuting issues a
+        GET_SETTINGS request so the device reports its current (non-zero)
+        volume level.
+        """
+        if mute:
+            await self.async_set_volume_level(0.0)
+        else:
+            await self._coordinator.async_send_command(
+                self._device_type,
+                self._node_id,
+                AS_FUNCTION_GET_SETTINGS,
+                [self._zone_index],
+            )
+
+    # ------------------------------------------------------------------
+    # Event handler
     # ------------------------------------------------------------------
 
     @callback
     def _handle_event(self, msg: dict[str, Any]) -> None:
-        """Handle an incoming event for this audio switcher."""
+        """Handle an incoming event for this audio zone.
+
+        Only processes :data:`~.const.AS_FUNCTION_SETTINGS` events whose
+        ``data[0]`` matches this zone's index.
+        """
         if msg.get("type") != MSG_TYPE_EVENT:
             return
         if msg.get("function") != AS_FUNCTION_SETTINGS:
@@ -190,56 +309,43 @@ class PanjaAudioSwitcher(MediaPlayerEntity):
         if len(data) < 4:
             return
 
+        # Filter: only handle events for this zone.
+        if data[0] != self._zone_index:
+            return
+
         source_idx = data[1]
         volume_raw = data[2]  # 0-255
         muted = bool(data[3])
 
-        if 0 <= source_idx < len(self._attr_source_list):
-            self._attr_source = self._attr_source_list[source_idx]
-        else:
-            self._attr_source = str(source_idx)
+        # Rebuild source list from the remaining payload if present.
+        # data[4:] contains source names as a list (protocol extension).
+        if len(data) > 4:
+            self._source_list = [str(s) for s in data[4:]]
 
-        self._attr_volume_level = volume_raw / 255.0
-        self._attr_is_volume_muted = muted
-        self._attr_state = MediaPlayerState.IDLE
+        # Map source index to name.
+        if self._source_list and 0 <= source_idx < len(self._source_list):
+            self._source = self._source_list[source_idx]
+        else:
+            self._source = None
+
+        self._volume = volume_raw / 255.0
+        self._muted = muted
+        self._attr_state = (
+            MediaPlayerState.IDLE if muted else MediaPlayerState.PLAYING
+        )
         self.async_write_ha_state()
 
     # ------------------------------------------------------------------
-    # Commands
+    # DeviceInfo — all zones share one HA device entry per AS module
     # ------------------------------------------------------------------
 
-    async def async_select_source(self, source: str) -> None:
-        """Switch to *source*."""
-        try:
-            source_idx = self._attr_source_list.index(source)
-        except ValueError:
-            _LOGGER.warning("panja_bridge: unknown source %r", source)
-            return
-        await self._coordinator.async_send_command(
-            self._device_type,
-            self._node_id,
-            AS_FUNCTION_SWITCH_CHANNEL,
-            [0, source_idx],
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return device info for the AS8/AS16 module."""
+        model_name = DEVICE_MODEL_NAMES.get(self._device_type, "Audio Switcher")
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"s{self._subnet}_n{self._node_id}")},
+            name=f"{model_name} (s={self._subnet} n={self._node_id})",
+            manufacturer="AMX/Panja",
+            model=model_name,
         )
-
-    async def async_set_volume_level(self, volume: float) -> None:
-        """Set volume (0.0–1.0)."""
-        volume_raw = max(0, min(255, int(volume * 255)))
-        await self._coordinator.async_send_command(
-            self._device_type,
-            self._node_id,
-            AS_FUNCTION_SET_VOLUME,
-            [0, volume_raw],
-        )
-
-    async def async_mute_volume(self, mute: bool) -> None:
-        """Mute by setting volume to 0; unmute by requesting current settings."""
-        if mute:
-            await self.async_set_volume_level(0.0)
-        else:
-            await self._coordinator.async_send_command(
-                self._device_type,
-                self._node_id,
-                AS_FUNCTION_GET_SETTINGS,
-                [0],
-            )
