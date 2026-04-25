@@ -12,7 +12,7 @@ from .coordinator import PanjaBridgeCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SWITCH, Platform.EVENT, Platform.MEDIA_PLAYER, Platform.LIGHT, Platform.TEXT, Platform.BUTTON]
+PLATFORMS = [Platform.COVER, Platform.SWITCH, Platform.EVENT, Platform.MEDIA_PLAYER, Platform.LIGHT, Platform.TEXT, Platform.BUTTON, Platform.BINARY_SENSOR, Platform.ALARM_CONTROL_PANEL]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

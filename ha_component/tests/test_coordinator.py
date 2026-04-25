@@ -286,3 +286,95 @@ async def test_send_command_writes_json():
     assert msg["node_id"] == 1
     assert msg["function"] == 0x01
     assert msg["data"] == [0, 1]
+
+
+# ---------------------------------------------------------------------------
+# async_send_reset_device
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_send_reset_device_writes_json():
+    """async_send_reset_device should write a valid JSON reset_device command."""
+    loop = asyncio.get_event_loop()
+    hass = make_mock_hass(loop)
+    reader = MockStreamReader([])
+    writer = MockStreamWriter()
+
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
+
+    with patch("asyncio.open_connection", return_value=(reader, writer)):
+        await coord.async_start()
+        writer.written.clear()
+        await coord.async_send_reset_device(subnet=2, node_id=7)
+        await coord.async_stop()
+
+    assert len(writer.written) == 1
+    msg = json.loads(writer.written[0].decode().rstrip("\n"))
+    assert msg["type"] == "command"
+    assert msg["action"] == "reset_device"
+    assert msg["subnet"] == 2
+    assert msg["node_id"] == 7
+
+
+@pytest.mark.asyncio
+async def test_send_reset_device_suppressed_in_readonly_mode():
+    """async_send_reset_device must be a no-op in readonly mode."""
+    loop = asyncio.get_event_loop()
+    hass = make_mock_hass(loop)
+    reader = MockStreamReader([])
+    writer = MockStreamWriter()
+
+    entry = _make_entry()
+    entry.options = {"readonly": True}
+    coord = PanjaBridgeCoordinator(hass, entry, "localhost", 4196)
+
+    with patch("asyncio.open_connection", return_value=(reader, writer)):
+        await coord.async_start()
+        writer.written.clear()
+        await coord.async_send_reset_device(subnet=2, node_id=7)
+        await coord.async_stop()
+
+    assert writer.written == [], "No message should be written in readonly mode"
+
+
+# ---------------------------------------------------------------------------
+# get_link_state / link-state tracking from kAnnounce
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_get_link_state_returns_unknown_before_announce():
+    """Before any announce, get_link_state should return LINK_STATE_UNKNOWN."""
+    from panja_bridge.const import LINK_STATE_UNKNOWN
+    loop = asyncio.get_event_loop()
+    hass = make_mock_hass(loop)
+
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
+    assert coord.get_link_state(5, 2, 7) == LINK_STATE_UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_get_link_state_updated_after_announce():
+    """After an announce with link_state=1, get_link_state should return NormalReady."""
+    from panja_bridge.const import LINK_STATE_NORMAL_READY
+    announce_line = json.dumps({
+        "type": "announce",
+        "device_type": DEVICE_TYPE_IMS,
+        "subnet": 2,
+        "node_id": 7,
+        "link_state": LINK_STATE_NORMAL_READY,
+    }) + "\n"
+
+    loop = asyncio.get_event_loop()
+    hass = make_mock_hass(loop)
+    reader = MockStreamReader([announce_line.encode()])
+    writer = MockStreamWriter()
+
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
+
+    with patch("asyncio.open_connection", return_value=(reader, writer)):
+        await coord.async_start()
+        await asyncio.sleep(0.05)
+        await coord.async_stop()
+
+    assert coord.get_link_state(DEVICE_TYPE_IMS, 2, 7) == LINK_STATE_NORMAL_READY
+

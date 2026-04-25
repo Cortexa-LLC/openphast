@@ -12,11 +12,16 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 
 from .const import (
+    ACTION_RESET_DEVICE,
     CONF_DISCOVERED_DEVICES,
+    CONF_READONLY,
     DEFAULT_PORT,
     DEVICE_MODEL_NAMES,
+    LINK_STATE_NORMAL_READY,
+    LINK_STATE_UNKNOWN,
     MSG_TYPE_ACK,
     MSG_TYPE_ANNOUNCE,
+    MSG_TYPE_COMMAND,
     MSG_TYPE_EVENT,
     MSG_TYPE_SUBSCRIBE,
     RECONNECT_INTERVAL_MAX,
@@ -71,6 +76,9 @@ class PanjaBridgeCoordinator:
         self._discovered_devices: list[dict[str, Any]] = list(
             entry.options.get(CONF_DISCOVERED_DEVICES, [])
         )
+
+        # Per-device link state: (device_type, subnet, node_id) → link_state int
+        self._link_states: dict[tuple[int, int, int], int] = {}
 
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -157,7 +165,16 @@ class PanjaBridgeCoordinator:
         function_code: int,
         data: list[int],
     ) -> None:
-        """Send a command JSON message to the daemon."""
+        """Send a command JSON message to the daemon.
+
+        No-op when readonly mode is enabled in the config entry options.
+        """
+        if self._entry.options.get(CONF_READONLY, False):
+            _LOGGER.debug(
+                "readonly mode: suppressed command device_type=%d node_id=%d fn=0x%02x",
+                device_type, node_id, function_code,
+            )
+            return
         msg = {
             "type": "command",
             "device_type": device_type,
@@ -166,6 +183,35 @@ class PanjaBridgeCoordinator:
             "data": data,
         }
         await self._async_send(msg)
+
+    async def async_send_reset_device(self, subnet: int, node_id: int) -> None:
+        """Send a reset_device command to the daemon for the given subnet/node.
+
+        This unicasts FUNCTION_LINK_STATE{kNotLinked} to the device, causing
+        it to drop its link and re-announce via FUNCTION_VERSION.
+
+        No-op when readonly mode is enabled.
+        """
+        if self._entry.options.get(CONF_READONLY, False):
+            _LOGGER.debug(
+                "readonly mode: suppressed reset_device subnet=%d node_id=%d",
+                subnet, node_id,
+            )
+            return
+        msg = {
+            "type": MSG_TYPE_COMMAND,
+            "action": ACTION_RESET_DEVICE,
+            "subnet": subnet,
+            "node_id": node_id,
+        }
+        await self._async_send(msg)
+
+    def get_link_state(self, device_type: int, subnet: int, node_id: int) -> int:
+        """Return the last-known link state for the given device.
+
+        Returns LINK_STATE_UNKNOWN if no announce has been seen yet.
+        """
+        return self._link_states.get((device_type, subnet, node_id), LINK_STATE_UNKNOWN)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -376,12 +422,19 @@ class PanjaBridgeCoordinator:
 
         # Notify all discovery listeners (even for already-known devices so
         # platforms that restarted mid-session can catch up)
+        link_state = int(msg.get("link_state", LINK_STATE_UNKNOWN))
         announce = {
             "type": MSG_TYPE_ANNOUNCE,
             "device_type": device_type,
             "subnet": subnet,
             "node_id": node_id,
+            "link_state": link_state,
         }
+
+        # Keep a live link_state map so entities can query the current state.
+        device_key = (device_type, subnet, node_id)
+        self._link_states[device_key] = link_state
+
         for cb in list(self._discovery_callbacks):
             self.hass.loop.call_soon_threadsafe(cb, announce)
 
