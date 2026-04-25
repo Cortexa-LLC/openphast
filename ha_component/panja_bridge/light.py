@@ -44,6 +44,18 @@ def _ha_to_mlc(brightness: int) -> int:
     return round(brightness * _MLC_MAX / 255)
 
 
+def _mlc_goto_level_payload(level: int) -> list[int]:
+    """Build a FunctionMlcGotoLevel 7-byte payload.
+
+    Wire format (FunctionMlcGotoLevel, 7 bytes):
+        [TargetLevel, EnableTargetFeedback=1, DefaultRampRate=1,
+         RampTimeSeconds(2LE), RampTimeMilliseconds(2LE)]
+    EnableTargetFeedback=1 causes the MCU to emit a BasicStatus (0x0b) event
+    once the target level is reached, which updates HA state.
+    """
+    return [level, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00]
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -172,12 +184,13 @@ class PanjaMLCLight(LightEntity):
         self._coordinator.async_register(
             self._device_type, self._node_id, self._handle_event
         )
-        # Request the current brightness so we start with accurate state
+        # Request the current brightness so we start with accurate state.
+        # FunctionMlcGetStatus: [IncludeConfiguration=1]
         await self._coordinator.async_send_command(
             self._device_type,
             self._node_id,
             MLC_FUNCTION_GET_STATUS,
-            [],
+            [0x01],
         )
 
     async def async_will_remove_from_hass(self) -> None:
@@ -216,7 +229,7 @@ class PanjaMLCLight(LightEntity):
             self._device_type,
             self._node_id,
             MLC_FUNCTION_GOTO_LEVEL,
-            [mlc_level],
+            _mlc_goto_level_payload(mlc_level),
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
@@ -225,7 +238,7 @@ class PanjaMLCLight(LightEntity):
             self._device_type,
             self._node_id,
             MLC_FUNCTION_GOTO_LEVEL,
-            [0],
+            _mlc_goto_level_payload(0),
         )
 
     # ------------------------------------------------------------------
@@ -236,11 +249,11 @@ class PanjaMLCLight(LightEntity):
     def _handle_event(self, msg: dict[str, Any]) -> None:
         """Update state from an inbound MLC_BASIC_STATUS event message.
 
-        The bridge emits function_code=MLC_FUNCTION_BASIC_STATUS (0x03) events
+        The bridge emits function=MLC_FUNCTION_BASIC_STATUS (0x0b) events
         when the device brightness changes.  The first byte of the data payload
         is the current brightness on the MLC 0–100 scale.
         """
-        function_code: int = msg.get("function_code", -1)
+        function_code: int = msg.get("function", -1)
         if function_code != MLC_FUNCTION_BASIC_STATUS:
             return
 

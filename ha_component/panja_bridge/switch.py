@@ -171,12 +171,13 @@ class PanjaMLCSwitch(SwitchEntity):
         self._coordinator.async_register(
             self._device_type, self._node_id, self._handle_event
         )
-        # Request current status so the entity shows the right state on startup
+        # Request current status so the entity shows the right state on startup.
+        # FunctionMlcGetStatus: [IncludeConfiguration=1]
         await self._coordinator.async_send_command(
             self._device_type,
             self._node_id,
             MLC_FUNCTION_GET_STATUS,
-            [],
+            [0x01],
         )
 
     async def async_will_remove_from_hass(self) -> None:
@@ -200,7 +201,7 @@ class PanjaMLCSwitch(SwitchEntity):
             self._device_type,
             self._node_id,
             MLC_FUNCTION_GOTO_LEVEL,
-            [100],
+            [100, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00],
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
@@ -209,7 +210,7 @@ class PanjaMLCSwitch(SwitchEntity):
             self._device_type,
             self._node_id,
             MLC_FUNCTION_GOTO_LEVEL,
-            [0],
+            [0, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00],
         )
 
     # ------------------------------------------------------------------
