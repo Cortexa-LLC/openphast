@@ -38,6 +38,7 @@ from .const import (
     KEYPAD_DEVICE_TYPES,
     MANUFACTURER,
     MAX_PACKET_LENGTH,
+    MSG_TYPE_EVENT,
     PHAST_DEVICE_DMS_MENULINECOUNT,
     PHAST_DEVICE_IMS_MENULINECOUNT,
 )
@@ -212,6 +213,43 @@ class PanjaKeypardDisplay(TextEntity):
     # ------------------------------------------------------------------
     # HA text entity interface
     # ------------------------------------------------------------------
+
+    async def async_added_to_hass(self) -> None:
+        """Subscribe to inbound display events from the daemon."""
+        self._coordinator.async_register(
+            self._device_type, self._node_id, self._handle_display_event
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Unsubscribe from display events when entity is removed."""
+        self._coordinator.async_unregister(
+            self._device_type, self._node_id, self._handle_display_event
+        )
+
+    def _handle_display_event(self, message: dict) -> None:
+        """Handle an inbound display event from the daemon.
+
+        The daemon emits events for kDisplayInformation (FC=0x06) and
+        kFillScreen (FC=0x09) packets captured from MCU→keypad traffic.
+
+        For kDisplayInformation the message contains a ``lines`` list of
+        strings.  For kFillScreen the ``lines`` list is absent/empty —
+        the display was cleared.
+        """
+        if message.get("type") != MSG_TYPE_EVENT:
+            return
+
+        fn = message.get("function")
+        if fn == FUNCTION_CODE_DMS_FILL_SCREEN:
+            # Screen cleared — reset state to empty.
+            self._attr_native_value = ""
+            self.async_write_ha_state()
+        elif fn == FUNCTION_CODE_DMS_DISPLAY_INFORMATION:
+            lines = message.get("lines")
+            if lines is None:
+                return
+            self._attr_native_value = "\n".join(lines)
+            self.async_write_ha_state()
 
     @property
     def native_value(self) -> str | None:
