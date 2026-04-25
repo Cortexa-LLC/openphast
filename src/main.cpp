@@ -2,12 +2,13 @@
 // main.cpp — panja-bridge daemon entry point.
 //
 // Usage:
-//   panja-bridge <interface> <host-mac> [<tcp-addr> [<tcp-port>]]
+//   panja-bridge [--promisc] <interface> <host-mac> [<tcp-addr> [<tcp-port>]]
 //
 // Example:
 //   panja-bridge eth0 AA:BB:CC:DD:EE:FF 127.0.0.1 4196
 //
 // Arguments:
+//   --promisc   Enable promiscuous mode (captures all frames, not just ours)
 //   interface   Ethernet interface name (e.g. eth0)
 //   host-mac    Local MAC address in AA:BB:CC:DD:EE:FF format
 //   tcp-addr    (optional) Address to bind the TCP server (default: 127.0.0.1)
@@ -68,40 +69,52 @@ static bool ParseMac(const char* str, std::array<std::uint8_t, 6>& out) {
 // ---------------------------------------------------------------------------
 
 int main(int argc, char* argv[]) {
-    if (argc < 3) {
+    // Consume optional --promisc flag before positional arguments.
+    int arg = 1;
+    panja::BridgeConfig config;
+
+    if (arg < argc && std::strcmp(argv[arg], "--promisc") == 0) {
+        config.promisc = true;
+        ++arg;
+    }
+
+    // Require at least <interface> and <host-mac>.
+    if (argc - arg < 2) {
         std::cerr << "panja-bridge v" << panja::version() << "\n"
                   << "Usage: " << argv[0]
-                  << " <interface> <host-mac> [<tcp-addr> [<tcp-port>]]\n"
+                  << " [--promisc] <interface> <host-mac> [<tcp-addr> [<tcp-port>]]\n"
                   << "Example: " << argv[0]
                   << " eth0 AA:BB:CC:DD:EE:FF 127.0.0.1 4196\n";
         return EXIT_FAILURE;
     }
 
-    panja::BridgeConfig config;
-    config.iface = argv[1];
+    config.iface = argv[arg++];
 
-    if (!ParseMac(argv[2], config.host_mac)) {
-        std::cerr << "panja-bridge: invalid MAC address: " << argv[2] << "\n";
+    if (!ParseMac(argv[arg], config.host_mac)) {
+        std::cerr << "panja-bridge: invalid MAC address: " << argv[arg] << "\n";
         return EXIT_FAILURE;
     }
+    ++arg;
 
-    if (argc >= 4) {
-        config.tcp_addr = argv[3];
+    if (arg < argc) {
+        config.tcp_addr = argv[arg++];
     }
 
-    if (argc >= 5) {
+    if (arg < argc) {
         char* end = nullptr;
-        const unsigned long port = std::strtoul(argv[4], &end, 10);
+        const unsigned long port = std::strtoul(argv[arg], &end, 10);
         if (*end != '\0' || port == 0 || port > 65535) {
-            std::cerr << "panja-bridge: invalid TCP port: " << argv[4] << "\n";
+            std::cerr << "panja-bridge: invalid TCP port: " << argv[arg] << "\n";
             return EXIT_FAILURE;
         }
         config.tcp_port = static_cast<std::uint16_t>(port);
+        ++arg;
     }
 
     std::cerr << "panja-bridge v" << panja::version()
               << " starting on " << config.iface
-              << " TCP " << config.tcp_addr << ":" << config.tcp_port << "\n";
+              << " TCP " << config.tcp_addr << ":" << config.tcp_port
+              << (config.promisc ? " [promisc]" : "") << "\n";
 
     try {
         panja::PanjaBridge bridge{config};

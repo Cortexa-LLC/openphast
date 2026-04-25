@@ -1,0 +1,23 @@
+---
+# tests/.clang-tidy
+# Inherits all root checks and adds suppressions specific to GoogleTest code.
+# InheritParentConfig merges this with the nearest ancestor .clang-tidy.
+
+InheritParentConfig: true
+
+Checks: >
+  -cppcoreguidelines-owning-memory,
+  -cppcoreguidelines-non-private-member-variables-in-classes
+
+# Test-specific disabled checks rationale:
+#
+# -cppcoreguidelines-owning-memory
+#   GoogleTest's TEST() macro creates gtest::internal::TestFactoryImpl objects
+#   and passes them to RegisterTest() which takes non-owner pointers. This is
+#   intentional framework ownership transfer that cannot be annotated without
+#   modifying the GoogleTest source.
+#
+# -cppcoreguidelines-non-private-member-variables-in-classes
+#   GoogleTest fixture classes require protected member variables so that
+#   TEST_F macro-generated subclasses can access them directly. Marking them
+#   private would break the GoogleTest fixture pattern.

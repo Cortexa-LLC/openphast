@@ -935,6 +935,18 @@ struct PANJA_PACKED FunctionRlState {
 static_assert(sizeof(FunctionRlState) == 1, "FunctionRlState must be 1 byte");
 
 // ===========================================================================
+// IN7 (7-contact binary input module) message payloads
+// ===========================================================================
+
+/// FUNCTION_CODE_IN7_CONTACT_STATE — contact bitmask (FC=0x02).
+/// Bit 0 (LSB) = contact 1; bit 6 = contact 7.  A '1' means the contact is
+/// closed (active); '0' means open.
+struct PANJA_PACKED FunctionIN7ContactState {
+    byte_t States; ///< Bitmask: bit N=1 means contact N+1 is closed.
+};
+static_assert(sizeof(FunctionIN7ContactState) == 1, "FunctionIN7ContactState must be 1 byte");
+
+// ===========================================================================
 // MSP (multi-switch panel) message payloads
 // ===========================================================================
 
@@ -1029,6 +1041,16 @@ struct PANJA_PACKED FunctionIn5State {
     byte_t InputState; ///< Bitmask: bit N=1 means contact N+1 is closed.
 };
 static_assert(sizeof(FunctionIn5State) == 1, "FunctionIn5State must be 1 byte");
+
+// ===========================================================================
+// Apex Destiny 6100 security-panel message payloads
+// ===========================================================================
+// The Apex 6100 uses RS-232 serial passthrough (no fixed binary struct).
+// Inbound zone events (FC=kSerialData, 0x04) carry raw ASCII bytes:
+//   [0x00][ACCT(4)][MT(2)][ZONE_HEX(3)][EXTRA(9)][CSUM(2)][\r\n] = 23 bytes
+// No packed struct is defined; callers receive the raw byte vector from
+// ExtractApex6100Payload and decode it by character position.
+// ===========================================================================
 
 } // namespace panja
 

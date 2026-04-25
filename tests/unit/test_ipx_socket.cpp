@@ -42,12 +42,13 @@ static constexpr uint16_t kDestSock = kInstancePortStart;
 // Minimum valid payload
 static const std::vector<uint8_t> kPayload = {0x01, 0x02, 0x03, 0x04};
 
-// EtherType IPX = 0x8137
-static constexpr uint16_t kEthPIpx = 0x8137U;
-
-// Frame layout offsets (matching implementation constants)
-static constexpr std::size_t kEtherTypeByte = 12U;  // big-endian in frame
-static constexpr std::size_t kIpxStart      = 14U;
+// Frame layout offsets (matching 802.3 LLC implementation constants)
+static constexpr std::size_t kLengthOffset  = 12U;  // 802.3 length field
+static constexpr std::size_t kLlcOffset     = 14U;  // LLC header start
+static constexpr uint8_t     kLlcDsap       = 0xE0U;
+static constexpr uint8_t     kLlcSsap       = 0xE0U;
+static constexpr uint8_t     kLlcCtrl       = 0x03U;
+static constexpr std::size_t kIpxStart      = 17U;  // 6+6+2+3: after LLC header
 static constexpr std::size_t kIpxHdrLen     = 30U;
 
 // IPX sub-field offsets (relative to kIpxStart)
@@ -82,20 +83,20 @@ static std::vector<uint8_t> MakeRawFrame(
 // ---------------------------------------------------------------------------
 TEST(IpxSocketBuildFrame, TotalSizeIsCorrect) {
     auto frame = MakeRawFrame();
-    // Ethernet(14) + IPX(30) + payload(4) = 48
-    EXPECT_EQ(frame.size(), 14U + 30U + kPayload.size());
+    // Ethernet(14) + LLC(3) + IPX(30) + payload(4) = 51
+    EXPECT_EQ(frame.size(), 17U + 30U + kPayload.size());
 }
 
 TEST(IpxSocketBuildFrame, EmptyPayloadSizeCorrect) {
     auto frame = IpxSocket::BuildFrame(kSrcMac, kSrcSock, kDestMac, kDestSock, {});
-    EXPECT_EQ(frame.size(), 14U + 30U);
+    EXPECT_EQ(frame.size(), 17U + 30U);
 }
 
 TEST(IpxSocketBuildFrame, LargePayloadSizeCorrect) {
     std::vector<uint8_t> big(200, 0xABU);
     auto frame = IpxSocket::BuildFrame(kSrcMac, kSrcSock, kDestMac, kDestSock,
                                         std::span<const uint8_t>(big));
-    EXPECT_EQ(frame.size(), 14U + 30U + 200U);
+    EXPECT_EQ(frame.size(), 17U + 30U + 200U);
 }
 
 // ---------------------------------------------------------------------------
@@ -117,12 +118,21 @@ TEST(IpxSocketBuildFrame, SrcMacInBytes6To11) {
     }
 }
 
-TEST(IpxSocketBuildFrame, EtherTypeIsIpx) {
+TEST(IpxSocketBuildFrame, LlcHeaderIsIpx) {
     auto frame = MakeRawFrame();
-    const uint16_t eth_type =
-        (static_cast<uint16_t>(frame[kEtherTypeByte]) << 8U) |
-         static_cast<uint16_t>(frame[kEtherTypeByte + 1U]);
-    EXPECT_EQ(eth_type, kEthPIpx);
+    // 802.3 LLC header at offset 14: DSAP=0xE0, SSAP=0xE0, Ctrl=0x03
+    EXPECT_EQ(frame[kLlcOffset],      kLlcDsap);
+    EXPECT_EQ(frame[kLlcOffset + 1U], kLlcSsap);
+    EXPECT_EQ(frame[kLlcOffset + 2U], kLlcCtrl);
+}
+
+TEST(IpxSocketBuildFrame, LengthFieldCoversLlcIpxPayload) {
+    auto frame = MakeRawFrame();
+    // 802.3 length field = LLC(3) + IPX(30) + payload(4) = 37
+    uint16_t length =
+        (static_cast<uint16_t>(frame[kLengthOffset]) << 8U) |
+         static_cast<uint16_t>(frame[kLengthOffset + 1U]);
+    EXPECT_EQ(length, static_cast<uint16_t>(3U + kIpxHdrLen + kPayload.size()));
 }
 
 // ---------------------------------------------------------------------------
@@ -131,7 +141,7 @@ TEST(IpxSocketBuildFrame, EtherTypeIsIpx) {
 TEST(IpxSocketBuildFrame, IpxChecksumIs0xFFFF) {
     auto frame = MakeRawFrame();
     const uint8_t* ipx = frame.data() + kIpxStart;
-    const uint16_t checksum =
+    uint16_t checksum =
         (static_cast<uint16_t>(ipx[kIpxOffChecksum]) << 8U) |
          static_cast<uint16_t>(ipx[kIpxOffChecksum + 1U]);
     EXPECT_EQ(checksum, 0xFFFFU);
@@ -140,7 +150,7 @@ TEST(IpxSocketBuildFrame, IpxChecksumIs0xFFFF) {
 TEST(IpxSocketBuildFrame, IpxLengthMatchesHdrPlusPayload) {
     auto frame = MakeRawFrame();
     const uint8_t* ipx = frame.data() + kIpxStart;
-    const uint16_t ipx_len =
+    uint16_t ipx_len =
         (static_cast<uint16_t>(ipx[kIpxOffLength]) << 8U) |
          static_cast<uint16_t>(ipx[kIpxOffLength + 1U]);
     EXPECT_EQ(ipx_len, static_cast<uint16_t>(kIpxHdrLen + kPayload.size()));
@@ -193,7 +203,7 @@ TEST(IpxSocketBuildFrame, IpxSrcNodeMatchesSrcMac) {
 TEST(IpxSocketBuildFrame, IpxDestSocketCorrect) {
     auto frame = MakeRawFrame();
     const uint8_t* p = frame.data() + kIpxStart + kIpxOffDestSocket;
-    const uint16_t sock =
+    uint16_t sock =
         (static_cast<uint16_t>(p[0]) << 8U) | static_cast<uint16_t>(p[1]);
     EXPECT_EQ(sock, kDestSock);
 }
@@ -201,7 +211,7 @@ TEST(IpxSocketBuildFrame, IpxDestSocketCorrect) {
 TEST(IpxSocketBuildFrame, IpxSrcSocketCorrect) {
     auto frame = MakeRawFrame();
     const uint8_t* p = frame.data() + kIpxStart + kIpxOffSrcSocket;
-    const uint16_t sock =
+    uint16_t sock =
         (static_cast<uint16_t>(p[0]) << 8U) | static_cast<uint16_t>(p[1]);
     EXPECT_EQ(sock, kSrcSock);
 }
@@ -211,7 +221,7 @@ TEST(IpxSocketBuildFrame, IpxSrcSocketCorrect) {
 // ---------------------------------------------------------------------------
 TEST(IpxSocketBuildFrame, PayloadAtCorrectOffset) {
     auto frame = MakeRawFrame();
-    const std::size_t payload_offset = 14U + 30U;
+    std::size_t payload_offset = 17U + 30U;  // LLC(14+3) + IPX(30)
     for (std::size_t i = 0; i < kPayload.size(); ++i) {
         EXPECT_EQ(frame[payload_offset + i], kPayload[i]) << "payload byte " << i;
     }
@@ -292,30 +302,30 @@ TEST(IpxSocketParseFrame, RejectsTooShort) {
 
 TEST(IpxSocketParseFrame, RejectsFrameExactlyOneByteTooShort) {
     auto raw = MakeRawFrame();
-    // 14 (eth) + 30 (ipx) + 4 (payload) = 48; min without payload = 44
-    // Trim to 43 bytes (one byte short of min header-only size)
-    raw.resize(43U);
-    // Fix IPX length field to match
-    const uint16_t ipx_len = 30U - 1U;  // too small but we just want short frame
+    // Min frame (no payload): 17 (eth+LLC) + 30 (IPX) = 47
+    // Trim to 46 — one byte short of minimum
+    raw.resize(46U);
+    // Fix IPX length field so the IPX length check doesn't fire before the size check
+    uint16_t ipx_len = 30U - 1U;
     raw[kIpxStart + kIpxOffLength]     = static_cast<uint8_t>(ipx_len >> 8U);
     raw[kIpxStart + kIpxOffLength + 1] = static_cast<uint8_t>(ipx_len & 0xFFU);
     auto result = IpxSocket::ParseFrame(std::span<const uint8_t>(raw));
     EXPECT_FALSE(result.has_value());
 }
 
-TEST(IpxSocketParseFrame, RejectsWrongEtherType) {
+TEST(IpxSocketParseFrame, RejectsEthernetIIFrame) {
     auto raw = MakeRawFrame();
-    // Overwrite EtherType with 0x0800 (IPv4)
-    raw[kEtherTypeByte]     = 0x08U;
-    raw[kEtherTypeByte + 1] = 0x00U;
+    // Set length field to 1501 (> 1500) — indicates Ethernet II, not 802.3
+    raw[kLengthOffset]     = 0x05U;
+    raw[kLengthOffset + 1] = 0xDDU;
     auto result = IpxSocket::ParseFrame(std::span<const uint8_t>(raw));
     EXPECT_FALSE(result.has_value());
 }
 
-TEST(IpxSocketParseFrame, RejectsEtherTypeZero) {
+TEST(IpxSocketParseFrame, RejectsWrongLlcHeader) {
     auto raw = MakeRawFrame();
-    raw[kEtherTypeByte]     = 0x00U;
-    raw[kEtherTypeByte + 1] = 0x00U;
+    // Corrupt the DSAP byte — frame looks like a non-IPX LLC protocol
+    raw[kLlcOffset] = 0x42U;  // STP DSAP, not IPX
     auto result = IpxSocket::ParseFrame(std::span<const uint8_t>(raw));
     EXPECT_FALSE(result.has_value());
 }

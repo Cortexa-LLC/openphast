@@ -259,7 +259,8 @@ std::optional<IpxFrame> IpxSocket::ParseFrame(std::span<const uint8_t> raw)
 /// discards anything that is not a valid IPX 802.3 LLC frame.
 static constexpr uint16_t kEthPAll = 0x0003U;
 
-IpxSocket::IpxSocket(std::string_view interface_name, uint16_t src_socket)
+IpxSocket::IpxSocket(std::string_view interface_name, uint16_t src_socket,
+                     bool promisc)
     : src_socket_(src_socket)
 {
     // snprintf buffer for error messages that include the errno description.
@@ -326,17 +327,23 @@ IpxSocket::IpxSocket(std::string_view interface_name, uint16_t src_socket)
         }
     }
 
-    // ---- Enable promiscuous mode to capture all frames on the segment,
-    //      including unicast MCU_PRESENT responses sent to other clients.
-    {
+    // ---- Promiscuous mode (optional, off by default) ---------
+    // When enabled, the NIC delivers all frames on the segment regardless of
+    // destination MAC.  Useful for passive protocol inspection (e.g. observing
+    // Landmark's enumeration traffic) but not required for normal operation:
+    // the MCU sends FUNCTION_VERSION unicast to panja-bridge's own MAC once
+    // the LINK_RESET handshake is complete.  Enable with --promisc at runtime.
+    if (promisc) {
         struct packet_mreq mr{};
         mr.mr_ifindex = if_index_;
         mr.mr_type    = PACKET_MR_PROMISC;
-        // Non-fatal: log but continue if unavailable (e.g., insufficient caps).
         if (::setsockopt(fd_, SOL_PACKET, PACKET_ADD_MEMBERSHIP,
                          &mr, sizeof(mr)) < 0) {
-            std::fprintf(stderr, "IpxSocket: promiscuous mode unavailable: %s\n",
+            std::fprintf(stderr,
+                         "IpxSocket: promiscuous mode requested but unavailable: %s\n",
                          std::strerror(errno));
+        } else {
+            std::fprintf(stderr, "IpxSocket: promiscuous mode enabled\n");
         }
     }
 
@@ -419,7 +426,8 @@ std::optional<IpxFrame> IpxSocket::RecvFrame() {
 // Non-Linux stubs — compile only, no functionality
 // =============================================================================
 
-IpxSocket::IpxSocket(std::string_view /*interface_name*/, uint16_t /*src_socket*/)
+IpxSocket::IpxSocket(std::string_view /*interface_name*/, uint16_t /*src_socket*/,
+                     bool /*promisc*/)
 {
     // AF_PACKET is Linux-only; nothing to open on macOS/other platforms.
     // fd_ stays -1.

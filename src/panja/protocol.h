@@ -12,9 +12,10 @@
 // Wire format examples:
 //   {"type":"event","device_type":5,"node_id":3,"function":1,"data":[1]}
 //   {"type":"command","device_type":5,"node_id":3,"function":1,"data":[1]}
+//   {"type":"command","action":"reset_device","subnet":2,"node_id":3}
 //   {"type":"subscribe"}
 //   {"type":"ack","seq":42,"ok":true}
-//   {"type":"announce","device_type":5,"subnet":2,"node_id":3}
+//   {"type":"announce","device_type":5,"subnet":2,"node_id":3,"link_state":1}
 // =============================================================================
 
 #include <cstdint>
@@ -54,6 +55,15 @@ struct Message {
 
     // kAnnounce fields
     uint8_t  subnet{0};
+    uint8_t  link_state{0};  // DeviceLinkState as int: 0=Unknown,1=NormalReady,2=Degraded
+
+    // kCommand action field (used for reset_device and similar meta-commands)
+    std::string action;
+
+    // kEvent display field — set for kDisplayInformation/kFillScreen events
+    // emitted from outbound MCU→keypad packets captured in promiscuous mode.
+    // Empty when the event carries raw button/key data rather than display text.
+    std::vector<std::string> lines;
 };
 
 // ---------------------------------------------------------------------------

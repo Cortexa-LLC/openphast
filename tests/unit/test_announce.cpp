@@ -46,14 +46,24 @@ private:
 // Packet builders
 // ---------------------------------------------------------------------------
 
+/// Number of extra routing bytes the real Panja MCU inserts between
+/// PhastSimplePacket and the FunctionVersion payload in a kLink VERSION response.
+/// Confirmed empirically by hex-decoding Landmark/Captures/Devices.pcapng.
+static constexpr std::size_t kBodyLinkExtra = 5U;
+
 /// Build a management Version packet carrying a FunctionVersion payload.
-/// Uses the MCU→host wire format: PacketReceivedMessage + PhastSimplePacket + FunctionVersion.
+/// Uses the MCU→host wire format:
+///   PacketReceivedMessage + PhastSimplePacket + kBodyLinkExtra + FunctionVersion.
+/// The device network address (subnet, node_id) is carried in PacketReceivedMessage;
+/// FunctionVersion.Subnet/Node are set to the same values for convenience but are
+/// NOT used by HandleReceivedMessage for address resolution.
 static std::vector<std::uint8_t>
 BuildVersionPacket(std::uint8_t device_type, std::uint8_t subnet,
                    std::uint8_t node_id) {
     const std::size_t totalSize = sizeof(PacketHeader) +
                                   sizeof(PacketReceivedMessage) +
                                   sizeof(PhastSimplePacket) +
+                                  kBodyLinkExtra +
                                   sizeof(FunctionVersion);
 
     std::vector<std::uint8_t> pkt(totalSize, 0x00);
@@ -64,14 +74,14 @@ BuildVersionPacket(std::uint8_t device_type, std::uint8_t subnet,
     const std::uint16_t len = static_cast<std::uint16_t>(totalSize);
     hdr->Length = static_cast<ushort_t>((len >> 8) | (len << 8));
 
-    // PacketReceivedMessage
+    // PacketReceivedMessage — carries the device's network address.
     auto* recv = reinterpret_cast<PacketReceivedMessage*>(
         pkt.data() + sizeof(PacketHeader));
     recv->Domain        = kPhastDomain;
     recv->Subnet        = subnet;
     recv->Node          = node_id;
     recv->MessageLength = static_cast<std::uint8_t>(
-        sizeof(PhastSimplePacket) + sizeof(FunctionVersion));
+        sizeof(PhastSimplePacket) + kBodyLinkExtra + sizeof(FunctionVersion));
 
     // PhastSimplePacket — management flag + Version function code
     auto* phast = reinterpret_cast<PhastSimplePacket*>(
@@ -80,10 +90,12 @@ BuildVersionPacket(std::uint8_t device_type, std::uint8_t subnet,
     phast->FunctionCode =
         static_cast<std::uint8_t>(FunctionCodeManagement::kVersion);
 
-    // FunctionVersion payload
+    // kBodyLinkExtra bytes are left as 0x00 (mimicking the real MCU's routing bytes).
+
+    // FunctionVersion payload — at offset sizeof(PRM)+sizeof(PSP)+kBodyLinkExtra.
     auto* fv = reinterpret_cast<FunctionVersion*>(
         pkt.data() + sizeof(PacketHeader) + sizeof(PacketReceivedMessage) +
-        sizeof(PhastSimplePacket));
+        sizeof(PhastSimplePacket) + kBodyLinkExtra);
     fv->DeviceType = device_type;
     fv->Subnet     = subnet;
     fv->Node       = node_id;
@@ -227,9 +239,10 @@ TEST(ProtocolAnnounce, SerializeAnnounceWireFormat) {
     msg.device_type = 5;
     msg.subnet      = 2;
     msg.node_id     = 3;
+    msg.link_state  = 0;  // DeviceLinkState::kUnknown
 
     EXPECT_EQ(Serialize(msg),
-              R"({"type":"announce","device_type":5,"subnet":2,"node_id":3})");
+              R"({"type":"announce","device_type":5,"subnet":2,"node_id":3,"link_state":0})");
 }
 
 TEST(ProtocolAnnounce, DeserializeAnnounce) {
@@ -320,10 +333,11 @@ TEST_F(AnnouncePortFixture, MultipleVersionPacketsEmitMultipleAnnounces) {
 TEST_F(AnnouncePortFixture, TooShortVersionPacketDropped) {
     // Build a packet that is too short to contain FunctionVersion.
     auto pkt = BuildVersionPacket(5, 2, 7);
-    // Truncate to just before FunctionVersion payload.
+    // Truncate to just before FunctionVersion payload (after kBodyLinkExtra).
     const std::size_t headerBytes = sizeof(PacketHeader) +
                                     sizeof(PacketReceivedMessage) +
-                                    sizeof(PhastSimplePacket);
+                                    sizeof(PhastSimplePacket) +
+                                    kBodyLinkExtra;
     pkt.resize(headerBytes);
     // Fix the PacketHeader length field.
     auto* hdr    = reinterpret_cast<PacketHeader*>(pkt.data());
@@ -373,4 +387,83 @@ TEST_F(AnnouncePortFixture, RegularEventOnDifferentSubnetGetsOwnNode) {
 
     ASSERT_EQ(received.size(), 3U);
     EXPECT_EQ(received[2].node_id, 9U);
+}
+
+// ===========================================================================
+// link_state field in kAnnounce messages
+// ===========================================================================
+
+TEST_F(AnnouncePortFixture, AnnounceCarriesNormalReadyLinkState) {
+    // After a VERSION, the emitted kAnnounce should carry link_state=1 (NormalReady).
+    port.OnReceive(BuildVersionPacket(5, 2, 7));
+    ASSERT_GE(received.size(), 1U);
+    const auto& ann = received.back();
+    EXPECT_EQ(ann.type,       MessageType::kAnnounce);
+    EXPECT_EQ(ann.link_state, static_cast<uint8_t>(DeviceLinkState::kNormalReady));
+}
+
+TEST_F(AnnouncePortFixture, RegistryLinkStateIsNormalReadyAfterVersion) {
+    port.OnReceive(BuildVersionPacket(5, 2, 7));
+    auto entry = reg.Find({2, 7});
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ(entry->link_state, DeviceLinkState::kNormalReady);
+    // normal_ready_sent_at should be non-epoch after VERSION.
+    EXPECT_NE(entry->normal_ready_sent_at,
+              std::chrono::steady_clock::time_point{});
+}
+
+TEST_F(AnnouncePortFixture, RegistryLastEventAtSetAfterAppEvent) {
+    // First announce to register the device.
+    port.OnReceive(BuildVersionPacket(5, 2, 7));
+
+    // Record the time before the app event.
+    const auto before = std::chrono::steady_clock::now();
+
+    // Send a regular application event.
+    port.OnReceive(BuildAppSendMessagePacket(2, 7, 0x01, {0x42}));
+
+    auto entry = reg.Find({2, 7});
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_GE(entry->last_event_at, before);
+}
+
+// ===========================================================================
+// Protocol serialization — link_state field in kAnnounce
+// ===========================================================================
+
+TEST(ProtocolAnnounce, SerializeAnnounceIncludesLinkState) {
+    Message msg;
+    msg.type        = MessageType::kAnnounce;
+    msg.device_type = 5;
+    msg.subnet      = 2;
+    msg.node_id     = 3;
+    msg.link_state  = 1;  // NormalReady
+
+    EXPECT_EQ(Serialize(msg),
+              R"({"type":"announce","device_type":5,"subnet":2,"node_id":3,"link_state":1})");
+}
+
+TEST(ProtocolAnnounce, DeserializeAnnounceReadsLinkState) {
+    const auto result =
+        Deserialize(R"({"type":"announce","device_type":5,"subnet":2,"node_id":7,"link_state":1})");
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->type,        MessageType::kAnnounce);
+    EXPECT_EQ(result->device_type, 5U);
+    EXPECT_EQ(result->subnet,      2U);
+    EXPECT_EQ(result->node_id,     7U);
+    EXPECT_EQ(result->link_state,  1U);
+}
+
+// ===========================================================================
+// Protocol — kCommand with action="reset_device"
+// ===========================================================================
+
+TEST(ProtocolCommand, DeserializeResetDeviceAction) {
+    const auto result =
+        Deserialize(R"({"type":"command","action":"reset_device","subnet":2,"node_id":3})");
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->type,    MessageType::kCommand);
+    EXPECT_EQ(result->action,  "reset_device");
+    EXPECT_EQ(result->subnet,  2U);
+    EXPECT_EQ(result->node_id, 3U);
 }

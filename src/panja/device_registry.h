@@ -11,6 +11,7 @@
 
 #include "panja/device_types.h"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -21,6 +22,14 @@ namespace panja {
 // ---------------------------------------------------------------------------
 // DeviceEntry — one discovered PHAST device
 // ---------------------------------------------------------------------------
+
+/// Per-device PHAST link state.
+/// Mirrors the Landmark UI slot indicator: green = NormalReady, yellow = Degraded.
+enum class DeviceLinkState : uint8_t {
+    kUnknown     = 0,  ///< Not yet seen a VERSION announce.
+    kNormalReady = 1,  ///< Daemon sent FUNCTION_LINK_STATE{kNormalReadyMode}.
+    kDegraded    = 2,  ///< No traffic for >300 s; reset in progress.
+};
 
 /// Uniquely identifies a device on the PHAST bus.
 struct DeviceKey {
@@ -35,6 +44,17 @@ struct DeviceEntry {
     DeviceKey       key{};
     PhastDeviceType type{PhastDeviceType::kInvalid};
     bool            online{true};
+
+    // Link-state tracking (added for per-device connectivity monitoring).
+    DeviceLinkState link_state{DeviceLinkState::kUnknown};
+
+    /// Time of the most recent inbound application event from this device.
+    /// Initialised to the epoch (zero); set on every HandleReceivedMessage hit.
+    std::chrono::steady_clock::time_point last_event_at{};
+
+    /// Time when the daemon last sent FUNCTION_LINK_STATE{kNormalReadyMode}
+    /// to this device.  Used to detect stale links.
+    std::chrono::steady_clock::time_point normal_ready_sent_at{};
 };
 
 } // namespace panja
@@ -108,6 +128,20 @@ public:
     /// std::nullopt if none.  Useful for non-Version SendMessage events where
     /// only the routing subnet is known.
     std::optional<std::uint8_t> LookupNodeBySubnet(std::uint8_t subnet) const;
+
+    // -----------------------------------------------------------------------
+    // Link-state helpers
+    // -----------------------------------------------------------------------
+
+    /// Update the link_state and normal_ready_sent_at of a known device.
+    /// Does nothing if the key is not found.
+    void SetLinkState(DeviceKey key, DeviceLinkState state,
+                      std::chrono::steady_clock::time_point at);
+
+    /// Record the time of the most recent inbound application event.
+    /// Does nothing if the key is not found.
+    void UpdateLastEventAt(DeviceKey key,
+                           std::chrono::steady_clock::time_point at);
 
 private:
     std::unordered_map<DeviceKey, DeviceEntry> entries_;

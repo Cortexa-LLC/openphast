@@ -27,6 +27,9 @@ constexpr std::string_view kData       = "data";
 constexpr std::string_view kSeq        = "seq";
 constexpr std::string_view kOk         = "ok";
 constexpr std::string_view kSubnet     = "subnet";
+constexpr std::string_view kLinkState  = "link_state";
+constexpr std::string_view kAction     = "action";
+constexpr std::string_view kLines      = "lines";
 }  // namespace kFieldName
 
 namespace kTypeStr {
@@ -53,13 +56,35 @@ static std::string SerializeData(const std::vector<uint8_t>& data) {
     return out;
 }
 
+static std::string SerializeStringArray(const std::vector<std::string>& strs) {
+    std::string out{"["};
+    for (size_t i = 0; i < strs.size(); ++i) {
+        if (i > 0) {
+            out += ',';
+        }
+        out += '"';
+        for (char c : strs[i]) {
+            if (c == '"') {
+                out += "\\\"";
+            } else if (c == '\\') {
+                out += "\\\\";
+            } else {
+                out += c;
+            }
+        }
+        out += '"';
+    }
+    out += ']';
+    return out;
+}
+
 // Serialize helpers use constexpr field/type name constants (defined below
 // the class section) — forward declarations satisfy the compiler here.
 // The constants are defined in the anonymous namespace later in this TU.
 
 // Build the common device-message JSON prefix shared by event and command.
 static std::string SerializeDeviceMsg(std::string_view type_str, const Message& msg) {
-    return std::string{"{\""}
+    std::string out = std::string{"{\""}
         + std::string{kFieldName::kType} + "\":\""
         + std::string{type_str} + "\",\""
         + std::string{kFieldName::kDeviceType} + "\":"
@@ -69,8 +94,15 @@ static std::string SerializeDeviceMsg(std::string_view type_str, const Message& 
         + std::string{kFieldName::kFunction} + "\":"
         + std::to_string(msg.function) + ",\""
         + std::string{kFieldName::kData} + "\":"
-        + SerializeData(msg.data)
-        + '}';
+        + SerializeData(msg.data);
+    if (!msg.lines.empty()) {
+        out += ",\"";
+        out += std::string{kFieldName::kLines};
+        out += "\":";
+        out += SerializeStringArray(msg.lines);
+    }
+    out += '}';
+    return out;
 }
 
 std::string Serialize(const Message& msg) {
@@ -105,7 +137,9 @@ std::string Serialize(const Message& msg) {
                 + std::string{kFieldName::kSubnet} + "\":"
                 + std::to_string(msg.subnet) + ",\""
                 + std::string{kFieldName::kNodeId} + "\":"
-                + std::to_string(msg.node_id)
+                + std::to_string(msg.node_id) + ",\""
+                + std::string{kFieldName::kLinkState} + "\":"
+                + std::to_string(msg.link_state)
                 + '}';
 
         default:
@@ -233,6 +267,35 @@ protected:
                 return false;
             }
             out.push_back(static_cast<uint8_t>(v));
+            SkipWs();
+            if (Peek() == ']') {
+                Advance();
+                return true;
+            }
+            if (!Expect(',')) {
+                return false;
+            }
+        }
+        return false;  // unterminated array
+    }
+
+    bool ParseStringArray(std::vector<std::string>& out) {
+        if (!Expect('[')) {
+            return false;
+        }
+        out.clear();
+        SkipWs();
+        if (Peek() == ']') {
+            Advance();
+            return true;  // empty array
+        }
+        while (pos_ < src_.size()) {
+            SkipWs();
+            std::string s;
+            if (!ParseString(s)) {
+                return false;
+            }
+            out.push_back(std::move(s));
             SkipWs();
             if (Peek() == ']') {
                 Advance();
@@ -437,6 +500,15 @@ private:
         if (key == kFieldName::kSubnet) {
             return ParseFieldUInt8(out.subnet);
         }
+        if (key == kFieldName::kLinkState) {
+            return ParseFieldUInt8(out.link_state);
+        }
+        if (key == kFieldName::kAction) {
+            return ParseString(out.action);
+        }
+        if (key == kFieldName::kLines) {
+            return ParseStringArray(out.lines);
+        }
         return SkipValue();  // unknown key — skip
     }
 };
@@ -484,7 +556,7 @@ std::optional<Message> Deserialize(std::string_view line) {
 
     // Validate required fields per message type
     bool is_device_msg = (msg.type == MessageType::kEvent)
-                      || (msg.type == MessageType::kCommand);
+                      || (msg.type == MessageType::kCommand && msg.action.empty());
     if (is_device_msg && !HasRequiredEventFields(line)) {
         return std::nullopt;
     }

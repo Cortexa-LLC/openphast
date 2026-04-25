@@ -177,6 +177,12 @@ public:
     /// Only valid once the port has reached the Initialized state.
     void SendCommand(const Message& msg);
 
+    /// Unicast FUNCTION_LINK_STATE{kNotLinked} to (subnet, node).
+    /// Causes the device to drop its link and re-announce via FUNCTION_VERSION,
+    /// which will result in the daemon sending FUNCTION_LINK_STATE{kNormalReady}
+    /// again — effectively a soft-reset of the link for one device.
+    void ResetDevice(std::uint8_t subnet, std::uint8_t node);
+
     // -----------------------------------------------------------------------
     // Packet builders (public for test access)
     // -----------------------------------------------------------------------
@@ -231,20 +237,13 @@ private:
     /// Management packets (kVersion) register the device and emit kAnnounce.
     /// Application packets dispatch to DispatchDeviceEvent via registry lookup.
     void HandleReceivedMessage(std::span<const std::uint8_t> body);
+    void HandleSentMessage(std::span<const std::uint8_t> body);
 
     /// Dispatch on device type and function code; populate and fire the callback.
     void DispatchDeviceEvent(std::uint8_t device_type,
                              std::uint32_t node_id,
                              std::span<const std::uint8_t> phast_data);
 
-    /// Build the FC=0x03 PHAST command payload for RL8/AS16/MLC commands.
-    /// Returns the wrapped bytes: [subnet][node][0x00][attr][0x00][flags][msg_id][data...].
-    /// Returns empty vector if device_type/function combination is not recognised.
-    static std::vector<std::uint8_t> BuildPhastCommand(std::uint8_t  device_type,
-                                                       std::uint8_t  function,
-                                                       std::uint8_t  subnet,
-                                                       std::uint32_t node_id,
-                                                       std::span<const std::uint8_t> data);
 
     std::uint16_t NextSequence();
 

@@ -5,9 +5,12 @@
 
 #include "panja/device_registry.h"
 
+#include <chrono>
+
 #include <gtest/gtest.h>
 
 using namespace panja;
+using Clock = std::chrono::steady_clock;
 
 // ---------------------------------------------------------------------------
 // Fixture
@@ -140,4 +143,56 @@ TEST_F(DeviceRegistryTest, LargeNumberOfEntries) {
     EXPECT_TRUE(registry.Find({1, 1}).has_value());
     EXPECT_TRUE(registry.Find({10, 20}).has_value());
     EXPECT_EQ(registry.Find({11, 1}), std::nullopt);
+}
+
+// ---------------------------------------------------------------------------
+// LinkState helpers
+// ---------------------------------------------------------------------------
+
+TEST_F(DeviceRegistryTest, DefaultLinkStateIsUnknown) {
+    registry.Upsert({{1, 2}, PhastDeviceType::kIMS, true});
+    auto found = registry.Find({1, 2});
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->link_state, DeviceLinkState::kUnknown);
+}
+
+TEST_F(DeviceRegistryTest, SetLinkStateUpdatesEntry) {
+    registry.Upsert({{1, 2}, PhastDeviceType::kIMS, true});
+    const auto now = Clock::now();
+    registry.SetLinkState({1, 2}, DeviceLinkState::kNormalReady, now);
+
+    auto found = registry.Find({1, 2});
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->link_state, DeviceLinkState::kNormalReady);
+    EXPECT_EQ(found->normal_ready_sent_at, now);
+}
+
+TEST_F(DeviceRegistryTest, SetLinkStateOnUnknownKeyIsNoOp) {
+    EXPECT_NO_THROW(registry.SetLinkState({99, 99}, DeviceLinkState::kNormalReady,
+                                          Clock::now()));
+    EXPECT_EQ(registry.Find({99, 99}), std::nullopt);
+}
+
+TEST_F(DeviceRegistryTest, UpdateLastEventAtUpdatesEntry) {
+    registry.Upsert({{3, 4}, PhastDeviceType::kTCC, true});
+    const auto now = Clock::now();
+    registry.UpdateLastEventAt({3, 4}, now);
+
+    auto found = registry.Find({3, 4});
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->last_event_at, now);
+}
+
+TEST_F(DeviceRegistryTest, UpdateLastEventAtOnUnknownKeyIsNoOp) {
+    EXPECT_NO_THROW(registry.UpdateLastEventAt({99, 99}, Clock::now()));
+}
+
+TEST_F(DeviceRegistryTest, SetLinkStateToDegraded) {
+    registry.Upsert({{2, 5}, PhastDeviceType::kAMP8, true});
+    registry.SetLinkState({2, 5}, DeviceLinkState::kNormalReady, Clock::now());
+    registry.SetLinkState({2, 5}, DeviceLinkState::kDegraded, Clock::now());
+
+    auto found = registry.Find({2, 5});
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->link_state, DeviceLinkState::kDegraded);
 }

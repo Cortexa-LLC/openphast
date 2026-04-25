@@ -7,6 +7,7 @@
 
 #include "panja/constants.h"
 #include "panja/device_types.h"
+#include "panja/device_registry.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -108,6 +109,30 @@ void IpxPort::Tick(std::chrono::steady_clock::time_point now) {
             SendHeartbeat();
             last_heartbeat_at_ = now;
         }
+
+        // --- Stale-device auto-recovery ---
+        // Any NormalReady device whose last_event_at is more than 300 s ago
+        // is considered unresponsive and gets a reset (unicast kNotLinked).
+        using Seconds = std::chrono::seconds;
+        constexpr auto kStaleThreshold = Seconds{300};
+        const auto epoch = std::chrono::steady_clock::time_point{};  // zero
+        for (const auto& entry : registry_->All()) {
+            if (entry.link_state != DeviceLinkState::kNormalReady) {
+                continue;
+            }
+            if (entry.last_event_at == epoch) {
+                continue;  // Never received any event — newly announced, skip.
+            }
+            auto idle = std::chrono::duration_cast<Seconds>(now - entry.last_event_at);
+            if (idle >= kStaleThreshold) {
+                std::cerr << "[ipx_port] Stale device s="
+                          << static_cast<int>(entry.key.subnet)
+                          << " n=" << static_cast<int>(entry.key.node)
+                          << " idle=" << idle.count() << "s — resetting\n";
+                ResetDevice(entry.key.subnet, entry.key.node);
+            }
+        }
+
         break;
     }
     }
@@ -129,14 +154,20 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
     const std::size_t body_offset = sizeof(PacketHeader);
     const auto body = payload.subspan(body_offset);
 
-    // If the MCU sends kMcuAck while we are still in Broadcasting state it means
-    // the MCU is already active on the network (e.g., connected to Landmark).
-    // Synthesise MCU presence: extract MAC from OriginAddress, enter Linking state,
-    // and send LINK_RESET.  The next kMcuAck (either a specific response to our
-    // LINK_RESET or the MCU's periodic heartbeat) will cause HandleAckMessage to
-    // send NOT_LINKED and transition to Initialized.
-    if (ptype == PacketType::kMcuAck && state_ == PortState::Broadcasting) {
-        // Only act when the packet is from an external source (not our own MAC).
+    // Detect MCU while in Broadcasting state.  Two trigger cases:
+    //
+    //  kMcuPresent — MCU replies to our CLIENT_PRESENT.  Sometimes arrives with
+    //                a short body (< 8 bytes) when Landmark is not running and the
+    //                MCU has not yet assigned a full link record.  Use OriginAddress
+    //                for the MAC rather than relying on the body length.
+    //
+    //  kMcuAck     — MCU sends periodic heartbeat broadcasts even when linked to
+    //                another client (e.g. Landmark).  This is the only way to detect
+    //                the MCU when it suppresses MCU_PRESENT for already-linked clients.
+    //
+    // In both cases: extract MAC from OriginAddress, enter Linking, send LINK_RESET.
+    if (state_ == PortState::Broadcasting &&
+        (ptype == PacketType::kMcuPresent || ptype == PacketType::kMcuAck)) {
         const bool from_self =
             hdr->OriginAddress.id[0] == host_mac_[0] &&
             hdr->OriginAddress.id[1] == host_mac_[1] &&
@@ -147,9 +178,13 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
         if (!from_self) {
             std::ranges::copy(hdr->OriginAddress.id, mcu_address_.begin());
             mcu_port_ = kPanjaPort;
-            std::cerr << "[ipx_port] MCU detected via kMcuAck in Broadcasting → "
-                         "Linking; sending LINK_RESET\n";
+            std::cerr << "[ipx_port] MCU detected via "
+                      << (ptype == PacketType::kMcuPresent ? "kMcuPresent" : "kMcuAck")
+                      << " in Broadcasting → Linking; sending LINK_RESET\n";
             state_ = PortState::Linking;
+            if (ptype == PacketType::kMcuPresent) {
+                SendMcuAck();  // Acknowledge the MCU_PRESENT as normal handshake requires.
+            }
             SendLinkReset();
             return;
         }
@@ -171,6 +206,12 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
         if (body.size() >= 2 && body[1] == kPhastDomain) {
             HandleReceivedMessage(body);
         }
+        // PacketSendMessage (MCU→device, captured via promiscuous mode):
+        // Domain byte is at body[2]; body[1] is MessageLength (not Domain).
+        // Only handle when event_callback_ is set (promiscuous capture path).
+        else if (body.size() >= 3 && body[2] == kPhastDomain && body[1] != kPhastDomain) {
+            HandleSentMessage(body);
+        }
         break;
     default:
         std::cerr << "[ipx_port] RX unhandled PacketType=0x"
@@ -186,8 +227,8 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
 
 void IpxPort::HandleMcuPresent(std::span<const std::uint8_t> body) {
     if (body.size() < sizeof(PacketMcuPresent)) {
-        std::cerr << "[ipx_port] MCU_PRESENT body too small: " << body.size()
-                  << " < " << sizeof(PacketMcuPresent) << "\n";
+        // Short MCU_PRESENT (< 8 bytes) is a periodic MCU broadcast; silently ignore
+        // in non-Broadcasting states — the bypass in OnReceive already handles it.
         return;
     }
 
@@ -399,7 +440,10 @@ std::vector<std::uint8_t> IpxPort::BuildLinkStateNotLinked() const {
         sizeof(PhastLinkPacket) + (has_node ? 1U : 0U) +
         sizeof(PhastSimplePacket) + sizeof(FunctionLinkState);
     send->Priority      = kDefaultPriority;
-    send->MessageLength = static_cast<std::uint8_t>(msg_body);
+    // MCU counts MessageLength starting from the MessageLength byte itself
+    // (not from Priority), so: MessageLength = (sizeof(PSM) − 1) + body.
+    send->MessageLength = static_cast<std::uint8_t>(
+        (sizeof(PacketSendMessage) - 1U) + msg_body);
     send->Domain        = kPhastDomain;
 
     auto* link = reinterpret_cast<PhastLinkPacket*>(
@@ -413,7 +457,10 @@ std::vector<std::uint8_t> IpxPort::BuildLinkStateNotLinked() const {
         pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage) +
         sizeof(PhastLinkPacket));
     phast->Flags        = kPhastPacketFlagManagement;
+    // Broadcast has no Node byte, so MCU counts from PhastLinkPacket.Subnet
+    // (sizeof(PhastLinkPacket) − 2 = just the Subnet byte) through end.
     phast->Length       = static_cast<std::uint8_t>(
+        (sizeof(PhastLinkPacket) - 2U) +
         sizeof(PhastSimplePacket) + sizeof(FunctionLinkState));
     phast->PacketNumber = 0;
     phast->Priority     = kDefaultPriority;
@@ -457,7 +504,10 @@ std::vector<std::uint8_t> IpxPort::BuildLinkStateNormalReady(
         sizeof(PhastLinkPacket) + (has_node ? 1U : 0U) +
         sizeof(PhastSimplePacket) + sizeof(FunctionLinkState);
     send->Priority      = kDefaultPriority;
-    send->MessageLength = static_cast<std::uint8_t>(msg_body);
+    // MCU counts MessageLength starting from the MessageLength byte itself
+    // (not from Priority), so: MessageLength = (sizeof(PSM) − 1) + body.
+    send->MessageLength = static_cast<std::uint8_t>(
+        (sizeof(PacketSendMessage) - 1U) + msg_body);
     send->Domain        = kPhastDomain;
 
     auto* link = reinterpret_cast<PhastLinkPacket*>(
@@ -577,6 +627,20 @@ static bool ExtractRlPayload(std::uint8_t                      fn,
     return true;
 }
 
+/// Extract IN7 contact-state payload for FunctionCodeIN7::kContactState.
+static bool ExtractIn7Payload(std::uint8_t                      fn,
+                               std::span<const std::uint8_t>    payload,
+                               std::vector<std::uint8_t>&       out) {
+    if (fn != static_cast<std::uint8_t>(FunctionCodeIN7::kContactState)) {
+        return false;
+    }
+    if (payload.size() < sizeof(FunctionIN7ContactState)) {
+        return false;
+    }
+    out.assign(payload.begin(), payload.begin() + sizeof(FunctionIN7ContactState));
+    return true;
+}
+
 /// Extract IMS/DMS key-state payload for FunctionCodeIMS::kKeyState.
 static bool ExtractImsPayload(std::uint8_t                      fn,
                                std::span<const std::uint8_t>    payload,
@@ -629,6 +693,23 @@ static bool ExtractMlcPayload(std::uint8_t                    fn,
     return false;
 }
 
+/// Extract Apex Destiny 6100 serial-data payload for FunctionCodeApex6100::kSerialData.
+/// The MCU wraps raw RS-232 bytes from the panel in a PHAST application packet.
+/// Payload format: [0x00][20-char Contact ID ASCII][CR][LF] = 23 bytes minimum.
+static bool ExtractApex6100Payload(std::uint8_t                      fn,
+                                    std::span<const std::uint8_t>    payload,
+                                    std::vector<std::uint8_t>&       out) {
+    if (fn != static_cast<std::uint8_t>(FunctionCodeApex6100::kSerialData)) {
+        return false;
+    }
+    constexpr std::size_t kMinPayload = 23U;  // 0x00 + 20 ASCII chars + CR + LF
+    if (payload.size() < kMinPayload) {
+        return false;
+    }
+    out.assign(payload.begin(), payload.begin() + kMinPayload);
+    return true;
+}
+
 /// Attempt to extract a typed payload for the given device_type.
 /// Returns true if a recognised (device_type, fn) pair matched and the
 /// payload was large enough.  Returns false to indicate fall-through to
@@ -641,6 +722,9 @@ static bool TryExtractTypedPayload(std::uint8_t                   device_type,
         device_type == kWireDeviceType::kRL6) {
         return ExtractRlPayload(fn, payload, out);
     }
+    if (device_type == kWireDeviceType::kIN7) {
+        return ExtractIn7Payload(fn, payload, out);
+    }
     if (device_type == kWireDeviceType::kIMS ||
         device_type == kWireDeviceType::kDMS) {
         return ExtractImsPayload(fn, payload, out);
@@ -651,6 +735,9 @@ static bool TryExtractTypedPayload(std::uint8_t                   device_type,
     }
     if (device_type == kWireDeviceType::kMLC) {
         return ExtractMlcPayload(fn, payload, out);
+    }
+    if (device_type == kWireDeviceType::kApex6100Panel) {
+        return ExtractApex6100Payload(fn, payload, out);
     }
     return false;  // Unknown device type — use raw-event path.
 }
@@ -681,6 +768,141 @@ void IpxPort::DispatchDeviceEvent(std::uint8_t                      device_type,
     // Unknown device type or known device type with unrecognised function —
     // pass through the raw event so higher layers can observe all packets.
     msg.data.assign(payload.begin(), payload.end());
+    event_callback_(msg);
+}
+
+// ---------------------------------------------------------------------------
+// ParseDisplayLines — decode IMS/DMS kDisplayInformation payload into text lines.
+//
+// DMS payload per line: [font_byte][justify_byte][text_chars...][0x0a]
+// IMS payload per line: [justify_byte][text_chars...][0x0a]
+// Payload ends with [0x00] (EOT).
+// ---------------------------------------------------------------------------
+
+static std::vector<std::string> ParseDisplayLines(
+    const std::uint8_t* payload, std::size_t length, bool is_dms)
+{
+    std::vector<std::string> lines;
+    std::string current;
+
+    // Each line starts with one (IMS) or two (DMS) header bytes to skip,
+    // followed by printable text bytes, terminated by 0x0a (newline).
+    // The payload ends with 0x00 (EOT).
+    int header_bytes_remaining = is_dms ? 2 : 1;
+
+    for (std::size_t i = 0; i < length; ++i) {
+        const std::uint8_t b = payload[i];
+        if (b == 0x00U) {
+            // EOT — flush any remaining text.
+            if (!current.empty()) {
+                lines.push_back(current);
+            }
+            break;
+        }
+        if (header_bytes_remaining > 0) {
+            // Skip per-line header byte (font for DMS, justify for both).
+            --header_bytes_remaining;
+        } else if (b == 0x0aU) {
+            // End of line.
+            lines.push_back(current);
+            current.clear();
+            header_bytes_remaining = is_dms ? 2 : 1;
+        } else {
+            current += static_cast<char>(b);
+        }
+    }
+
+    return lines;
+}
+
+// ---------------------------------------------------------------------------
+// HandleSentMessage — outbound kLink packet captured in promiscuous mode.
+//
+// Body layout (PacketSendMessage format):
+//   PacketSendMessage (3): [Priority][MessageLength][Domain=0x1e]
+//   PhastLinkPacket (3):   [Type][Service][Subnet]
+//   Node (1):              [Node]
+//   PhastSimplePacket (5): [Flags][Length][PacketNumber][Priority][FunctionCode]
+//   payload bytes...
+//
+// We detect kDisplayInformation (FC=0x06) and kFillScreen (FC=0x09) for
+// IMS and DMS device types identified via the device registry.
+// ---------------------------------------------------------------------------
+
+void IpxPort::HandleSentMessage(std::span<const std::uint8_t> body) {
+    // Body starts with PacketSendMessage (3 bytes).
+    constexpr std::size_t kSendMsgSize = sizeof(PacketSendMessage);
+    constexpr std::size_t kLinkPktSize = sizeof(PhastLinkPacket);
+    constexpr std::size_t kNodeSize    = 1U;
+    constexpr std::size_t kPhastSize   = sizeof(PhastSimplePacket);
+    constexpr std::size_t kMinBodySize =
+        kSendMsgSize + kLinkPktSize + kNodeSize + kPhastSize;
+
+    if (body.size() < kMinBodySize) {
+        return;
+    }
+
+    std::size_t off = kSendMsgSize;
+    const auto* link = reinterpret_cast<const PhastLinkPacket*>(body.data() + off);
+    off += kLinkPktSize;
+
+    // Extract target subnet and node.
+    const std::uint8_t subnet = link->Subnet;
+    const std::uint8_t node   = body[off];
+    off += kNodeSize;
+
+    // Look up the device in the registry to get its type.
+    if (!registry_) {
+        return;
+    }
+    const auto entry = registry_->Find(DeviceKey{subnet, node});
+    if (!entry.has_value()) {
+        return;  // Unknown device — nothing to dispatch.
+    }
+
+    const std::uint8_t device_type = static_cast<std::uint8_t>(entry->type);
+    if (device_type != kWireDeviceType::kIMS &&
+        device_type != kWireDeviceType::kDMS) {
+        return;  // Only handle display packets for IMS/DMS.
+    }
+
+    if (body.size() < off + kPhastSize) {
+        return;
+    }
+    const auto* phast = reinterpret_cast<const PhastSimplePacket*>(body.data() + off);
+    const std::uint8_t fn = phast->FunctionCode;
+    off += kPhastSize;
+
+    const bool is_display_info =
+        fn == static_cast<std::uint8_t>(FunctionCodeDMS::kDisplayInformation);
+    const bool is_fill_screen =
+        fn == static_cast<std::uint8_t>(FunctionCodeDMS::kFillScreen);
+
+    if (!is_display_info && !is_fill_screen) {
+        return;  // Not a display update packet.
+    }
+
+    if (!event_callback_) {
+        return;
+    }
+
+    Message msg;
+    msg.type        = MessageType::kEvent;
+    msg.device_type = device_type;
+    msg.node_id     = static_cast<std::uint32_t>(node);
+    msg.function    = fn;
+
+    if (is_fill_screen) {
+        // kFillScreen clears the display — emit event with empty lines array.
+        msg.lines = {};
+    } else {
+        // kDisplayInformation — parse text lines from payload.
+        const auto* payload_ptr = body.data() + off;
+        const std::size_t payload_len = body.size() - off;
+        const bool is_dms = (device_type == kWireDeviceType::kDMS);
+        msg.lines = ParseDisplayLines(payload_ptr, payload_len, is_dms);
+    }
+
     event_callback_(msg);
 }
 
@@ -729,10 +951,18 @@ void IpxPort::HandleReceivedMessage(std::span<const std::uint8_t> body) {
             // Use subnet/node from PacketReceivedMessage — fv->Subnet and fv->Node
             // are device-type constants, not network addresses.
             registry_->RegisterDevice(fv->DeviceType, subnet, node);
+            std::cerr << "[ipx_port] VERSION: type=" << static_cast<int>(fv->DeviceType)
+                      << " s=" << static_cast<int>(subnet)
+                      << " n=" << static_cast<int>(node) << "\n";
 
             // Tell the device to enter normal ready mode.  Per PanjaDriver,
             // this is sent unicast (SUBNET_NODE) after each VERSION announce.
             SendLinkStateNormalReady(subnet, node);
+
+            // Update link state to NormalReady and record timestamp.
+            const auto now = std::chrono::steady_clock::now();
+            registry_->SetLinkState(DeviceKey{subnet, node},
+                                    DeviceLinkState::kNormalReady, now);
 
             // Emit the announce message to Home Assistant.
             if (event_callback_) {
@@ -741,6 +971,7 @@ void IpxPort::HandleReceivedMessage(std::span<const std::uint8_t> body) {
                 ann.device_type = fv->DeviceType;
                 ann.subnet      = subnet;
                 ann.node_id     = node;
+                ann.link_state  = static_cast<uint8_t>(DeviceLinkState::kNormalReady);
                 event_callback_(ann);
             }
         }
@@ -751,6 +982,10 @@ void IpxPort::HandleReceivedMessage(std::span<const std::uint8_t> body) {
     if (!event_callback_) {
         return;
     }
+
+    // Update last_event_at — any inbound application packet counts as activity.
+    registry_->UpdateLastEventAt(DeviceKey{subnet, node},
+                                 std::chrono::steady_clock::now());
 
     // Resolve device type from the registry using (subnet, node).
     const auto entry = registry_->Find(DeviceKey{subnet, node});
@@ -764,70 +999,20 @@ void IpxPort::HandleReceivedMessage(std::span<const std::uint8_t> body) {
 }
 
 // ---------------------------------------------------------------------------
-// BuildPhastCommand — construct the FC=0x03 PHAST payload wrapper
-//
-// Capture-confirmed wire format for LM→MCU control commands:
-//   [subnet][node][0x00][attr][0x00][flags][msg_id][device_data...]
-//
-// Device-type dispatch table:
-//   RL8  SetRelays:    FC=attr=0x05, flags=0x85, msg_id=0x01, data=[bitmask]
-//   AS16 SwitchInput:  FC=attr=0x06, flags=0xc5, msg_id=0x01, data=[out,in]
-//   MLC  GoToLevel:    FC=attr=0x05, flags=0x85, msg_id=0x06,
-//                      data=[level,0x01,0x01,0x00,0x00,0x00,0x00]
-// ---------------------------------------------------------------------------
-
-std::vector<std::uint8_t> IpxPort::BuildPhastCommand(
-    std::uint8_t                   device_type,
-    std::uint8_t                   function,
-    std::uint8_t                   subnet,
-    std::uint32_t                  node_id,
-    std::span<const std::uint8_t>  data)
-{
-    const auto node8 = static_cast<std::uint8_t>(node_id & 0xFFU);
-
-    std::uint8_t attr    = 0;
-    std::uint8_t flags   = 0;
-    std::uint8_t msg_id  = 0;
-
-    if (device_type == kWireDeviceType::kRL8) {
-        // RL8 SetRelays
-        attr   = 0x05;
-        flags  = 0x85;
-        msg_id = 0x01;
-    } else if (device_type == kWireDeviceType::kAS16 ||
-               device_type == kWireDeviceType::kAS8) {
-        // AS16 / AS8 SwitchInput
-        attr   = 0x06;
-        flags  = 0xc5;
-        msg_id = 0x01;
-    } else if (device_type == kWireDeviceType::kMLC) {
-        // MLC GoToLevel
-        attr   = 0x05;
-        flags  = 0x85;
-        msg_id = 0x06;
-    } else {
-        // Unrecognised device type — pass data through without wrapper.
-        return {};
-    }
-
-    (void)function;  // attr encodes the command; function is informational here.
-
-    // Header: [subnet][node][0x00][attr][0x00][flags][msg_id]
-    std::vector<std::uint8_t> out;
-    out.reserve(7U + data.size());
-    out.push_back(subnet);
-    out.push_back(node8);
-    out.push_back(0x00U);
-    out.push_back(attr);
-    out.push_back(0x00U);
-    out.push_back(flags);
-    out.push_back(msg_id);
-    out.insert(out.end(), data.begin(), data.end());
-    return out;
-}
-
-// ---------------------------------------------------------------------------
 // SendCommand — forward a kCommand message from HA to the MCU
+//
+// Correct PHAST unicast wire format (per PanjaDriver::SendFunctionPacket):
+//   PacketHeader(14) + PacketSendMessage(3) + PhastLinkPacket(3) + Node(1) +
+//   PhastSimplePacket(5) + data
+//
+// Key fields (confirmed from docs/panja/mlc 1.md capture and Premise driver):
+//   PhastLinkPacket.Type    = kSubnetNode   (0x01) — unicast with Node byte
+//   PhastLinkPacket.Service = kRequestResponse (0x03)
+//   PhastLinkPacket.Subnet  = msg.subnet    — actual device subnet
+//   Node byte               = msg.node_id
+//   PhastSimplePacket.Flags = 0             — application message (NOT management)
+//   PhastSimplePacket.FunctionCode = msg.function  — direct device FC
+//   Payload                 = msg.data      — device function struct bytes verbatim
 // ---------------------------------------------------------------------------
 
 void IpxPort::SendCommand(const Message& msg) {
@@ -838,39 +1023,15 @@ void IpxPort::SendCommand(const Message& msg) {
         return;  // Cannot send to MCU until the port is initialised.
     }
 
-    // For RL8/AS16/MLC commands, the on-wire function code is always 0x03
-    // (FC=0x03 attribute-write command) and the payload is wrapped in a
-    // capture-confirmed header.  For all other device types, msg.data is
-    // forwarded verbatim with msg.function as the FC.
-    const bool use_fc03 = (msg.device_type == kWireDeviceType::kRL8  ||
-                           msg.device_type == kWireDeviceType::kAS16 ||
-                           msg.device_type == kWireDeviceType::kAS8  ||
-                           msg.device_type == kWireDeviceType::kMLC);
+    const std::size_t data_len = msg.data.size();
 
-    std::vector<std::uint8_t> payload_bytes;
-    std::uint8_t wire_fc = msg.function;
-
-    if (use_fc03) {
-        payload_bytes = BuildPhastCommand(
-            msg.device_type, msg.function,
-            msg.subnet, msg.node_id,
-            std::span<const std::uint8_t>(msg.data));
-        wire_fc = 0x03U;
-        if (payload_bytes.empty()) {
-            return;  // BuildPhastCommand returned empty — unrecognised type.
-        }
-    } else {
-        payload_bytes.assign(msg.data.begin(), msg.data.end());
-    }
-
-    // Packet layout:
-    //   PacketHeader (12) + PacketSendMessage (3) + PhastLinkPacket (3) +
-    //   PhastSimplePacket (5) + payload
-    const std::size_t data_len = payload_bytes.size();
+    // Packet layout: PacketHeader + PacketSendMessage + PhastLinkPacket +
+    //                Node(1) + PhastSimplePacket + data
     const std::size_t total =
         sizeof(PacketHeader) +
         sizeof(PacketSendMessage) +
         sizeof(PhastLinkPacket) +
+        1U +  // Node byte (required when Type=kSubnetNode)
         sizeof(PhastSimplePacket) +
         data_len;
 
@@ -889,41 +1050,71 @@ void IpxPort::SendCommand(const Message& msg) {
     // ---- PacketSendMessage ----
     auto* send = reinterpret_cast<PacketSendMessage*>(
         pkt.data() + sizeof(PacketHeader));
-    send->Priority      = kDefaultPriority;
+    send->Priority = kDefaultPriority;
+    // MessageLength counts from MessageLength byte through end of packet.
     send->MessageLength = static_cast<std::uint8_t>(
-        sizeof(PhastLinkPacket) + sizeof(PhastSimplePacket) + data_len);
+        (sizeof(PacketSendMessage) - 1U) +
+        sizeof(PhastLinkPacket) + 1U +
+        sizeof(PhastSimplePacket) + data_len);
     send->Domain = kPhastDomain;
 
-    // ---- PhastLinkPacket — subnet = device_type routing key ----
+    // ---- PhastLinkPacket ----
     auto* link = reinterpret_cast<PhastLinkPacket*>(
         pkt.data() + sizeof(PacketHeader) + sizeof(PacketSendMessage));
-    link->Type    = 0;                // Subnet/Node addressing.
-    link->Service = static_cast<std::uint8_t>(
-        PhastLinkMessageService::kUnacknowledged);
-    link->Subnet  = msg.device_type;
+    link->Type    = static_cast<std::uint8_t>(PhastLinkMessageType::kSubnetNode);
+    link->Service = static_cast<std::uint8_t>(PhastLinkMessageService::kRequestResponse);
+    link->Subnet  = msg.subnet;
+
+    // ---- Node byte (follows PhastLinkPacket when Type=kSubnetNode) ----
+    const std::size_t node_offset =
+        sizeof(PacketHeader) + sizeof(PacketSendMessage) + sizeof(PhastLinkPacket);
+    pkt[node_offset] = static_cast<std::uint8_t>(msg.node_id & 0xFFU);
 
     // ---- PhastSimplePacket ----
     auto* phast = reinterpret_cast<PhastSimplePacket*>(
-        pkt.data() + sizeof(PacketHeader) +
-        sizeof(PacketSendMessage) + sizeof(PhastLinkPacket));
-    phast->Flags        = kPhastPacketFlagManagement;
-    phast->Length       = static_cast<std::uint8_t>(
-        sizeof(PhastSimplePacket) + data_len);
+        pkt.data() + node_offset + 1U);
+    phast->Flags        = 0;  // Application message — NOT management
+    phast->Length       = static_cast<std::uint8_t>(sizeof(PhastSimplePacket) + data_len);
     phast->PacketNumber = 0;
     phast->Priority     = kDefaultPriority;
-    phast->FunctionCode = wire_fc;
+    phast->FunctionCode = msg.function;  // Direct device function code
 
     // ---- Payload ----
     if (data_len > 0) {
-        std::ranges::copy(payload_bytes,
-                          pkt.begin() +
-                              static_cast<std::ptrdiff_t>(
-                                  sizeof(PacketHeader) +
-                                  sizeof(PacketSendMessage) +
-                                  sizeof(PhastLinkPacket) +
-                                  sizeof(PhastSimplePacket)));
+        std::ranges::copy(msg.data,
+                          pkt.begin() + static_cast<std::ptrdiff_t>(
+                              node_offset + 1U + sizeof(PhastSimplePacket)));
     }
 
     socket_->Send(pkt);
 }
+
+// ---------------------------------------------------------------------------
+// ResetDevice — unicast kNotLinked to one device to trigger re-announce
+// ---------------------------------------------------------------------------
+
+void IpxPort::ResetDevice(std::uint8_t subnet, std::uint8_t node) {
+    if (state_ != PortState::Initialized) {
+        return;  // Cannot reset a device until the port is initialised.
+    }
+
+    // Mark the device as Degraded while we wait for the re-announce cycle.
+    registry_->SetLinkState(DeviceKey{subnet, node},
+                            DeviceLinkState::kDegraded,
+                            std::chrono::steady_clock::now());
+
+    auto pkt = BuildLinkStateNormalReady(subnet, node);
+    // Overwrite the LinkState field to kNotLinked (== 0x00) so the device
+    // drops its link and re-announces via FUNCTION_VERSION.
+    constexpr std::size_t kLinkStateOffset =
+        sizeof(PacketHeader) + sizeof(PacketSendMessage) +
+        sizeof(PhastLinkPacket) + 1U +  // Node byte
+        sizeof(PhastSimplePacket) +
+        offsetof(FunctionLinkState, LinkState);
+    if (kLinkStateOffset < pkt.size()) {
+        pkt[kLinkStateOffset] = static_cast<std::uint8_t>(LinkState::kNotLinked);
+    }
+    socket_->Send(pkt);
+}
+
 } // namespace panja

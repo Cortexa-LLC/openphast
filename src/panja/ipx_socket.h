@@ -4,10 +4,11 @@
 // panja/ipx_socket.h
 // AF_PACKET raw Ethernet I/O layer for the panja-bridge daemon.
 //
-// IpxSocket opens an AF_PACKET SOCK_RAW socket bound to ETH_P_IPX (0x8137)
-// on a named Ethernet interface.  It constructs and parses raw Ethernet frames
-// that carry standard IPX headers and PHAST payloads, allowing panja-bridge to
-// communicate with Panja MCUs on modern Linux kernels that have removed AF_IPX.
+// IpxSocket opens an AF_PACKET SOCK_RAW socket bound to ETH_P_802_3 (0x0001)
+// on a named Ethernet interface.  It constructs and parses raw 802.3 LLC frames
+// (DSAP=0xE0, SSAP=0xE0, Ctrl=0x03) carrying IPX headers and PHAST payloads,
+// allowing panja-bridge to communicate with Panja MCUs whose wire format is
+// 802.3 LLC rather than Ethernet II (EtherType 0x8137).
 //
 // Linux only — the AF_PACKET/SIOCGIFHWADDR/SIOCGIFINDEX APIs are not available
 // on macOS.  On non-Linux platforms the public interface is declared but every
@@ -19,7 +20,6 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string_view>
 
 #include "panja/ipx_frame.h"
@@ -46,7 +46,7 @@ public:
     // -----------------------------------------------------------------------
 
     /// Open an AF_PACKET SOCK_RAW socket on @p interface_name, bound to
-    /// ETH_P_IPX.  The socket is set to non-blocking mode.
+    /// ETH_P_802_3 (0x0001).  The socket is set to non-blocking mode.
     ///
     /// @param interface_name  Linux network interface name (e.g. "eth0").
     /// @param src_socket      IPX socket number to use as the source port
@@ -54,11 +54,19 @@ public:
     ///
     /// @throws std::runtime_error if the socket cannot be opened, or if the
     ///         interface cannot be found.
-    explicit IpxSocket(std::string_view interface_name, uint16_t src_socket);
+    /// @param promisc         If true, enable promiscuous mode (PACKET_MR_PROMISC)
+    ///                        so all frames on the segment are delivered, not just
+    ///                        those addressed to our MAC or broadcast.  Useful for
+    ///                        passive protocol inspection; off by default.
+    explicit IpxSocket(std::string_view interface_name, uint16_t src_socket,
+                       bool promisc = false);
 
-    /// Closes the underlying file descriptor.
-    // NOLINTNEXTLINE(performance-trivially-destructible) -- fd_ cleanup required on Linux
+    /// Closes the underlying file descriptor (Linux: also closes the AF_PACKET fd).
+#if defined(__linux__)
     ~IpxSocket();
+#else
+    ~IpxSocket() = default;
+#endif
 
     // Non-copyable, movable
     IpxSocket(const IpxSocket&)            = delete;

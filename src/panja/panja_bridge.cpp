@@ -20,7 +20,7 @@ namespace panja {
 // ---------------------------------------------------------------------------
 
 PanjaBridge::PanjaBridge(const BridgeConfig& config)
-    : socket_{config.iface, kPanjaPort}
+    : socket_{config.iface, kInstancePortStart, config.promisc}
     , adapter_{socket_}
     , registry_{}
     , port_{config.host_mac, &adapter_, &registry_}
@@ -112,13 +112,23 @@ void PanjaBridge::PollIpxSocket(int timeout_ms) {
 
 void PanjaBridge::OnTcpMessage(const Message& msg) {
     if (msg.type == MessageType::kCommand) {
-        // TODO: forward command to IpxPort::Send() once IpxPort exposes a
-        //       public SendMessage() method.  For now log and discard.
+        // --- reset_device action ---
+        if (msg.action == "reset_device") {
+            std::cerr << "[panja-bridge] kResetDevice: subnet="
+                      << static_cast<int>(msg.subnet)
+                      << " node_id=" << msg.node_id << "\n";
+            port_.ResetDevice(static_cast<std::uint8_t>(msg.subnet),
+                              static_cast<std::uint8_t>(msg.node_id));
+            return;
+        }
+
+        // --- device-function command (forward to PHAST bus) ---
         std::cerr << "[panja-bridge] kCommand received: "
                   << "device_type=" << static_cast<int>(msg.device_type)
                   << " node_id=" << msg.node_id
                   << " function=" << static_cast<int>(msg.function)
                   << "\n";
+        port_.SendCommand(msg);
     }
     // kSubscribe and other types are silently ignored for now.
 }
@@ -145,6 +155,7 @@ void PanjaBridge::OnNewClient(int fd) {
         announce.device_type = static_cast<uint8_t>(entry.type);
         announce.node_id     = entry.key.node;
         announce.subnet      = entry.key.subnet;
+        announce.link_state  = static_cast<uint8_t>(entry.link_state);
         tcp_.SendTo(fd, announce);
     }
 }

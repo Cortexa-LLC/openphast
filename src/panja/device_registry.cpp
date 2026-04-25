@@ -85,4 +85,25 @@ std::optional<std::uint8_t> DeviceRegistry::LookupNodeBySubnet(
     return std::nullopt;
 }
 
+void DeviceRegistry::SetLinkState(DeviceKey key, DeviceLinkState state,
+                                  std::chrono::steady_clock::time_point at)
+{
+    auto it = entries_.find(key);
+    if (it == entries_.end()) {
+        return;
+    }
+    it->second.link_state = state;
+    it->second.normal_ready_sent_at = at;
+}
+
+void DeviceRegistry::UpdateLastEventAt(DeviceKey key,
+                                       std::chrono::steady_clock::time_point at)
+{
+    auto it = entries_.find(key);
+    if (it == entries_.end()) {
+        return;
+    }
+    it->second.last_event_at = at;
+}
+
 }  // namespace panja

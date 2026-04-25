@@ -43,7 +43,7 @@ enum class PhastDeviceType : std::uint8_t {
     kMLCMedium = 35,
     kRF         = 37,
     kEnerzoneThermosta = 131, // Do not support
-    kApex6100Panel      = 122, // Do not support
+    kApex6100Panel      = 122, ///< Ademco/Honeywell Apex Destiny 6100 security panel (s=1 n=98).
     kInvalid             = 255,
 };
 
@@ -323,6 +323,14 @@ enum class FunctionCodeRL : std::uint8_t {
 };
 
 // ---------------------------------------------------------------------------
+// IN7 (7-contact binary input module) function codes
+// ---------------------------------------------------------------------------
+enum class FunctionCodeIN7 : std::uint8_t {
+    kGetSettings  = 0x01,  ///< Request current contact configuration.
+    kContactState = 0x02,  ///< Unsolicited event: contact bitmask changed.
+};
+
+// ---------------------------------------------------------------------------
 // MSP (multi-switch panel) function codes
 // ---------------------------------------------------------------------------
 enum class FunctionCodeMSP : std::uint8_t {
@@ -356,6 +364,29 @@ enum class FunctionCodeIN5 : std::uint8_t {
 };
 
 // ---------------------------------------------------------------------------
+// Apex Destiny 6100 security panel function codes (device type=122, s=1 n=98)
+// ---------------------------------------------------------------------------
+// The Apex 6100 connects via RS-232 (PLC-SER card).  The MCU wraps raw serial
+// bytes as PHAST application packets (Flags=0x00, not management):
+//
+//   kSerialData  (0x04) — MCU→Host: ASCII zone event from Apex serial port.
+//   kSerialWrite (0x01) — Host→MCU→Apex: ASCII command to Apex serial port.
+//
+// Zone events use a 22-byte Contact ID-like ASCII payload (source: live
+// capture in Landmark/Captures/APEX Capture.pcapng, decoded 2026-04-22):
+//   payload = [0x00][ACCT(4)][MT(2)][ZONE_HEX(3)][EXTRA(9)][CSUM(2)][\r\n]
+//
+//   MT = "2B" → zone faulted (motion detected / door open / alarm active)
+//   MT = "2C" → zone restored (motion cleared / door closed / alarm clear)
+//   MT = "18"/"19"/"16" → arm/disarm/other system events; ignore for zones.
+//   ZONE_HEX = 3-digit hex zone number (e.g. "005"=zone 5, "015"=zone 21).
+// ---------------------------------------------------------------------------
+enum class FunctionCodeApex6100 : std::uint8_t {
+    kSerialWrite = 0x01, ///< Host→MCU: send ASCII command to Apex serial port.
+    kSerialData  = 0x04, ///< MCU→Host: ASCII zone event received from Apex.
+};
+
+// ---------------------------------------------------------------------------
 // Management message function codes (used across all devices)
 // ---------------------------------------------------------------------------
 enum class FunctionCodeManagement : std::uint8_t {
@@ -376,6 +407,14 @@ enum class LinkState : std::uint8_t {
     kNotLinked       = 0x00,
     kIdentifyMode    = 0x02,
     kNormalReadyMode = 0x04,
+};
+
+// ---------------------------------------------------------------------------
+// PHAST link message type (routing mode in PhastLinkPacket.Type field)
+// ---------------------------------------------------------------------------
+enum class PhastLinkMessageType : std::uint8_t {
+    kSubnetNode      = 0x01,  ///< Subnet + Node both present (unicast).
+    kSubnetBroadcast = 0x03,  ///< Subnet only (no Node byte); broadcast.
 };
 
 // ---------------------------------------------------------------------------
@@ -413,15 +452,17 @@ enum class ProntoSource : std::uint16_t {
 // These differ from PhastDeviceType, which is used only for device registry.
 // ---------------------------------------------------------------------------
 namespace kWireDeviceType {
-    inline constexpr std::uint8_t kAS16 =  2; ///< Audio switcher 16-zone.
-    inline constexpr std::uint8_t kIMS  =  3; ///< Intelligent multi-bus switch keypad.
-    inline constexpr std::uint8_t kRL8  =  5; ///< 8-relay box.
-    inline constexpr std::uint8_t kSB1  = 16; ///< SB1 keypad.
-    inline constexpr std::uint8_t kSB2  = 17; ///< SB2 keypad.
-    inline constexpr std::uint8_t kDMS  = 20; ///< Display keypad.
-    inline constexpr std::uint8_t kAS8  = 23; ///< Audio switcher 8-zone.
-    inline constexpr std::uint8_t kMLC  = 35; ///< Multi-load controller (dimmer).
-    inline constexpr std::uint8_t kRL6  = 27; ///< 6-relay box.
+    inline constexpr std::uint8_t kAS16        =   2; ///< Audio switcher 16-zone.
+    inline constexpr std::uint8_t kIMS         =   3; ///< Intelligent multi-bus switch keypad.
+    inline constexpr std::uint8_t kRL8         =   5; ///< 8-relay box.
+    inline constexpr std::uint8_t kIN7         =   6; ///< IN7 7-contact binary input module.
+    inline constexpr std::uint8_t kSB1         =  16; ///< SB1 keypad.
+    inline constexpr std::uint8_t kSB2         =  17; ///< SB2 keypad.
+    inline constexpr std::uint8_t kDMS         =  20; ///< Display keypad.
+    inline constexpr std::uint8_t kAS8         =  23; ///< Audio switcher 8-zone.
+    inline constexpr std::uint8_t kRL6         =  27; ///< 6-relay box.
+    inline constexpr std::uint8_t kMLC         =  35; ///< Multi-load controller (dimmer).
+    inline constexpr std::uint8_t kApex6100Panel = 122; ///< Apex Destiny 6100 security panel.
 } // namespace kWireDeviceType
 
 } // namespace panja

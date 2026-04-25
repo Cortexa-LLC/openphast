@@ -82,11 +82,15 @@ protected:
     // -----------------------------------------------------------------------
 
 #if defined(__linux__)
-    static constexpr uint16_t kEthPIpx = 0x8137U;
+    /// AF_PACKET ETH_P_ALL — receive every frame; ParseFrame filters non-IPX.
+    /// Must use ETH_P_ALL (0x0003) rather than ETH_P_802_3 (0x0001) because
+    /// Linux's eth_type_trans() classifies 802.3 LLC frames as ETH_P_802_2
+    /// (0x0004); a socket bound to ETH_P_802_3 never receives them.
+    static constexpr uint16_t kEthPAll = 0x0003U;
 
     /// Open a raw AF_PACKET socket on the loopback interface for observation.
     bool OpenObserver() {
-        observer_fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(kEthPIpx));
+        observer_fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(kEthPAll));
         if (observer_fd_ < 0) return false;
 
         unsigned int ifindex = ::if_nametoindex(kIface);
@@ -98,9 +102,10 @@ protected:
 
         sockaddr_ll sll{};
         sll.sll_family   = AF_PACKET;
-        sll.sll_protocol = htons(kEthPIpx);
+        sll.sll_protocol = htons(kEthPAll);
         sll.sll_ifindex  = static_cast<int>(ifindex);
-        if (::bind(observer_fd_, reinterpret_cast<sockaddr*>(&sll), sizeof(sll)) < 0) {
+        const void* sll_ptr = &sll;
+        if (::bind(observer_fd_, static_cast<const sockaddr*>(sll_ptr), sizeof(sll)) < 0) {
             ::close(observer_fd_);
             observer_fd_ = -1;
             return false;
@@ -198,7 +203,7 @@ TEST_F(SimulatorIntegrationTest, RespondsToClientPresent) {
     std::this_thread::sleep_for(std::chrono::milliseconds{100});
 
     // Open a sender socket to inject CLIENT_PRESENT from the "daemon" side.
-    int sender_fd = ::socket(AF_PACKET, SOCK_RAW, htons(kEthPIpx));
+    int sender_fd = ::socket(AF_PACKET, SOCK_RAW, htons(kEthPAll));
     if (sender_fd < 0) {
         GTEST_SKIP() << "Could not open sender socket";
     }
@@ -229,8 +234,9 @@ TEST_F(SimulatorIntegrationTest, RespondsToClientPresent) {
     dest.sll_halen   = 6;
     std::fill(dest.sll_addr, dest.sll_addr + 6, 0xff);
 
+    const void* dest_ptr = &dest;
     ::sendto(sender_fd, frame.data(), frame.size(), 0,
-             reinterpret_cast<const sockaddr*>(&dest), sizeof(dest));
+             static_cast<const sockaddr*>(dest_ptr), sizeof(dest));
     ::close(sender_fd);
 
     // Wait for the MCU_PRESENT response.

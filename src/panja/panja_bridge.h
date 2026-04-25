@@ -75,6 +75,10 @@ struct BridgeConfig {
 
     /// Port for the TCP server to listen on.
     std::uint16_t tcp_port{4196};
+
+    /// Enable promiscuous mode on the raw socket.  Off by default.
+    /// Useful for passive protocol inspection (e.g. capturing Landmark traffic).
+    bool promisc{false};
 };
 
 // ---------------------------------------------------------------------------

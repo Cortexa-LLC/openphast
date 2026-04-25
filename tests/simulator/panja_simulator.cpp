@@ -39,12 +39,14 @@ void PanjaSimulator::Stop() noexcept {}
 
 // static
 std::vector<uint8_t> PanjaSimulator::BuildPhastPayload(
-    PacketType, std::span<const uint8_t>) {
+    [[maybe_unused]] PacketType pkt_type,
+    [[maybe_unused]] std::span<const uint8_t> body) {
     return {};
 }
 
 // static
-uint8_t PanjaSimulator::WireTypeFor(PhastDeviceType) noexcept {
+uint8_t PanjaSimulator::WireTypeFor(
+    [[maybe_unused]] PhastDeviceType type) noexcept {
     return 0;
 }
 
@@ -69,10 +71,13 @@ uint8_t PanjaSimulator::WireTypeFor(PhastDeviceType) noexcept {
 #include <thread>
 
 // ---------------------------------------------------------------------------
-// Wire constants (must match IpxSocket / PanjaBridge expectations)
+// Wire constants
 // ---------------------------------------------------------------------------
-/// EtherType used on the wire — must match kEthPIpx in ipx_socket.cpp.
-static constexpr uint16_t kSimEthPIpx = 0x8137U;
+/// AF_PACKET ETH_P_ALL — receive every frame so 802.3 LLC frames are
+/// delivered.  Linux eth_type_trans() classifies 802.3 LLC frames as
+/// ETH_P_802_2 (0x0004), so binding to ETH_P_IPX (0x8137) misses them.
+/// IpxSocket::ParseFrame filters for valid IPX LLC frames after receipt.
+static constexpr uint16_t kSimEthPAll = 0x0003U;
 
 // Use panja::kPanjaPort from constants.h (included via panja_simulator.h →
 // device_types.h → indirectly, or directly via the include above).
@@ -113,13 +118,14 @@ static void SendRawFrame(int                          fd,
 
     sockaddr_ll addr{};
     addr.sll_family   = AF_PACKET;
-    addr.sll_protocol = htons(kSimEthPIpx);
+    addr.sll_protocol = htons(kSimEthPAll);
     addr.sll_ifindex  = static_cast<int>(ifindex);
     addr.sll_halen    = 6;
     std::memcpy(addr.sll_addr, dst, 6);
 
+    void* addr_ptr = &addr;
     ::sendto(fd, frame.data(), frame.size(), 0,
-             reinterpret_cast<sockaddr*>(&addr),
+             static_cast<sockaddr*>(addr_ptr),
              sizeof(addr));
 }
 
@@ -128,7 +134,13 @@ static void SendRawFrame(int                          fd,
 // =============================================================================
 
 // static
-bool PanjaSimulator::IsAvailable() noexcept { return true; }
+bool PanjaSimulator::IsAvailable() noexcept {
+    // Probe for CAP_NET_RAW by attempting to open an AF_PACKET socket.
+    int fd = ::socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (fd < 0) return false;
+    ::close(fd);
+    return true;
+}
 
 PanjaSimulator::PanjaSimulator(std::string iface,
                                std::vector<SimulatedDevice> devices)
@@ -153,8 +165,9 @@ PanjaSimulator::~PanjaSimulator() { Stop(); }
 void PanjaSimulator::Start() {
     if (running_.exchange(true)) return;  // Already started
 
-    // Open socket for ETH_P_IPX (0x8137) — must match panja-bridge's EtherType.
-    fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(kSimEthPIpx));
+    // Open AF_PACKET SOCK_RAW with ETH_P_ALL so 802.3 LLC frames are
+    // delivered by the kernel.  IpxSocket::ParseFrame filters non-IPX frames.
+    fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(kSimEthPAll));
     if (fd_ < 0) {
         running_.store(false);
         throw std::runtime_error("PanjaSimulator: socket() failed");

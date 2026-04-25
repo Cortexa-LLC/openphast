@@ -60,6 +60,15 @@ inline constexpr std::uint8_t kPhastPacketFlagManagement = 0x01;
 inline constexpr std::uint8_t kPhastPacketFlagResponse   = 0x20;
 
 // ---------------------------------------------------------------------------
+// FUNCTION_LINK_STATE timer values (tenths of a second)
+// Used in FunctionLinkState.LinkTimer.  Values from PanjaDriver.h.
+// ---------------------------------------------------------------------------
+/// Broadcast period while in kNotLinked — triggers device VERSION announcements.
+inline constexpr std::uint8_t kUnlinkedFrequency  = 0x14U;  // 2.0 s
+/// Broadcast period once in kNormalReadyMode (per-device unicast).
+inline constexpr std::uint8_t kLinkedFrequency    = 0x01U;  // 0.1 s
+
+// ---------------------------------------------------------------------------
 // RF timer range constants (in seconds/units)
 // ---------------------------------------------------------------------------
 inline constexpr int kMinRFScanTimer      = 30;
