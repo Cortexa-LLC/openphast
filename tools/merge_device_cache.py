@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Merge projects/example/neuron_ids.json (primary) with projects/example/devices.json
+(PPJ room/zone) into projects/example/device_cache.json, keyed by neuron_id with
+subnet+node as fallback.
+
+Also propagates sub-device metadata (contacts, zones, channels) from the PPJ-parsed
+device data (projects/example/devices_ppj.json) into the cache entries for PLC-IN7,
+PLB-AS16, and PLC-RL8 devices.
+
+The merged cache is also written to ha_component/panja_bridge/example_device_cache.json
+for use by the HA component during local development.
+
+Usage:
+    python3 tools/merge_device_cache.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).parent.parent
+# Active project overlay: $PANJA_PROJECT_DIR, or the bundled example inputs.
+PROJECT_DIR = Path(os.environ.get("PANJA_PROJECT_DIR", REPO_ROOT / "projects" / "example"))
+NEURON_IDS_PATH = PROJECT_DIR / "neuron_ids.json"
+PPJ_DEVICES_PATH = PROJECT_DIR / "devices.json"
+PPJ_FULL_PATH    = PROJECT_DIR / "devices_ppj.json"
+OUTPUT_PATH = PROJECT_DIR / "device_cache.json"
+
+# Path to the runtime copy of the cache inside the HA component directory.
+# Site caches are written to device_cache.json (gitignored) so real project
+# data can never overwrite the bundled example_device_cache.json.
+HA_CACHE_PATH = REPO_ROOT / "ha_component" / "panja_bridge" / "device_cache.json"
+
+# ---------------------------------------------------------------------------
+# Area prefix table  (order matters: longer / more specific entries first)
+# Maps a name prefix (case-insensitive) to a canonical HA area name.
+# The first matching prefix wins.
+# ---------------------------------------------------------------------------
+AREA_PREFIX_TABLE: list[tuple[str, str]] = [
+    # Multi-word prefixes must come before single-word ones.
+    # Site-specific entries are prepended from the project overlay:
+    # $PANJA_PROJECT_DIR/areas.json  →  {"area_prefixes": [["prefix","Area"], ...]}
+    ("Back Yard",           "Back Yard"),
+    ("Breakfast Nook",      "Breakfast Nook"),
+    ("Equipment Room",      "Equipment Room"),
+    ("Family Room",         "Family Room"),
+    ("Front Patio",         "Front Patio"),
+    ("Front Porch",         "Front Porch"),
+    ("Garage Entry",        "Garage"),
+    ("Guest Bath",          "Guest Bath"),
+    ("Guest Bed",           "Guest Bedroom"),
+    ("Kids",                "Kids Room"),
+    ("Kitchen",             "Kitchen"),
+    ("Laundry",             "Laundry Room"),
+    ("Living Room",         "Living Room"),
+    ("Living",              "Living Room"),
+    ("Master Bath",         "Master Bath"),
+    ("Master Bed",          "Master Bedroom"),
+    ("Master Closet",       "Master Closet"),
+    ("Master",              "Master Bedroom"),
+    ("Media",               "Media Room"),
+    ("Mud Room",            "Mud Room"),
+    ("Office",              "Office"),
+    ("Powder Room",         "Powder Room"),
+    # Single-word room prefixes
+    ("Bonus",               "Bonus Room"),
+    ("Dining",              "Dining Room"),
+    ("Entry",               "Entry"),
+    ("Family",              "Family Room"),
+    ("Garage",              "Garage"),
+]
+
+
+def _load_project_areas() -> None:
+    """Prepend site-specific area prefixes from the project overlay."""
+    areas_file = PROJECT_DIR / "areas.json"
+    if not areas_file.exists():
+        return
+    data = json.loads(areas_file.read_text(encoding="utf-8"))
+    extra = [tuple(pair) for pair in data.get("area_prefixes", [])]
+    AREA_PREFIX_TABLE[:0] = extra
+
+
+_load_project_areas()
+
+
+def infer_area(device_name: str) -> str | None:
+    """Return area name from device name prefix, or None if not recognised."""
+    name_lower = device_name.lower()
+    for prefix, area in AREA_PREFIX_TABLE:
+        if name_lower.startswith(prefix.lower()):
+            return area
+    return None
+
+
+def build_ppj_lookup(ppj_data: dict) -> dict[tuple[int, int], dict]:
+    """Build a (subnet, node) → ppj_device mapping from example_devices.json."""
+    lookup: dict[tuple[int, int], dict] = {}
+    for dev in ppj_data.get("devices", []):
+        subnet = dev.get("subnet")
+        node = dev.get("node")
+        if subnet is not None and node is not None and (subnet, node) != (0, 0):
+            key = (int(subnet), int(node))
+            lookup[key] = dev
+    return lookup
+
+
+def build_ppj_name_lookup(ppj_data: dict) -> dict[str, dict]:
+    """Build a name → ppj_device mapping for MLC load_type resolution.
+
+    PPJ node addresses are unreliable for subnet/node matching, but device
+    names are stable and can be used to retrieve the load_type field added
+    by parse_landmark.py for PLL-MLC devices.
+
+    Name matching is case-insensitive and strips surrounding whitespace to
+    handle minor naming inconsistencies between the neuron_ids list and the
+    PPJ binary (e.g. trailing spaces in some PPJ device names).
+    """
+    lookup: dict[str, dict] = {}
+    for dev in ppj_data.get("devices", []):
+        name = dev.get("name", "")
+        if name:
+            lookup[name.strip().lower()] = dev
+    return lookup
+
+
+def build_ppj_subdev_lookup(ppj_full_data: dict) -> dict[tuple[int, int], dict]:
+    """Build (subnet, node) → ppj_device mapping from the fully-enriched PPJ data.
+
+    This lookup is used to retrieve 'contacts', 'zones', and 'channels' sub-lists
+    that were extracted by ``parse_landmark.py --contacts --zones --channels``.
+    """
+    lookup: dict[tuple[int, int], dict] = {}
+    for dev in ppj_full_data.get("devices", []):
+        subnet = dev.get("subnet")
+        node = dev.get("node")
+        if subnet is not None and node is not None:
+            key = (int(subnet), int(node))
+            lookup[key] = dev
+    return lookup
+
+
+# PHAST-only device type codes that are not in the neuron_ids.json
+# (they don't have Lon/Neuron IDs) but need to appear in the device cache.
+_PHAST_ONLY_TYPE_CODES = {"PLC-IN7", "PLB-AS16", "PLC-RL8"}
+
+
+def build_cache(
+    neuron_data: dict,
+    ppj_data: dict,
+    ppj_full_data: dict | None = None,
+) -> tuple[list[dict], list[str]]:
+    """Return (cache_entries, unmapped_device_names)."""
+    ppj_lookup = build_ppj_lookup(ppj_data)
+    ppj_name_lookup = build_ppj_name_lookup(ppj_data)
+    ppj_subdev_lookup = build_ppj_subdev_lookup(ppj_full_data) if ppj_full_data else {}
+    cache: list[dict] = []
+    unmapped: list[str] = []
+
+    # ── Phase 1: neuron_id-based devices ──────────────────────────────────
+    for dev in neuron_data.get("devices", []):
+        name: str = dev["name"]
+        subnet: int = int(dev["subnet"])
+        node: int = int(dev["node"])
+        neuron_id: str = dev["neuron_id"]
+        fw_version: str = dev.get("fw", dev.get("fw_version", ""))
+
+        # Infer area from device name prefix (authoritative).
+        # PPJ room data is NOT used: PPJ node addresses are unreliable due to
+        # parser limitations, causing false collisions (e.g. IROUT card at
+        # node=72 overriding Entry KP at node=72).
+        area: str | None = infer_area(name)
+
+        if not area:
+            unmapped.append(name)
+
+        entry: dict = {
+            "neuron_id": neuron_id,
+            "name": name,
+            "subnet": subnet,
+            "node": node,
+            "fw_version": fw_version,
+        }
+        if area:
+            entry["area"] = area
+
+        # Propagate load_type from PPJ for MLC devices.
+        # Only MLC devices have the load_type field in the PPJ data;
+        # non-MLC devices will not have it and it is intentionally omitted.
+        ppj_entry = ppj_name_lookup.get(name.strip().lower())
+        if ppj_entry and "load_type" in ppj_entry:
+            entry["load_type"] = ppj_entry["load_type"]
+
+        cache.append(entry)
+
+    # ── Phase 2: PHAST-only devices (IN7 / AS16 / RL8) ───────────────────
+    # These devices do NOT have Neuron IDs and are absent from neuron_ids.json.
+    # They are added directly from the PPJ data so that binary_sensor.py and
+    # media_player.py can locate their contacts/zones/channels via lookup_by_node.
+    if ppj_full_data:
+        existing_sn: set[tuple[int, int]] = {(e["subnet"], e["node"]) for e in cache}
+        for dev in ppj_full_data.get("devices", []):
+            tc = dev.get("type_code", "")
+            if tc not in _PHAST_ONLY_TYPE_CODES:
+                continue
+            subnet = int(dev.get("subnet", 0))
+            node   = int(dev.get("node", 0))
+            if (subnet, node) in existing_sn:
+                # A neuron-id entry already occupies this (subnet, node).
+                # Update it with the sub-device data instead of adding a duplicate.
+                for e in cache:
+                    if e.get("subnet") == subnet and e.get("node") == node:
+                        e["type_code"] = tc
+                        for key in ("contacts", "zones", "channels"):
+                            if key in dev:
+                                e[key] = dev[key]
+                        break
+                continue
+
+            entry: dict = {
+                "neuron_id": "",   # no Neuron ID for PHAST-only devices
+                "name": dev["name"],
+                "subnet": subnet,
+                "node": node,
+                "fw_version": "",
+                "type_code": tc,
+            }
+            room = dev.get("room", "")
+            if room:
+                entry["area"] = room
+            for key in ("contacts", "zones", "channels"):
+                if key in dev:
+                    entry[key] = dev[key]
+            cache.append(entry)
+            existing_sn.add((subnet, node))
+
+    return cache, unmapped
+
+
+def main() -> int:
+    print(f"Reading {NEURON_IDS_PATH}")
+    with NEURON_IDS_PATH.open() as fh:
+        neuron_data = json.load(fh)
+
+    print(f"Reading {PPJ_DEVICES_PATH}")
+    with PPJ_DEVICES_PATH.open() as fh:
+        ppj_data = json.load(fh)
+
+    # Load the fully-enriched PPJ device data (with contacts/zones/channels) if it exists.
+    ppj_full_data: dict | None = None
+    if PPJ_FULL_PATH.exists():
+        print(f"Reading {PPJ_FULL_PATH} (sub-device metadata)")
+        with PPJ_FULL_PATH.open() as fh:
+            ppj_full_data = json.load(fh)
+    else:
+        print(f"NOTE: {PPJ_FULL_PATH} not found — sub-device metadata will not be included.")
+        print("      Run: python3 tools/parse_landmark.py <file.ppj> --contacts --zones --channels")
+        print(f"           -o {PPJ_FULL_PATH}")
+
+    cache, unmapped = build_cache(neuron_data, ppj_data, ppj_full_data)
+
+    output = {
+        "source": "Merged from example_neuron_ids.json + example_devices.json",
+        "note": (
+            "Keyed by neuron_id (primary). "
+            "subnet+node usable as fallback. "
+            "'area' field intended for HA DeviceInfo.suggested_area."
+        ),
+        "device_count": len(cache),
+        "devices": cache,
+    }
+
+    print(f"Writing {OUTPUT_PATH}")
+    with OUTPUT_PATH.open("w") as fh:
+        json.dump(output, fh, indent=2)
+    print(f"  → {len(cache)} entries written")
+
+    # Also write the runtime copy into the HA component directory.
+    if HA_CACHE_PATH.parent.exists():
+        print(f"Writing runtime copy to {HA_CACHE_PATH}")
+        with HA_CACHE_PATH.open("w") as fh:
+            json.dump(output, fh, indent=2)
+    else:
+        print(f"NOTE: HA component directory not found at {HA_CACHE_PATH.parent}; skipping runtime copy.")
+
+    if unmapped:
+        print(f"\nWARNING: {len(unmapped)} device(s) could not be mapped to an area:")
+        for name in unmapped:
+            print(f"  - {name!r}")
+    else:
+        print("\nAll devices mapped to an area. ✓")
+
+    # Summary of sub-device data included
+    n_contacts = sum(1 for e in cache if 'contacts' in e)
+    n_zones    = sum(1 for e in cache if 'zones' in e)
+    n_channels = sum(1 for e in cache if 'channels' in e)
+    if n_contacts or n_zones or n_channels:
+        print(f"\nSub-device metadata:")
+        if n_contacts:
+            print(f"  {n_contacts} IN7 device(s) with contacts")
+        if n_zones:
+            print(f"  {n_zones} AS16 device(s) with zones")
+        if n_channels:
+            print(f"  {n_channels} RL8 device(s) with channels")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,104 @@
+{
+  "source": "example",
+  "note": "Example device cache for a fictional installation. Generate a real one from your Landmark project files with tools/merge_device_cache.py \u2014 see docs/architecture/device-link-state.md.",
+  "device_count": 5,
+  "devices": [
+    {
+      "neuron_id": "010000000001",
+      "name": "Kitchen Lights",
+      "subnet": 1,
+      "node": 2,
+      "fw_version": "3.1",
+      "area": "Kitchen",
+      "type_code": "PLL-MLC"
+    },
+    {
+      "neuron_id": "010000000002",
+      "name": "Kitchen Keypad",
+      "subnet": 1,
+      "node": 3,
+      "fw_version": "3.1",
+      "area": "Kitchen",
+      "type_code": "PLK-IMS"
+    },
+    {
+      "neuron_id": "010000000038",
+      "name": "Garage Contacts",
+      "subnet": 1,
+      "node": 56,
+      "fw_version": "3.1",
+      "area": "Garage",
+      "type_code": "PLC-IN7",
+      "contacts": [
+        {
+          "index": 1,
+          "name": "Garage Door 1",
+          "device_class": "garage_door"
+        },
+        {
+          "index": 2,
+          "name": "Garage Door 2",
+          "device_class": "garage_door"
+        },
+        {
+          "index": 3,
+          "name": "Garage Door 3",
+          "device_class": "garage_door"
+        },
+        {
+          "index": 4,
+          "name": "Front Door",
+          "device_class": "door"
+        }
+      ]
+    },
+    {
+      "neuron_id": "010000000010",
+      "name": "Audio Switcher",
+      "subnet": 1,
+      "node": 10,
+      "fw_version": "3.1",
+      "area": "Utility Room",
+      "type_code": "PLB-AS16",
+      "zones": [
+        {
+          "index": 1,
+          "name": "Kitchen Speakers",
+          "room": "Kitchen"
+        },
+        {
+          "index": 2,
+          "name": "Patio Speakers",
+          "room": "Patio"
+        }
+      ]
+    },
+    {
+      "neuron_id": "010000000020",
+      "name": "Relay Module",
+      "subnet": 1,
+      "node": 20,
+      "fw_version": "3.1",
+      "area": "Utility Room",
+      "type_code": "PLC-RL8",
+      "channels": [
+        {
+          "index": 1,
+          "name": "Garage Door 1"
+        },
+        {
+          "index": 2,
+          "name": "Garage Door 2"
+        },
+        {
+          "index": 3,
+          "name": "Garage Door 3"
+        },
+        {
+          "index": 4,
+          "name": "Landscape Lighting"
+        }
+      ]
+    }
+  ]
+}

@@ -20,10 +20,9 @@ Supported device types:
     bit 6 = contact 7; '1' means contact closed/active).
     FC=0x02 (kContactState) triggers unsolicited events.
 
-    example Equipment Room contact assignments:
+    Example contact assignments (see example_device_cache.json):
         contacts 0-2: Garage Door 1/2/3  → device_class garage_door
-        contacts 3-5: Gas fireplace 1/2/3 → device_class gas
-        contact  6:   Niles audio         → device_class None (generic)
+        contact  3:   Front Door          → device_class door
 """
 from __future__ import annotations
 
@@ -53,7 +52,7 @@ from .const import (
     MSG_TYPE_EVENT,
 )
 from .coordinator import PanjaBridgeCoordinator
-from .device_names import lookup_contacts
+from .device_names import lookup_apex_zones, lookup_contacts
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,13 +95,16 @@ async def async_setup_entry(
         async_add_entities([conn_sensor])
 
         if device_type == DEVICE_TYPE_APEX6100:
+            # Project overlay (apex_zones.json) wins; the bundled example
+            # map is only a fallback for installations without one.
+            zone_map = lookup_apex_zones() or APEX6100_ZONE_MAP
             _LOGGER.info(
                 "Apex Destiny 6100 found at s=%d n=%d — adding %d zone sensors",
-                subnet, node_id, len(APEX6100_ZONE_MAP),
+                subnet, node_id, len(zone_map),
             )
             entities = [
                 Apex6100ZoneSensor(coordinator, subnet, node_id, zone_num, name, dev_class)
-                for zone_num, (name, dev_class) in APEX6100_ZONE_MAP.items()
+                for zone_num, (name, dev_class) in zone_map.items()
             ]
             async_add_entities(entities)
 

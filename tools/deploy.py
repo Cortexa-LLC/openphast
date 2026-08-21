@@ -20,6 +20,7 @@ Requirements:
 """
 
 import argparse
+import os
 import pathlib
 import shlex
 import subprocess
@@ -67,8 +68,16 @@ def ssh(host: str, user: str, remote_cmd: str, *, dry_run: bool) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--host", default="192.168.1.100", help="Remote hostname/IP")
-    parser.add_argument("--user", default="user",       help="SSH username")
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("PANJA_DEPLOY_HOST", "192.168.1.100"),
+        help="Remote hostname/IP (env: PANJA_DEPLOY_HOST)",
+    )
+    parser.add_argument(
+        "--user",
+        default=os.environ.get("PANJA_DEPLOY_USER", "user"),
+        help="SSH username (env: PANJA_DEPLOY_USER)",
+    )
     parser.add_argument("--test", action="store_true",    help="Run ctest after build")
     parser.add_argument("--dry-run", action="store_true", help="Print commands, do not run")
     args = parser.parse_args()

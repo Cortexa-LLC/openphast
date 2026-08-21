@@ -46,11 +46,49 @@ _LOGGER = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 # The JSON file is written by tools/merge_device_cache.py.
-# In dev: projects/example/device_cache.json (repo root, gitignored).
-# In HA deployment: the file is placed next to this module by the deploy workflow.
-_REPO_CACHE = Path(__file__).parent.parent.parent / "projects" / "example" / "device_cache.json"
+#
+# Resolution order:
+#   1. $PANJA_PROJECT_DIR/device_cache.json — explicit project overlay
+#      (a site-specific project repo cloned anywhere, e.g. projects/<name>/).
+#   2. projects/<name>/device_cache.json — auto-discovered when exactly one
+#      project is cloned under the gitignored projects/ directory.
+#   3. device_cache.json next to this module — site cache placed here by the
+#      deploy workflow (gitignored).
+#   4. example_device_cache.json next to this module — bundled example data
+#      for a fictional installation (also used by the test suite).
 _LOCAL_CACHE = Path(__file__).parent / "example_device_cache.json"
-_CACHE_PATH = _REPO_CACHE if _REPO_CACHE.exists() else _LOCAL_CACHE
+# Site cache dropped next to the module by the deploy workflow (gitignored).
+_DEPLOYED_CACHE = Path(__file__).parent / "device_cache.json"
+
+
+def project_dir() -> Optional[Path]:
+    """Return the active project overlay directory, or None.
+
+    $PANJA_PROJECT_DIR wins; otherwise a single directory under the
+    repo-root projects/ folder is auto-discovered.
+    """
+    env_dir = os.environ.get("PANJA_PROJECT_DIR")
+    if env_dir:
+        return Path(env_dir)
+
+    projects_root = Path(__file__).parent.parent.parent / "projects"
+    candidates = sorted(p for p in projects_root.glob("*") if p.is_dir())
+    if len(candidates) == 1:
+        return candidates[0]
+
+    return None
+
+
+def _resolve_cache_path() -> Path:
+    proj = project_dir()
+    if proj is not None and (proj / "device_cache.json").exists():
+        return proj / "device_cache.json"
+    if _DEPLOYED_CACHE.exists():
+        return _DEPLOYED_CACHE
+    return _LOCAL_CACHE
+
+
+_CACHE_PATH = _resolve_cache_path()
 
 _BY_NEURON_ID: dict[str, dict] = {}
 _BY_NODE: dict[tuple[int, int], dict] = {}
@@ -201,7 +239,7 @@ def lookup_channels(subnet: int, node: int) -> list[dict] | None:
 
         channels = lookup_channels(1, 24)
         # -> [
-        #     {"index": 1, "name": "Wine Rope Light"},
+        #     {"index": 1, "name": "Patio Rope Light"},
         #     {"index": 2, "name": "Front Porch Cans"},
         #    ]
     """
@@ -230,3 +268,30 @@ def find_relay_channel_by_name(channel_name: str) -> tuple[int, int, int] | None
             if ch.get("name") == channel_name:
                 return (subnet, node, ch["index"])
     return None
+
+
+def lookup_apex_zones() -> Optional[dict[int, tuple[str, str]]]:
+    """Load the Apex 6100 zone map from the active project overlay.
+
+    Reads ``apex_zones.json`` from the project directory (see
+    :func:`project_dir`) with the shape::
+
+        {"3": ["HallMotion", "motion"], "5": ["FrontDoor", "door"], ...}
+
+    Returns ``{zone_number: (name, device_class)}``, or ``None`` when no
+    project overlay or zone file is present (callers fall back to the
+    bundled example map in ``const.APEX6100_ZONE_MAP``).
+    """
+    proj = project_dir()
+    if proj is None:
+        return None
+    zone_file = proj / "apex_zones.json"
+    if not zone_file.exists():
+        return None
+    try:
+        with zone_file.open(encoding="utf-8") as fh:
+            raw = json.load(fh)
+        return {int(k): (v[0], v[1]) for k, v in raw.items()}
+    except (OSError, json.JSONDecodeError, ValueError, IndexError, TypeError) as exc:
+        _LOGGER.error("device_names: failed to load %s: %s", zone_file, exc)
+        return None
