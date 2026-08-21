@@ -135,12 +135,21 @@ services:
       # Pre-seed configuration.yaml so the integration is discoverable.
       - ./config/configuration.yaml:/config/configuration.yaml:ro
 
+      # Project overlay (site-specific device cache, apex zone map, …).
+      # Defaults to the repo's gitignored projects/ dir; set PANJA_PROJECT_DIR
+      # on the host (e.g. via `source projects/<name>/deploy.env`) to select a
+      # specific overlay. Harmless when empty — the component falls back to
+      # the bundled example installation.
+      - ${PANJA_PROJECT_DIR:-./projects}:/config/panja_project:ro
+
     environment:
       TZ: America/Chicago
       # panja-bridge listens on the Docker VM host; reach it from within HA
       # container via the Docker Desktop magic DNS name.
       PANJA_BRIDGE_HOST: host.docker.internal
       PANJA_BRIDGE_PORT: "4196"
+      # In-container path of the overlay mount above.
+      PANJA_PROJECT_DIR: /config/panja_project
 
     restart: unless-stopped
 

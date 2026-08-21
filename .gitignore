@@ -33,3 +33,6 @@ projects/
 
 # Deployed site device cache (written by tools/merge_device_cache.py)
 ha_component/panja_bridge/device_cache.json
+
+# Machine-local Claude Code instructions (imports the project overlay's CLAUDE.md)
+CLAUDE.local.md
