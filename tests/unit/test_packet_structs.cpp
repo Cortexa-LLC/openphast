@@ -713,6 +713,16 @@ TEST(FunctionAsSwitchAllChannelsLayout, SizeIs1) {
     EXPECT_EQ(sizeof(FunctionAsSwitchAllChannels), 1U);
 }
 
+TEST(FunctionAsEqSettingLayout, SizeIs2) {
+    static_assert(sizeof(FunctionAsEqSetting) == 2);
+    EXPECT_EQ(sizeof(FunctionAsEqSetting), 2U);
+}
+
+TEST(FunctionAsEqSettingLayout, FieldOffsets) {
+    EXPECT_EQ(offsetof(FunctionAsEqSetting, OutputChannel), 0U);
+    EXPECT_EQ(offsetof(FunctionAsEqSetting, Value),         1U);
+}
+
 TEST(FunctionAs8SignalSensingLayout, SizeIs8) {
     static_assert(sizeof(FunctionAs8SignalSensing) == 8);
     EXPECT_EQ(sizeof(FunctionAs8SignalSensing), 8U);

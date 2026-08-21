@@ -912,6 +912,16 @@ struct PANJA_PACKED FunctionAsSwitchAllChannels {
 };
 static_assert(sizeof(FunctionAsSwitchAllChannels) == 1, "FunctionAsSwitchAllChannels must be 1 byte");
 
+/// EQ channel setting — used by kSetBalance, kSetBass, kSetTreble, kSetLoudness, kSetMute.
+/// Value range: 0..100 for balance/bass/treble (50 = neutral); 0/1 for loudness; 0..100 for mute.
+struct PANJA_PACKED FunctionAsEqSetting {
+    byte_t OutputChannel; ///< Stereo zone (1-based).
+    byte_t Value;         ///< New EQ value.
+};
+static_assert(sizeof(FunctionAsEqSetting) == 2, "FunctionAsEqSetting must be 2 bytes");
+static_assert(offsetof(FunctionAsEqSetting, OutputChannel) == 0);
+static_assert(offsetof(FunctionAsEqSetting, Value)         == 1);
+
 /// AS8 signal sensing response — one byte for each mono input (8 total).
 struct PANJA_PACKED FunctionAs8SignalSensing {
     byte_t Sensing[8]; ///< Signal level for each of 8 mono inputs.

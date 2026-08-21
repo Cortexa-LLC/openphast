@@ -135,3 +135,260 @@ async def test_switch_turn_off_sends_command():
     await sw.async_turn_off()
 
     assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [RELAY_STATE_OFF])]
+
+
+# ===========================================================================
+# Tests for PanjaAudioZoneLoudness and PanjaAudioZoneMute (EQ switches)
+# ===========================================================================
+
+from panja_bridge.switch import PanjaAudioZoneLoudness, PanjaAudioZoneMute
+from panja_bridge.const import (
+    AS_FUNCTION_SET_LOUDNESS,
+    AS_FUNCTION_SET_MUTE,
+    AS_FUNCTION_SETTINGS,
+    AS_SETTINGS_MIN_LEN,
+    DEVICE_TYPE_AS16,
+    DEVICE_TYPE_AS8,
+)
+
+
+def _settings_event(
+    zone_index: int,
+    loudness: int = 0,
+    muted: int = 0,
+) -> dict:
+    """Return a full 12-byte AS_FUNCTION_SETTINGS event."""
+    return {
+        "type": MSG_TYPE_EVENT,
+        "function": AS_FUNCTION_SETTINGS,
+        "data": [
+            zone_index, 1, 1, 60, 50, 60, 60, 50, 50, loudness, muted, muted,
+        ],
+    }
+
+
+def make_loudness(coord, zone_index=3, zone_name="Study") -> PanjaAudioZoneLoudness:
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    return PanjaAudioZoneLoudness(coord, entry, DEVICE_TYPE_AS8, 1, 1, zone_index, zone_name)
+
+
+def make_mute(coord, zone_index=3, zone_name="Study") -> PanjaAudioZoneMute:
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    return PanjaAudioZoneMute(coord, entry, DEVICE_TYPE_AS8, 1, 1, zone_index, zone_name)
+
+
+# ---------------------------------------------------------------------------
+# PanjaAudioZoneLoudness
+# ---------------------------------------------------------------------------
+
+def test_loudness_initial_state_is_off():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=1)
+    assert sw.is_on is False
+
+
+def test_loudness_handles_on_event():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=2)
+    sw.async_write_ha_state = MagicMock()
+
+    sw._handle_event(_settings_event(zone_index=2, loudness=1))
+
+    assert sw.is_on is True
+    sw.async_write_ha_state.assert_called_once()
+
+
+def test_loudness_handles_off_event():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=2)
+    sw.async_write_ha_state = MagicMock()
+
+    sw._handle_event(_settings_event(zone_index=2, loudness=0))
+
+    assert sw.is_on is False
+
+
+def test_loudness_ignores_wrong_zone():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=3)
+    sw.async_write_ha_state = MagicMock()
+
+    sw._handle_event(_settings_event(zone_index=5, loudness=1))
+
+    sw.async_write_ha_state.assert_not_called()
+
+
+def test_loudness_ignores_short_payload():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=1)
+    sw.async_write_ha_state = MagicMock()
+
+    msg = {
+        "type": MSG_TYPE_EVENT,
+        "function": AS_FUNCTION_SETTINGS,
+        "data": [1, 1, 1, 50],
+    }
+    sw._handle_event(msg)
+
+    sw.async_write_ha_state.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_loudness_turn_on_sends_command():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=4)
+    sw.async_write_ha_state = MagicMock()
+
+    await sw.async_turn_on()
+
+    assert len(sends) == 1
+    _, _, fn, data = sends[0]
+    assert fn == AS_FUNCTION_SET_LOUDNESS
+    assert data == [4, 1]
+    assert sw.is_on is True
+
+
+@pytest.mark.asyncio
+async def test_loudness_turn_off_sends_command():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=4)
+    sw.async_write_ha_state = MagicMock()
+    sw._is_on = True
+
+    await sw.async_turn_off()
+
+    _, _, fn, data = sends[0]
+    assert fn == AS_FUNCTION_SET_LOUDNESS
+    assert data == [4, 0]
+    assert sw.is_on is False
+
+
+@pytest.mark.asyncio
+async def test_loudness_registers_on_add():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=2)
+
+    await sw.async_added_to_hass()
+
+    coord.async_register.assert_called_once_with(DEVICE_TYPE_AS8, 1, sw._handle_event)
+
+
+@pytest.mark.asyncio
+async def test_loudness_unregisters_on_remove():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=2)
+
+    await sw.async_will_remove_from_hass()
+
+    coord.async_unregister.assert_called_once_with(DEVICE_TYPE_AS8, 1, sw._handle_event)
+
+
+def test_loudness_unique_id_contains_zone_and_loudness():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_loudness(coord, zone_index=6)
+    assert "6" in sw.unique_id
+    assert "loudness" in sw.unique_id
+
+
+# ---------------------------------------------------------------------------
+# PanjaAudioZoneMute
+# ---------------------------------------------------------------------------
+
+def test_mute_initial_state_is_off():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_mute(coord, zone_index=1)
+    assert sw.is_on is False
+
+
+def test_mute_handles_muted_event():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_mute(coord, zone_index=3)
+    sw.async_write_ha_state = MagicMock()
+
+    sw._handle_event(_settings_event(zone_index=3, muted=1))
+
+    assert sw.is_on is True
+
+
+def test_mute_handles_unmuted_event():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_mute(coord, zone_index=3)
+    sw.async_write_ha_state = MagicMock()
+    sw._is_on = True
+
+    sw._handle_event(_settings_event(zone_index=3, muted=0))
+
+    assert sw.is_on is False
+
+
+def test_mute_ignores_wrong_zone():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_mute(coord, zone_index=3)
+    sw.async_write_ha_state = MagicMock()
+
+    sw._handle_event(_settings_event(zone_index=7, muted=1))
+
+    sw.async_write_ha_state.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_mute_turn_on_sends_command_with_100():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_mute(coord, zone_index=5)
+    sw.async_write_ha_state = MagicMock()
+
+    await sw.async_turn_on()
+
+    _, _, fn, data = sends[0]
+    assert fn == AS_FUNCTION_SET_MUTE
+    assert data == [5, 100]
+    assert sw.is_on is True
+
+
+@pytest.mark.asyncio
+async def test_mute_turn_off_sends_command_with_0():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_mute(coord, zone_index=5)
+    sw.async_write_ha_state = MagicMock()
+    sw._is_on = True
+
+    await sw.async_turn_off()
+
+    _, _, fn, data = sends[0]
+    assert fn == AS_FUNCTION_SET_MUTE
+    assert data == [5, 0]
+    assert sw.is_on is False
+
+
+def test_mute_unique_id_contains_zone_and_mute():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_mute(coord, zone_index=8)
+    assert "8" in sw.unique_id
+    assert "mute" in sw.unique_id
+
+
+def test_mute_name_includes_zone_name():
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_mute(coord, zone_index=1, zone_name="Master Bedroom")
+    assert "Master Bedroom" in sw.name
+    assert "Mute" in sw.name

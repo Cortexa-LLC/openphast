@@ -28,6 +28,8 @@ DEVICE_TYPE_AS8  = 23   # 8-zone audio switcher (kWireDeviceType::kAS8)
 DEVICE_TYPE_RL6  = 27   # 6-relay module (kWireDeviceType::kRL6)
 DEVICE_TYPE_MLC  = 35   # MLC dimmer/switch (kWireDeviceType::kMLC)
 DEVICE_TYPE_APEX6100 = 122  # Apex Destiny 6100 security panel (kWireDeviceType::kApex6100Panel)
+DEVICE_TYPE_IROUT = 8   # IROUT 8-channel IR output card (PHAST_DEVICE_TYPE_IROUT)
+DEVICE_TYPE_TCC   = 24  # TCC IR transmitter module (PHAST_DEVICE_TYPE_TCC)
 
 # Human-readable model names keyed by device_type wire value
 DEVICE_MODEL_NAMES: dict[int, str] = {
@@ -40,6 +42,8 @@ DEVICE_MODEL_NAMES: dict[int, str] = {
     DEVICE_TYPE_RL6:      "RL6",
     DEVICE_TYPE_MLC:      "MLC",
     DEVICE_TYPE_APEX6100: "Apex Destiny 6100",
+    DEVICE_TYPE_IROUT:    "IROUT",
+    DEVICE_TYPE_TCC:      "TCC",
 }
 
 # Relay device types → switch entities
@@ -126,6 +130,16 @@ KEY_STATE_HOLD = 2
 FUNCTION_CODE_DMS_DISPLAY_INFORMATION = 0x06  # Send text to LCD display
 FUNCTION_CODE_DMS_FILL_SCREEN = 0x09          # Clear screen (payload [0x00])
 
+# TCC IR transmitter function codes (PHAST_DEVICE_TYPE_TCC = 24)
+# See docs/panja/PMB-TCC_firm.md and premise/panja/PanjaDriver.h
+FUNCTION_CODE_TCC_EMIT_RESIDENT = 0x05  # EMIT_RESIDENT: fire stored IR code slot
+#   Payload: [target_ir_code, 0] — 0 = emit as stored (single-shot)
+
+# IROUT 8-channel IR output card function codes (PHAST_DEVICE_TYPE_IROUT = 8)
+# See docs/panja/PLC-IROUT_firm.md and premise/panja/PanjaDriver.h
+FUNCTION_CODE_IROUT_PULSE_CODE = 0x01  # PULSE_CODE: transmit IR code on output
+#   Payload: [output_byte] — bits 1-4 = port index, bit 0 = generator (0)
+
 # IMS/DMS display payload constants
 PHAST_DEVICE_DMS_MENULINECOUNT = 6
 PHAST_DEVICE_IMS_MENULINECOUNT = 4
@@ -190,6 +204,34 @@ AS_FUNCTION_SET_CHANNEL_FUNCTION = 0x05
 AS_FUNCTION_RAMP_VOLUME = 0x06
 AS_FUNCTION_SET_ALL_VOLUMES = 0x07
 AS_FUNCTION_SWITCH_ALL_CHANNELS = 0x08
+AS_FUNCTION_SET_BALANCE  = 0x09  # Set zone balance: 0..100, 50 = centre
+AS_FUNCTION_SET_BASS     = 0x0a  # Set zone bass: 0..100, 50 = flat
+AS_FUNCTION_SET_TREBLE   = 0x0b  # Set zone treble: 0..100, 50 = flat
+AS_FUNCTION_SET_LOUDNESS = 0x0c  # Enable/disable loudness compensation: 0/1
+AS_FUNCTION_SET_MUTE     = 0x0d  # Set zone mute level: 0 = unmuted, >0 = muted
+
+# AS_FUNCTION_SETTINGS data offsets (FunctionAsSettings struct, 12 bytes):
+#   [0] OutputChannel   — zone number (1-based)
+#   [1] InputChannel[0] — left input (= source index)
+#   [2] InputChannel[1] — right input (same as left for stereo zones)
+#   [3] Volume          — 0..100
+#   [4] Balance         — 0..100, 50 = centre
+#   [5] ChannelVolume[0]— left channel volume
+#   [6] ChannelVolume[1]— right channel volume
+#   [7] Bass            — 0..100, 50 = flat
+#   [8] Treble          — 0..100, 50 = flat
+#   [9] Loudness        — 0 = off, 1 = on
+#  [10] Mute[0]         — left mute (0 = unmuted, >0 = muted)
+#  [11] Mute[1]         — right mute
+AS_SETTINGS_IDX_ZONE    = 0
+AS_SETTINGS_IDX_SOURCE  = 1
+AS_SETTINGS_IDX_VOLUME  = 3
+AS_SETTINGS_IDX_BALANCE = 4
+AS_SETTINGS_IDX_BASS    = 7
+AS_SETTINGS_IDX_TREBLE  = 8
+AS_SETTINGS_IDX_LOUDNESS= 9
+AS_SETTINGS_IDX_MUTE    = 10
+AS_SETTINGS_MIN_LEN     = 12   # Minimum bytes in a valid SETTINGS payload
 
 # MLC dimmer function codes (FunctionCodeMLC in device_types.h)
 MLC_FUNCTION_GET_STATUS   = 0x01  # kGetStatus  — Request current status

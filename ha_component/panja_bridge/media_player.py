@@ -29,6 +29,15 @@ from .const import (
     AS_FUNCTION_SETTINGS,
     AS_FUNCTION_SET_VOLUME,
     AS_FUNCTION_SWITCH_CHANNEL,
+    AS_SETTINGS_IDX_BALANCE,
+    AS_SETTINGS_IDX_BASS,
+    AS_SETTINGS_IDX_LOUDNESS,
+    AS_SETTINGS_IDX_MUTE,
+    AS_SETTINGS_IDX_SOURCE,
+    AS_SETTINGS_IDX_TREBLE,
+    AS_SETTINGS_IDX_VOLUME,
+    AS_SETTINGS_IDX_ZONE,
+    AS_SETTINGS_MIN_LEN,
     AUDIO_SWITCHER_DEVICE_TYPES,
     DEVICE_MODEL_NAMES,
     DEVICE_TYPE_AS16,
@@ -135,12 +144,20 @@ class PanjaAudioZone(MediaPlayerEntity):
     the coordinator and only processes those where ``data[0]`` matches this
     zone's 1-based index.
 
-    Wire protocol — event data layout for AS_FUNCTION_SETTINGS:
-        ``[zone, source, volume_0_255, muted_0_1]``
+    Wire protocol — event data layout for AS_FUNCTION_SETTINGS (FunctionAsSettings, 12 bytes):
+        ``[zone, input_L, input_R, volume, balance, ch_vol_L, ch_vol_R, bass, treble, loudness, mute_L, mute_R]``
 
     Wire protocol — command data layout:
         :data:`~.const.AS_FUNCTION_SWITCH_CHANNEL`:  ``[zone_index, source_idx]``
-        :data:`~.const.AS_FUNCTION_SET_VOLUME`:      ``[zone_index, volume_0_255]``
+        :data:`~.const.AS_FUNCTION_SET_VOLUME`:      ``[zone_index, volume_0_100]``
+        :data:`~.const.AS_FUNCTION_SET_BALANCE`:     ``[zone_index, balance_0_100]``
+        :data:`~.const.AS_FUNCTION_SET_BASS`:        ``[zone_index, bass_0_100]``
+        :data:`~.const.AS_FUNCTION_SET_TREBLE`:      ``[zone_index, treble_0_100]``
+        :data:`~.const.AS_FUNCTION_SET_LOUDNESS`:    ``[zone_index, 0_or_1]``
+        :data:`~.const.AS_FUNCTION_SET_MUTE`:        ``[zone_index, 0_or_100]``
+
+    EQ state is published as attributes so companion number/switch entities
+    (PanjaAudioZoneEQ, PanjaAudioZoneLoudness, PanjaAudioZoneMute) can read it.
     """
 
     _attr_has_entity_name = True
@@ -182,6 +199,12 @@ class PanjaAudioZone(MediaPlayerEntity):
         self._volume: float | None = None  # 0.0–1.0
         self._muted: bool = False
         self._attr_state: MediaPlayerState = MediaPlayerState.IDLE
+
+        # EQ state (raw 0..100 device values; None until first SETTINGS event)
+        self._balance: int | None = None   # 0..100, 50 = centre
+        self._bass: int | None = None      # 0..100, 50 = flat
+        self._treble: int | None = None    # 0..100, 50 = flat
+        self._loudness: bool = False       # True = loudness on
 
         # Request initial settings from the device on startup.
         # Unique ID: <entry_id>_as<type>_s<subnet>_n<node>_z<zone>
@@ -261,8 +284,8 @@ class PanjaAudioZone(MediaPlayerEntity):
         )
 
     async def async_set_volume_level(self, volume: float) -> None:
-        """Set zone volume (0.0–1.0 → 0–255)."""
-        raw = round(volume * 255)
+        """Set zone volume (0.0–1.0 → 0–100)."""
+        raw = round(volume * 100)
         await self._coordinator.async_send_command(
             self._device_type,
             self._node_id,
@@ -271,22 +294,15 @@ class PanjaAudioZone(MediaPlayerEntity):
         )
 
     async def async_mute_volume(self, mute: bool) -> None:
-        """Mute by setting volume to 0; unmute by requesting current settings.
-
-        The AS16/AS8 protocol does not have a dedicated mute function code.
-        Muting is implemented by sending a zero volume; unmuting issues a
-        GET_SETTINGS request so the device reports its current (non-zero)
-        volume level.
-        """
-        if mute:
-            await self.async_set_volume_level(0.0)
-        else:
-            await self._coordinator.async_send_command(
-                self._device_type,
-                self._node_id,
-                AS_FUNCTION_GET_SETTINGS,
-                [self._zone_index],
-            )
+        """Mute or unmute the zone via the dedicated AS mute function."""
+        from .const import AS_FUNCTION_SET_MUTE  # avoid circular at module level
+        mute_value = 100 if mute else 0
+        await self._coordinator.async_send_command(
+            self._device_type,
+            self._node_id,
+            AS_FUNCTION_SET_MUTE,
+            [self._zone_index, mute_value],
+        )
 
     # ------------------------------------------------------------------
     # Event handler
@@ -298,6 +314,9 @@ class PanjaAudioZone(MediaPlayerEntity):
 
         Only processes :data:`~.const.AS_FUNCTION_SETTINGS` events whose
         ``data[0]`` matches this zone's index.
+
+        Full 12-byte SETTINGS payload (``FunctionAsSettings`` struct):
+            ``[zone, input_L, input_R, volume, balance, ch_vol_L, ch_vol_R, bass, treble, loudness, mute_L, mute_R]``
         """
         if msg.get("type") != MSG_TYPE_EVENT:
             return
@@ -305,22 +324,22 @@ class PanjaAudioZone(MediaPlayerEntity):
             return
 
         data: list[int] = msg.get("data", [])
-        # data layout: [zone, source, volume_0_255, muted_0_1]
-        if len(data) < 4:
+        if len(data) < AS_SETTINGS_MIN_LEN:
             return
 
         # Filter: only handle events for this zone.
-        if data[0] != self._zone_index:
+        if data[AS_SETTINGS_IDX_ZONE] != self._zone_index:
             return
 
-        source_idx = data[1]
-        volume_raw = data[2]  # 0-255
-        muted = bool(data[3])
+        source_idx = data[AS_SETTINGS_IDX_SOURCE]    # data[1]  left input channel
+        volume_raw = data[AS_SETTINGS_IDX_VOLUME]     # data[3]  0..100
+        muted      = bool(data[AS_SETTINGS_IDX_MUTE]) # data[10] left mute (0=off)
 
-        # Rebuild source list from the remaining payload if present.
-        # data[4:] contains source names as a list (protocol extension).
-        if len(data) > 4:
-            self._source_list = [str(s) for s in data[4:]]
+        # EQ fields
+        self._balance  = data[AS_SETTINGS_IDX_BALANCE]  # data[4]  0..100
+        self._bass     = data[AS_SETTINGS_IDX_BASS]      # data[7]  0..100
+        self._treble   = data[AS_SETTINGS_IDX_TREBLE]    # data[8]  0..100
+        self._loudness = bool(data[AS_SETTINGS_IDX_LOUDNESS])  # data[9]
 
         # Map source index to name.
         if self._source_list and 0 <= source_idx < len(self._source_list):
@@ -328,12 +347,36 @@ class PanjaAudioZone(MediaPlayerEntity):
         else:
             self._source = None
 
-        self._volume = volume_raw / 255.0
+        self._volume = volume_raw / 100.0
         self._muted = muted
         self._attr_state = (
             MediaPlayerState.IDLE if muted else MediaPlayerState.PLAYING
         )
         self.async_write_ha_state()
+
+    # ------------------------------------------------------------------
+    # EQ state accessors (used by companion number / switch entities)
+    # ------------------------------------------------------------------
+
+    @property
+    def eq_balance(self) -> int | None:
+        """Balance value 0..100 (50 = centre); None until first SETTINGS event."""
+        return self._balance
+
+    @property
+    def eq_bass(self) -> int | None:
+        """Bass value 0..100 (50 = flat); None until first SETTINGS event."""
+        return self._bass
+
+    @property
+    def eq_treble(self) -> int | None:
+        """Treble value 0..100 (50 = flat); None until first SETTINGS event."""
+        return self._treble
+
+    @property
+    def eq_loudness(self) -> bool:
+        """True if loudness compensation is enabled."""
+        return self._loudness
 
     # ------------------------------------------------------------------
     # DeviceInfo — all zones share one HA device entry per AS module
@@ -349,3 +392,4 @@ class PanjaAudioZone(MediaPlayerEntity):
             manufacturer="AMX/Panja",
             model=model_name,
         )
+

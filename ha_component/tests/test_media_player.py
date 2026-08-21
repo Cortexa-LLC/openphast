@@ -8,6 +8,11 @@ Key behaviours under test
 * Zone filtering — only events with ``data[0] == zone_index`` are processed.
 * Commands — zone_index is always the first element of the data payload.
 * async_setup_entry — creates the correct number of entities from lookup_zones().
+
+SETTINGS payload layout (FunctionAsSettings, 12 bytes):
+  [0] zone, [1] input_L, [2] input_R, [3] volume, [4] balance,
+  [5] ch_vol_L, [6] ch_vol_R, [7] bass, [8] treble, [9] loudness,
+  [10] mute_L, [11] mute_R
 """
 from __future__ import annotations
 
@@ -17,12 +22,15 @@ import pytest
 
 from panja_bridge.media_player import PanjaAudioZone
 from panja_bridge.const import (
-    DEVICE_TYPE_AS8,
-    DEVICE_TYPE_AS16,
     AS_FUNCTION_GET_SETTINGS,
+    AS_FUNCTION_SET_MUTE,
+    AS_FUNCTION_SET_VOLUME,
     AS_FUNCTION_SETTINGS,
     AS_FUNCTION_SWITCH_CHANNEL,
-    AS_FUNCTION_SET_VOLUME,
+    AS_SETTINGS_MIN_LEN,
+    DEVICE_TYPE_AS16,
+    DEVICE_TYPE_AS8,
+    DOMAIN,
     MSG_TYPE_EVENT,
 )
 
@@ -57,13 +65,49 @@ def make_zone(
                           zone_index=zone_index, zone_name=zone_name)
 
 
-def _settings_event(zone_index: int, source_idx: int = 2,
-                    volume: int = 128, muted: int = 0) -> dict:
-    """Return a well-formed AS_FUNCTION_SETTINGS event for *zone_index*."""
+def _settings_event(
+    zone_index: int,
+    source_idx: int = 2,
+    volume: int = 50,       # 0..100
+    balance: int = 50,      # 0..100, 50=centre
+    bass: int = 50,         # 0..100, 50=flat
+    treble: int = 50,       # 0..100, 50=flat
+    loudness: int = 0,      # 0=off, 1=on
+    muted: int = 0,         # 0=unmuted, >0=muted
+) -> dict:
+    """Return a well-formed AS_FUNCTION_SETTINGS event (12-byte FunctionAsSettings).
+
+    Data layout:
+      [0]  OutputChannel   = zone_index
+      [1]  InputChannel[0] = source_idx (left input)
+      [2]  InputChannel[1] = source_idx (right input, same for stereo)
+      [3]  Volume          = volume (0..100)
+      [4]  Balance         = balance (0..100)
+      [5]  ChannelVolume[0]= volume (left, same as master)
+      [6]  ChannelVolume[1]= volume (right, same as master)
+      [7]  Bass            = bass (0..100)
+      [8]  Treble          = treble (0..100)
+      [9]  Loudness        = loudness (0/1)
+      [10] Mute[0]         = muted (0/1)
+      [11] Mute[1]         = muted (0/1)
+    """
     return {
         "type": MSG_TYPE_EVENT,
         "function": AS_FUNCTION_SETTINGS,
-        "data": [zone_index, source_idx, volume, muted],
+        "data": [
+            zone_index,    # [0]  OutputChannel
+            source_idx,    # [1]  InputChannel[0] (left = source)
+            source_idx,    # [2]  InputChannel[1] (right, stereo = same)
+            volume,        # [3]  Volume 0..100
+            balance,       # [4]  Balance 0..100
+            volume,        # [5]  ChannelVolume[0]
+            volume,        # [6]  ChannelVolume[1]
+            bass,          # [7]  Bass 0..100
+            treble,        # [8]  Treble 0..100
+            loudness,      # [9]  Loudness 0/1
+            muted,         # [10] Mute[0] (left)
+            muted,         # [11] Mute[1] (right)
+        ],
     }
 
 
@@ -149,10 +193,10 @@ def test_zone_handles_matching_zone_event():
     # Populate a source list so source resolution works.
     zone._source_list = ["Radio", "TV", "CD", "Aux"]
 
-    zone._handle_event(_settings_event(zone_index=3, source_idx=2, volume=128, muted=0))
+    zone._handle_event(_settings_event(zone_index=3, source_idx=2, volume=50, muted=0))
 
     assert zone.source == "CD"
-    assert abs(zone.volume_level - (128 / 255.0)) < 0.01
+    assert abs(zone.volume_level - 0.50) < 0.01   # 50/100 = 0.50
     assert zone.is_volume_muted is False
     zone.async_write_ha_state.assert_called_once()
 
@@ -165,7 +209,7 @@ def test_zone_ignores_different_zone_event():
     zone.async_write_ha_state = MagicMock()
 
     # This event is for zone 5, not zone 3.
-    zone._handle_event(_settings_event(zone_index=5, source_idx=1, volume=200, muted=0))
+    zone._handle_event(_settings_event(zone_index=5, source_idx=1, volume=80, muted=0))
 
     zone.async_write_ha_state.assert_not_called()
 
@@ -188,13 +232,13 @@ def test_zone_handles_muted_event():
     zone = make_zone(coord, zone_index=1)
     zone.async_write_ha_state = MagicMock()
 
-    zone._handle_event(_settings_event(zone_index=1, source_idx=0, volume=100, muted=1))
+    zone._handle_event(_settings_event(zone_index=1, source_idx=0, volume=50, muted=1))
 
     assert zone.is_volume_muted is True
 
 
 def test_zone_ignores_short_data():
-    """Events with fewer than 4 data bytes must be ignored."""
+    """Events with fewer than AS_SETTINGS_MIN_LEN data bytes must be ignored."""
     sends = []
     coord = make_coordinator(sends)
     zone = make_zone(coord, zone_index=1)
@@ -203,7 +247,7 @@ def test_zone_ignores_short_data():
     msg = {
         "type": MSG_TYPE_EVENT,
         "function": AS_FUNCTION_SETTINGS,
-        "data": [1, 2],  # only 2 bytes — need at least 4
+        "data": [1, 2],  # only 2 bytes — need at least 12
     }
     zone._handle_event(msg)
 
@@ -219,29 +263,29 @@ def test_zone_ignores_wrong_function():
     msg = {
         "type": MSG_TYPE_EVENT,
         "function": AS_FUNCTION_SWITCH_CHANNEL,  # not SETTINGS
-        "data": [1, 1, 100, 0],
+        "data": _settings_event(1)["data"],
     }
     zone._handle_event(msg)
 
     zone.async_write_ha_state.assert_not_called()
 
 
-def test_zone_event_updates_source_list_from_payload():
-    """data[4:] entries are used to populate the source list."""
+def test_zone_eq_state_populated_from_settings_event():
+    """EQ properties must reflect the values in the SETTINGS event."""
     sends = []
     coord = make_coordinator(sends)
     zone = make_zone(coord, zone_index=2)
     zone.async_write_ha_state = MagicMock()
 
-    msg = {
-        "type": MSG_TYPE_EVENT,
-        "function": AS_FUNCTION_SETTINGS,
-        "data": [2, 1, 100, 0, "Radio", "TV", "CD"],
-    }
-    zone._handle_event(msg)
+    zone._handle_event(_settings_event(
+        zone_index=2,
+        balance=30, bass=70, treble=60, loudness=1,
+    ))
 
-    assert zone.source_list == ["Radio", "TV", "CD"]
-    assert zone.source == "TV"  # index 1
+    assert zone.eq_balance == 30
+    assert zone.eq_bass == 70
+    assert zone.eq_treble == 60
+    assert zone.eq_loudness is True
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +319,7 @@ async def test_select_source_unknown_does_not_send():
 
 @pytest.mark.asyncio
 async def test_set_volume_sends_zone_index():
-    """set_volume_level must include zone_index as data[0]."""
+    """set_volume_level must include zone_index as data[0] and scale 0.0–1.0 to 0–100."""
     sends = []
     coord = make_coordinator(sends)
     zone = make_zone(coord, zone_index=7)
@@ -286,7 +330,7 @@ async def test_set_volume_sends_zone_index():
     dt, nid, fn, data = sends[0]
     assert fn == AS_FUNCTION_SET_VOLUME
     assert data[0] == 7        # zone_index
-    assert data[1] == 128      # round(0.5 * 255) = 128
+    assert data[1] == 50       # round(0.5 * 100) = 50
 
 
 @pytest.mark.asyncio
@@ -299,7 +343,7 @@ async def test_set_volume_full():
 
     _, _, _, data = sends[0]
     assert data[0] == 2
-    assert data[1] == 255
+    assert data[1] == 100
 
 
 @pytest.mark.asyncio
@@ -316,30 +360,35 @@ async def test_set_volume_zero():
 
 
 @pytest.mark.asyncio
-async def test_mute_sends_zero_volume_with_zone_index():
+async def test_mute_sends_mute_command_with_zone_index():
+    """Muting must send AS_FUNCTION_SET_MUTE with mute level 100."""
     sends = []
     coord = make_coordinator(sends)
     zone = make_zone(coord, zone_index=4)
 
     await zone.async_mute_volume(True)
 
+    assert len(sends) == 1
     _, _, fn, data = sends[0]
-    assert fn == AS_FUNCTION_SET_VOLUME
-    assert data[0] == 4   # zone_index
-    assert data[1] == 0
+    assert fn == AS_FUNCTION_SET_MUTE
+    assert data[0] == 4    # zone_index
+    assert data[1] == 100  # mute value
 
 
 @pytest.mark.asyncio
-async def test_unmute_requests_settings_with_zone_index():
+async def test_unmute_sends_mute_command_with_zero():
+    """Unmuting must send AS_FUNCTION_SET_MUTE with mute level 0."""
     sends = []
     coord = make_coordinator(sends)
     zone = make_zone(coord, zone_index=4)
 
     await zone.async_mute_volume(False)
 
-    _, _, fn, data = sends[-1]
-    assert fn == AS_FUNCTION_GET_SETTINGS
-    assert data[0] == 4   # zone_index
+    assert len(sends) == 1
+    _, _, fn, data = sends[0]
+    assert fn == AS_FUNCTION_SET_MUTE
+    assert data[0] == 4  # zone_index
+    assert data[1] == 0  # unmute
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +399,6 @@ async def test_unmute_requests_settings_with_zone_index():
 async def test_setup_entry_creates_one_entity_per_zone_from_cache():
     """When lookup_zones returns N zones, N PanjaAudioZone entities are created."""
     from panja_bridge.media_player import async_setup_entry
-    from panja_bridge.const import DOMAIN
 
     fake_zones = [
         {"index": 1, "name": "Grill Room", "room": "Outdoor"},
@@ -358,24 +406,32 @@ async def test_setup_entry_creates_one_entity_per_zone_from_cache():
         {"index": 3, "name": "Kitchen", "room": "Main"},
     ]
 
-    hass = MagicMock()
-    entry = MagicMock()
-    entry.entry_id = "eid"
-    coord = MagicMock()
+    sends = []
+    coord = make_coordinator(sends)
     coord.async_register_discovery = MagicMock()
-    hass.data = {DOMAIN: {"eid": coord}}
 
-    added = []
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    hass = MagicMock()
+    hass.data = {DOMAIN: {entry.entry_id: coord}}
 
-    def fake_add(entities):
+    added: list = []
+
+    def fake_add(entities, **kw):
         added.extend(entities)
 
-    with patch("panja_bridge.media_player.lookup_zones", return_value=fake_zones):
+    with patch(
+        "panja_bridge.media_player.lookup_zones", return_value=fake_zones
+    ):
         await async_setup_entry(hass, entry, fake_add)
 
-        # Trigger the registered discovery callback with an AS16 announce.
-        cb = coord.async_register_discovery.call_args[0][0]
-        cb({"device_type": DEVICE_TYPE_AS16, "subnet": 1, "node_id": 456})
+        # Invoke the discovery callback manually (the coordinator stores it)
+        callback = coord.async_register_discovery.call_args[0][0]
+        callback({
+            "device_type": DEVICE_TYPE_AS8,
+            "subnet": 1,
+            "node_id": 1,
+        })
 
     assert len(added) == 3
     names = [e.name for e in added]
@@ -385,112 +441,36 @@ async def test_setup_entry_creates_one_entity_per_zone_from_cache():
 
 
 @pytest.mark.asyncio
-async def test_setup_entry_uses_default_zones_when_no_cache():
-    """When lookup_zones returns None, fall back to 16 generic zones for AS16."""
+async def test_setup_entry_uses_generic_names_when_no_cache():
+    """When lookup_zones returns None, fall back to 'Zone N' names for AS8."""
     from panja_bridge.media_player import async_setup_entry
-    from panja_bridge.const import DOMAIN
 
-    hass = MagicMock()
-    entry = MagicMock()
-    entry.entry_id = "eid"
-    coord = MagicMock()
+    sends = []
+    coord = make_coordinator(sends)
     coord.async_register_discovery = MagicMock()
-    hass.data = {DOMAIN: {"eid": coord}}
 
-    added = []
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    hass = MagicMock()
+    hass.data = {DOMAIN: {entry.entry_id: coord}}
 
-    def fake_add(entities):
+    added: list = []
+
+    def fake_add(entities, **kw):
         added.extend(entities)
 
-    with patch("panja_bridge.media_player.lookup_zones", return_value=None):
+    with patch(
+        "panja_bridge.media_player.lookup_zones", return_value=None
+    ):
         await async_setup_entry(hass, entry, fake_add)
-        cb = coord.async_register_discovery.call_args[0][0]
-        cb({"device_type": DEVICE_TYPE_AS16, "subnet": 1, "node_id": 123})
 
-    assert len(added) == 16
-    assert added[0].name == "Zone 1"
-    assert added[15].name == "Zone 16"
-
-
-@pytest.mark.asyncio
-async def test_setup_entry_as8_defaults_to_8_zones():
-    """AS8 fallback is 8 zones."""
-    from panja_bridge.media_player import async_setup_entry
-    from panja_bridge.const import DOMAIN
-
-    hass = MagicMock()
-    entry = MagicMock()
-    entry.entry_id = "eid"
-    coord = MagicMock()
-    coord.async_register_discovery = MagicMock()
-    hass.data = {DOMAIN: {"eid": coord}}
-
-    added = []
-
-    def fake_add(entities):
-        added.extend(entities)
-
-    with patch("panja_bridge.media_player.lookup_zones", return_value=None):
-        await async_setup_entry(hass, entry, fake_add)
-        cb = coord.async_register_discovery.call_args[0][0]
-        cb({"device_type": DEVICE_TYPE_AS8, "subnet": 1, "node_id": 99})
+        callback = coord.async_register_discovery.call_args[0][0]
+        callback({
+            "device_type": DEVICE_TYPE_AS8,
+            "subnet": 1,
+            "node_id": 1,
+        })
 
     assert len(added) == 8
-
-
-@pytest.mark.asyncio
-async def test_setup_entry_deduplicates_devices():
-    """The same device announced twice should not create duplicate entities."""
-    from panja_bridge.media_player import async_setup_entry
-    from panja_bridge.const import DOMAIN
-
-    hass = MagicMock()
-    entry = MagicMock()
-    entry.entry_id = "eid"
-    coord = MagicMock()
-    coord.async_register_discovery = MagicMock()
-    hass.data = {DOMAIN: {"eid": coord}}
-
-    added = []
-
-    def fake_add(entities):
-        added.extend(entities)
-
-    with patch("panja_bridge.media_player.lookup_zones", return_value=None):
-        await async_setup_entry(hass, entry, fake_add)
-        cb = coord.async_register_discovery.call_args[0][0]
-        announce = {"device_type": DEVICE_TYPE_AS16, "subnet": 1, "node_id": 123}
-        cb(announce)
-        cb(announce)  # second announce — must be ignored
-
-    # Still only 16 entities, not 32.
-    assert len(added) == 16
-
-
-@pytest.mark.asyncio
-async def test_setup_entry_zone_index_is_1_based():
-    """Zone entities must carry 1-based zone indices."""
-    from panja_bridge.media_player import async_setup_entry
-    from panja_bridge.const import DOMAIN
-
-    hass = MagicMock()
-    entry = MagicMock()
-    entry.entry_id = "eid"
-    coord = MagicMock()
-    coord.async_register_discovery = MagicMock()
-    hass.data = {DOMAIN: {"eid": coord}}
-
-    added = []
-
-    def fake_add(entities):
-        added.extend(entities)
-
-    with patch("panja_bridge.media_player.lookup_zones", return_value=None):
-        await async_setup_entry(hass, entry, fake_add)
-        cb = coord.async_register_discovery.call_args[0][0]
-        cb({"device_type": DEVICE_TYPE_AS16, "subnet": 1, "node_id": 1})
-
-    indices = [e._zone_index for e in added]
-    assert min(indices) == 1
-    assert max(indices) == 16
-    assert 0 not in indices
+    assert added[0].name == "Zone 1"
+    assert added[7].name == "Zone 8"

@@ -300,6 +300,11 @@ enum class FunctionCodeAS : std::uint8_t {
     kRampVolume         = 0x06,
     kSetAllVolumes      = 0x07,
     kSwitchAllChannels  = 0x08,
+    kSetBalance         = 0x09,  ///< Set zone balance 0..100 (50 = centre).
+    kSetBass            = 0x0a,  ///< Set zone bass 0..100 (50 = flat).
+    kSetTreble          = 0x0b,  ///< Set zone treble 0..100 (50 = flat).
+    kSetLoudness        = 0x0c,  ///< Enable/disable loudness compensation (0/1).
+    kSetMute            = 0x0d,  ///< Set zone mute 0..100 (0 = unmuted).
 };
 
 /// AS channel function type
