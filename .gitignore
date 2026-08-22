@@ -22,11 +22,11 @@ Landmark/
 Testing/
 
 # AI/LLM transient working files (not for version control)
-.ai/tasks/
+.ai/
 .beads/
-.claude/.coordination-checkpoint
-.claude/.watchdog-checkpoint
-.claude/settings.local.json
+# Local ai-pack workflow config (commands/hooks/rules/skills) — machine-local,
+# regenerable from the ai-pack plugin; a snapshot lives in the project overlay.
+.claude/
 
 # Site-specific project data (per-installation, not generic code)
 projects/
