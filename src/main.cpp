@@ -30,7 +30,10 @@
 // ---------------------------------------------------------------------------
 
 namespace {
-panja::PanjaBridge* g_bridge = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+// Namespace-scope state is unavoidable here: a POSIX signal handler takes no
+// user argument, so the object it must reach cannot be passed in. Suppressed
+// at project level (sonar-project.properties, entry e7) rather than inline.
+panja::PanjaBridge* g_bridge = nullptr;
 } // namespace
 
 static void signal_handler(int /*signum*/) noexcept {

@@ -14,17 +14,18 @@
 #include <cstdint>
 #include <cstddef>
 
-// Use the C++ standard attribute [[gnu::packed]] / __attribute__((packed))
-// for cross-platform 1-byte packing.  We also bracket the file with
-// #pragma pack to be safe on MSVC.
-#if defined(_MSC_VER)
-#  pragma pack(push, 1)
-#endif
+// 1-byte packing comes from __attribute__((packed)) on every struct below
+// (PANJA_PACKED).  There is no MSVC #pragma pack fallback: this project is
+// Linux-only and builds with GCC or Clang (see CLAUDE.md), and an empty
+// PANJA_PACKED on another compiler would mis-pack every wire struct
+// silently, so an unsupported compiler is rejected outright below.
 
 namespace panja {
 
 // ---------------------------------------------------------------------------
-// Primitive type aliases matching the original Windows BYTE/USHORT/ULONG.
+// Primitive type aliases mirroring the BYTE/USHORT/ULONG of the original
+// driver this file was ported from.  Provenance only — nothing here depends
+// on Windows.
 // ---------------------------------------------------------------------------
 using byte_t   = std::uint8_t;
 using ushort_t = std::uint16_t;
@@ -36,7 +37,7 @@ using ulong_t  = std::uint32_t;
 #if defined(__GNUC__) || defined(__clang__)
 #  define PANJA_PACKED __attribute__((packed))
 #else
-#  define PANJA_PACKED
+#  error "panja/packet.h requires GCC or Clang: the wire structs rely on __attribute__((packed)); this project is Linux-only (see CLAUDE.md)."
 #endif
 
 // ===========================================================================
@@ -1063,9 +1064,5 @@ static_assert(sizeof(FunctionIn5State) == 1, "FunctionIn5State must be 1 byte");
 // ===========================================================================
 
 } // namespace panja
-
-#if defined(_MSC_VER)
-#  pragma pack(pop)
-#endif
 
 #undef PANJA_PACKED
