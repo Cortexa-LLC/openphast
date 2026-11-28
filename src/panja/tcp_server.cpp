@@ -27,7 +27,8 @@ namespace panja {
 static void SetNonBlocking(int fd) {
     int flags = ::fcntl(fd, F_GETFL, 0);
     flags = std::max(flags, 0);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    // fcntl() is variadic by POSIX definition; there is no non-variadic
+    // equivalent. Suppressed at project level (e8).
     ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
@@ -75,7 +76,7 @@ void TcpServer::Listen(const std::string& addr, uint16_t port) {
         throw std::runtime_error("TcpServer: invalid address: " + addr);
     }
 
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- POSIX socket API
+    // POSIX socket API: sockaddr_in must be passed as sockaddr* (e3).
     if (::bind(fd, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) < 0) {
         ::close(fd);
         throw std::runtime_error(std::string("TcpServer: bind(): ") + std::strerror(errno));
@@ -89,7 +90,7 @@ void TcpServer::Listen(const std::string& addr, uint16_t port) {
     // Discover the actual port (important when port=0 was requested)
     sockaddr_in bound{};
     socklen_t   bound_len = sizeof(bound);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- POSIX socket API
+    // POSIX socket API: sockaddr_in must be passed as sockaddr* (e3).
     if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &bound_len) == 0) {
         port_ = ntohs(bound.sin_port);
     } else {
@@ -220,7 +221,7 @@ void TcpServer::AcceptPending() {
         sockaddr_in peer{};
         socklen_t   peer_len = sizeof(peer);
         int cfd = ::accept(listen_fd_,
-                           // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- POSIX socket API
+                           // POSIX socket API: sockaddr_in as sockaddr* (e3).
                            reinterpret_cast<sockaddr*>(&peer),
                            &peer_len);
         if (cfd < 0) {

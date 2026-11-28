@@ -148,11 +148,11 @@ private:
 
     // Secondary index: (device_type, subnet) → node_id, populated by
     // RegisterDevice() from Version packets.
+    // A private, plain-data aggregate used only as a map key: public members
+    // are required for aggregate initialisation and the defaulted operator==.
     struct DeviceTypeSubnetKey {
-        // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
         std::uint8_t device_type{};
         std::uint8_t subnet{};
-        // NOLINTEND(misc-non-private-member-variables-in-classes)
         bool operator==(const DeviceTypeSubnetKey&) const noexcept = default;
     };
     struct DeviceTypeSubnetHash {
