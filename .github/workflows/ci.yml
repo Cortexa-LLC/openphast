@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a PR makes the previous run irrelevant.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # tools/ — overlay resolution, .env generation, and docker-compose rendering.
+  # Deliberately installs NO Home Assistant: tools/ must stay runnable without
+  # it (see docs/architecture/project-overlay-config.md section 2.1).  The
+  # compose tests need Docker, which the GitHub runners provide, so the overlay
+  # mount paths are validated here rather than skipped.
+  # ---------------------------------------------------------------------------
+  tools:
+    name: tools + config validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: tools/requirements-dev.txt
+
+      - name: Install test requirements
+        run: python -m pip install --upgrade pip -r tools/requirements-dev.txt
+
+      - name: Show resolved configuration
+        run: python tools/setup_dev.py --check
+
+      - name: Assert no overlay leaks into CI
+        # No overlay is cloned here, so every consumer must fall back to the
+        # bundled example data.  A non-empty projects/ would mean site data
+        # reached the public repo.
+        run: |
+          if [ -n "$(ls -A projects 2>/dev/null)" ]; then
+            echo "::error::projects/ is not empty in CI — site data must never be committed"
+            exit 1
+          fi
+
+      - name: Verify docker compose is available
+        # The compose tests skip silently when it is missing; in CI that would
+        # quietly drop the config validation this job exists for.
+        run: docker compose version
+
+      - name: Run tests
+        run: python -m pytest tools/tests -v
+
+  # ---------------------------------------------------------------------------
+  # Home Assistant custom component.
+  # ---------------------------------------------------------------------------
+  ha-component:
+    name: ha_component
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: ha_component/requirements-dev.txt
+
+      - name: Install test requirements
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r ha_component/requirements-dev.txt
+
+      - name: Run tests
+        working-directory: ha_component
+        run: python -m pytest -v
+
+  # ---------------------------------------------------------------------------
+  # C++20 daemon. Linux-only runtime (AF_PACKET raw sockets); the unit tests do
+  # not open raw sockets, so they run without extra capabilities.
+  # ---------------------------------------------------------------------------
+  daemon:
+    name: panja-bridge (C++20)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        working-directory: build
+        run: ctest --output-on-failure

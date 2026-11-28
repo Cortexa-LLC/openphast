@@ -103,13 +103,20 @@ Get-Content .env | ForEach-Object {
 ## Build and test
 
 ```bash
+# Python test environments (.venv, gitignored)
+python3 tools/setup_dev.py
+
 # C++ daemon (Linux; requires CAP_NET_RAW at runtime)
 cmake -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 cd build && ctest --output-on-failure
 
-# HA component tests
+# HA component tests (Linux/macOS — Home Assistant does not support Windows)
 cd ha_component && python3 -m pytest
+
+# Overlay resolution, .env generation and compose config validation.
+# No Home Assistant needed; the compose tests skip without Docker.
+python3 -m pytest tools/tests
 
 # Full offline simulation (daemon + simulator, no hardware)
 docker-compose --profile sim up --build

@@ -40,9 +40,13 @@ HOST_KEYS = (
     "PANJA_MAC",
 )
 
-# Settings whose values are paths *inside* a container.  They must not be
-# exported on the host (ADR section 2.4) — docker-compose.yml derives them.
+# Settings whose values are paths *inside* a container, so a value written by
+# hand in an overlay cannot be trusted: it describes a mount this repo controls.
+# They are derived here instead of being copied (ADR section 2.4).
 CONTAINER_KEYS = ("SIM_CONFIG",)
+
+# Where docker-compose.yml mounts the active overlay inside panja-sim.
+SIM_OVERLAY_MOUNT = "/panja_project"
 
 # Overlay contract (see README.md).  Missing optional files are reported, not fatal.
 REQUIRED_FILES = ("device_cache.json",)
@@ -67,6 +71,36 @@ def read_overlay_values(overlay: Path) -> tuple[dict[str, str], Path | None]:
                 print(f"warning: cannot read {path}: {exc}", file=sys.stderr)
                 return {}, None
     return {}, None
+
+
+def derive_sim_config(overlay: Path) -> tuple[str | None, str | None]:
+    """Return (SIM_CONFIG value, note) for an overlay's simulator topology.
+
+    The value is a path *inside* the panja-sim container.  docker-compose.yml
+    mounts the active overlay at SIM_OVERLAY_MOUNT, so an overlay topology is
+    reachable at /panja_project/sim/<file>.json.
+
+    This is derived rather than copied from the overlay's own env file on
+    purpose: overlays wrote /sim/<file>.json, which is the repo's bundled sim/
+    directory and never contained their topology, so a site simulation run died
+    on a missing config file.
+    """
+    sim_dir = overlay / "sim"
+    if not sim_dir.is_dir():
+        return None, None
+
+    topologies = sorted(p.name for p in sim_dir.glob("*.json"))
+    if not topologies:
+        return None, None
+    if len(topologies) > 1:
+        return None, (
+            f"overlay ships {len(topologies)} sim topologies "
+            f"({', '.join(topologies)}); SIM_CONFIG left unset — set it to "
+            f"{SIM_OVERLAY_MOUNT}/sim/<file>.json to pick one"
+        )
+
+    value = f"{SIM_OVERLAY_MOUNT}/sim/{topologies[0]}"
+    return value, f"SIM_CONFIG derived from overlay topology sim/{topologies[0]}"
 
 
 def overlay_ref(overlay: Path, root: Path) -> str:
@@ -112,12 +146,19 @@ def build_env(overlay: Path, root: Path) -> tuple[list[str], list[str]]:
     if skipped:
         notes.append(f"empty in overlay, not written: {', '.join(skipped)}")
 
+    sim_config, sim_note = derive_sim_config(overlay)
+    if sim_config:
+        lines.append("")
+        lines.append(f"SIM_CONFIG={sim_config}")
+    if sim_note:
+        notes.append(sim_note)
+
     for key in CONTAINER_KEYS:
-        if key in values:
+        if key in values and values[key] != sim_config:
             notes.append(
-                f"{key}={values[key]} is a container path and was not copied; "
-                "docker-compose.yml derives it (overlay topologies live at "
-                "/panja_project/sim/<file>.json)"
+                f"ignored {key}={values[key]} from the overlay: it is a path "
+                f"inside the container, and {SIM_OVERLAY_MOUNT} is where this "
+                "repo mounts the overlay"
             )
 
     dropped = [

@@ -40,10 +40,15 @@ cmake -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build            # must succeed with zero errors and zero warnings
 cd build && ctest --output-on-failure
 
+# One-time: create .venv and install both test requirement sets
+python3 tools/setup_dev.py          # --check reports status without installing
+
 # HA component
 cd ha_component && python3 -m pytest
 
-# tools/ (runs without Home Assistant installed — see tools/requirements-dev.txt)
+# tools/ — overlay resolution, .env generation, compose rendering.
+# Runs without Home Assistant installed (tools/requirements-dev.txt).
+# The docker-compose tests skip where Docker is absent; CI runs them.
 python3 -m pytest tools/tests
 
 # Full offline simulation (daemon + MCU simulator, no hardware)
@@ -53,13 +58,21 @@ docker-compose --profile sim up --build
 TDD is the norm here: write the failing test first (RED-GREEN-REFACTOR).
 Coverage targets: 80%+ overall, 95%+ for packet encode/decode.
 
-`.github/workflows/claude-pr-review.yml` posts an advisory Claude review on
-every same-repo, non-draft PR, plus a `Claude verdict` check that fails only on
-a request-changes verdict. It needs the repo secret `CLAUDE_CODE_OAUTH_TOKEN`
-(minted locally with `claude setup-token`); without it the review job skips
-cleanly rather than failing. The workflow header carries the full provisioning
-and security notes. Merging stays a human act — never enable GitHub auto-merge
-on this repo.
+Two workflows run on every PR:
+
+- `.github/workflows/ci.yml` — three jobs: the tools suite plus compose config
+  validation, the HA component suite, and the C++ build with ctest. Home
+  Assistant does not support Windows, so the component suite is Linux-only —
+  on a Windows host run `tools/setup_dev.py --tools-only` and let CI cover the
+  rest.
+- `.github/workflows/claude-pr-review.yml` — an advisory Claude review on every
+  same-repo, non-draft PR, plus a `Claude verdict` check that fails only on a
+  request-changes verdict. It needs the repo secret `CLAUDE_CODE_OAUTH_TOKEN`
+  (minted locally with `claude setup-token`); without it the review job skips
+  cleanly rather than failing. The workflow header carries the full
+  provisioning and security notes.
+
+Merging stays a human act — never enable GitHub auto-merge on this repo.
 
 ## Hard rules
 
