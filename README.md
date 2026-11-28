@@ -43,7 +43,28 @@ a private repo cloned under the gitignored `projects/` folder:
 
 ```bash
 git clone <your-private-project-repo> projects/myhome
-export PANJA_PROJECT_DIR=$PWD/projects/myhome   # optional if only one project is cloned
+```
+
+That is usually all the setup there is: when exactly one overlay is cloned under
+`projects/`, every consumer auto-discovers it — no environment variables, on any
+platform.
+
+With more than one overlay cloned, or to configure a deploy target, select one
+explicitly. `tools/use_project.py` writes the repo-root `.env` that Docker
+Compose auto-loads and the Python code reads:
+
+```bash
+python3 tools/use_project.py myhome     # writes .env
+python3 tools/use_project.py --list     # show cloned overlays
+```
+
+`.env` is gitignored, holds no shell syntax, and is read natively by Docker
+Compose, Python, bash and PowerShell — see `env.example` for the full contract
+and `docs/architecture/project-overlay-config.md` for the resolution order. A
+real environment variable always overrides it:
+
+```bash
+PANJA_PROJECT_DIR=projects/other python3 tools/merge_device_cache.py
 ```
 
 An overlay can provide any of:
@@ -55,6 +76,7 @@ An overlay can provide any of:
 | `rooms.json` | `tools/parse_landmark.py` | site room and keypad-button lexicons |
 | `areas.json` | `tools/merge_device_cache.py` | device-name-prefix → HA area table |
 | `automation_config.json` | `tools/generate_automations.py` | room light scopes, audio entities |
+| `env` (or legacy `deploy.env`) | `tools/use_project.py` | deploy host/user, capture iface/MAC |
 
 Without an overlay, everything falls back to a bundled fictional example
 installation (`ha_component/panja_bridge/example_device_cache.json`), which is
@@ -62,7 +84,21 @@ also what the test suite runs against.
 
 Deployment settings are environment variables: `PANJA_DEPLOY_HOST` /
 `PANJA_DEPLOY_USER` (tools/deploy.py), `PANJA_IFACE` / `PANJA_MAC` /
-`SIM_CONFIG` (docker-compose).
+`SIM_CONFIG` (docker-compose). Put them in `.env` — copy `env.example`, or let
+`tools/use_project.py` generate it from the overlay. To load them into a shell
+instead:
+
+```bash
+set -a; . ./.env; set +a                                  # bash / zsh
+```
+
+```powershell
+Get-Content .env | ForEach-Object {
+  if ($_ -match '^\s*([A-Za-z_]\w*)=(.*)$') {
+    [Environment]::SetEnvironmentVariable($matches[1], $matches[2].Trim())
+  }
+}
+```
 
 ## Build and test
 

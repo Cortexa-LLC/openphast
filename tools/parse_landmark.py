@@ -42,13 +42,14 @@ Macro Extraction (--macros flag):
     Exact scene levels require Landmark programming software to decode fully.
 """
 
-import os
 import sys
 import struct
 import re
 import json
 import argparse
 from pathlib import Path
+
+from _project import project_dir
 
 # Magic bytes
 PPD_MAGIC = bytes([0x09, 0xBA, 0xDC, 0xFE])  # at offset 0 in .ppd
@@ -88,11 +89,21 @@ KNOWN_ROOMS = [
 ]
 
 def _load_project_rooms() -> None:
-    """Merge site-specific room/button names from the project overlay."""
-    proj = os.environ.get('PANJA_PROJECT_DIR')
-    if not proj:
+    """Merge site-specific room/button names from the project overlay.
+
+    Optional enrichment, so an unresolved overlay is not fatal here — but it is
+    reported, because silently parsing with only the generic lexicon produced
+    confusingly generic output before.
+    """
+    proj = project_dir()
+    if proj is None:
+        print(
+            'NOTE: no project overlay resolved; using generic room/button names only.\n'
+            '      Select one with: python3 tools/use_project.py <name>',
+            file=sys.stderr,
+        )
         return
-    rooms_file = Path(proj) / 'rooms.json'
+    rooms_file = proj / 'rooms.json'
     if not rooms_file.exists():
         return
     data = json.loads(rooms_file.read_text(encoding='utf-8'))
