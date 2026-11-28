@@ -163,6 +163,27 @@ def test_project_dir_env_var_relative_with_backslashes(fake_root, monkeypatch):
     assert pp.project_dir(root=fake_root) == overlay
 
 
+def test_project_dir_windows_absolute_is_not_joined_to_repo_root(fake_root, monkeypatch):
+    """A .env written on Windows, read on POSIX, must not resolve under the repo.
+
+    Path.is_absolute() is platform-dependent, so "C:/sites/myhome" looks
+    relative on Linux. Joining it under the repo root would silently point at
+    repo_root/C:/sites/myhome; the honest outcome is to keep it absolute so a
+    caller using require_project_dir() fails loudly on a missing overlay.
+    """
+    monkeypatch.setenv("PANJA_PROJECT_DIR", r"C:\sites\myhome")
+    resolved = pp.project_dir(root=fake_root)
+    assert resolved == Path("C:/sites/myhome")
+    assert fake_root not in resolved.parents
+
+
+def test_project_dir_unc_absolute_is_not_joined_to_repo_root(fake_root, monkeypatch):
+    monkeypatch.setenv("PANJA_PROJECT_DIR", r"\\nas\sites\myhome")
+    resolved = pp.project_dir(root=fake_root)
+    assert resolved == Path("//nas/sites/myhome")
+    assert fake_root not in resolved.parents
+
+
 def test_project_dir_from_env_file(fake_root):
     overlay = _overlay(fake_root, "myhome")
     (fake_root / ".env").write_text("PANJA_PROJECT_DIR=projects/myhome\n", encoding="utf-8")

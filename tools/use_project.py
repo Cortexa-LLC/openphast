@@ -197,6 +197,11 @@ def resolve_overlay(name: str | None, root: Path) -> Path:
             f"       python3 tools/use_project.py <name>"
         )
 
+    # A bare name always means projects/<name>, never a same-named directory in
+    # the cwd: running this from the repo root with a ./myhome lying about would
+    # otherwise select the wrong tree. So an argument is only taken as a literal
+    # path when it carries path structure (a parent segment, hence name != the
+    # whole argument) or is absolute.
     direct = Path(name)
     if direct.is_dir() and (direct.name != name or direct.is_absolute()):
         return direct

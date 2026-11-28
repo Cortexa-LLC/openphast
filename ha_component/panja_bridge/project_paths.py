@@ -28,6 +28,7 @@ data, which is the documented behaviour.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -178,6 +179,23 @@ def overlay_candidates(root: Optional[Path] = None) -> list[Path]:
     )
 
 
+# Drive-letter ("C:/site") and UNC ("//host/share") prefixes, tested after
+# backslashes have been normalised to forward slashes.
+_WINDOWS_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:/|//)")
+
+
+def _is_absolute(value: str) -> bool:
+    """True for POSIX, Windows drive-letter and UNC absolute paths alike.
+
+    ``Path.is_absolute()`` is platform-dependent: on POSIX it reports False for
+    ``C:/site``, so a ``.env`` written on Windows and read on Linux would be
+    joined under the repo root and silently resolve somewhere plausible but
+    wrong. Treating it as absolute instead lets it fail loudly as a missing
+    overlay, which is the honest outcome.
+    """
+    return Path(value).is_absolute() or bool(_WINDOWS_ABSOLUTE.match(value))
+
+
 def project_dir(root: Optional[Path] = None) -> Optional[Path]:
     """Return the active project overlay directory, or None if unresolved.
 
@@ -190,8 +208,9 @@ def project_dir(root: Optional[Path] = None) -> Optional[Path]:
     configured = env_value(PROJECT_DIR_VAR, root=root)
     if configured:
         # Normalise so a PowerShell-flavoured relative path works everywhere.
-        path = Path(configured.replace("\\", "/"))
-        return path if path.is_absolute() else root / path
+        normalised = configured.replace("\\", "/")
+        path = Path(normalised)
+        return path if _is_absolute(normalised) else root / path
 
     candidates = overlay_candidates(root)
     if len(candidates) == 1:
