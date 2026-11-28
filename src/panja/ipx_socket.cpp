@@ -310,11 +310,14 @@ IpxSocket::IpxSocket(std::string_view interface_name, uint16_t src_socket,
     std::memcpy(src_mac_.data(), ifr.ifr_hwaddr.sa_data, 6U);
 
     // ---- Bind to the interface -------------------------
-    const struct sockaddr_ll sa{
-        .sll_family   = AF_PACKET,
-        .sll_protocol = htons(kEthPAll),
-        .sll_ifindex  = if_index_,
-    };
+    // Zero-initialise, then assign only what bind() needs.  A designated
+    // initializer omitting sll_hatype/sll_pkttype/sll_halen/sll_addr trips
+    // -Wmissing-field-initializers (fatal here under -Werror) on GCC, and this
+    // is the idiom the rest of the daemon uses for sockaddr setup.
+    struct sockaddr_ll sa{};
+    sa.sll_family   = AF_PACKET;
+    sa.sll_protocol = htons(kEthPAll);
+    sa.sll_ifindex  = if_index_;
 
     {
         const void* sa_ptr = &sa;
@@ -382,13 +385,13 @@ bool IpxSocket::SendFrame(const std::array<uint8_t, 6>& dest_mac,
 
     auto frame = BuildFrame(src_mac_, src_socket_, dest_mac, dest_socket, payload);
 
-    // sendto() with sockaddr_ll specifying the destination interface + MAC
-    sockaddr_ll sa{
-        .sll_family   = AF_PACKET,
-        .sll_protocol = htons(kEthPAll),
-        .sll_ifindex  = if_index_,
-        .sll_halen    = 6U,
-    };
+    // sendto() with sockaddr_ll specifying the destination interface + MAC.
+    // Zero-initialise then assign (see the bind() site above for why).
+    sockaddr_ll sa{};
+    sa.sll_family   = AF_PACKET;
+    sa.sll_protocol = htons(kEthPAll);
+    sa.sll_ifindex  = if_index_;
+    sa.sll_halen    = 6U;
     std::ranges::copy(dest_mac, sa.sll_addr);
 
     const void* sa_ptr = &sa;
