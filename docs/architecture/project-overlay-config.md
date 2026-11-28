@@ -43,7 +43,12 @@ export PANJA_PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   `C:\Projects\openphast\projects\myhome`, macOS yields `/Users/...`. Docker
   Compose on Windows mishandles the MSYS form.
 - `SIM_CONFIG=/sim/myhome.json` is a path *inside* the simulator container,
-  sharing a namespace with host paths. It is meaningless on the host.
+  sharing a namespace with host paths. It is meaningless on the host — and it
+  was also simply wrong: `/sim` is where compose mounts the **repo's** bundled
+  `sim/` directory, which never contained a site topology. The overlay ships
+  its topology in its own `sim/` directory, so a site simulation run died on a
+  missing config file. An overlay cannot know the mount layout this repo
+  chooses, so it must not be the thing that states it.
 
 ---
 
@@ -114,10 +119,25 @@ values are still honoured for overlays cloned outside the tree. Storing an absol
 path is the same defect class as the `config/custom_components/panja_bridge` symlink
 that pointed at a retired macOS checkout (fixed in `c9fd568`).
 
-### 2.4 Container paths stay out of the host environment file
+### 2.4 Container paths are derived, never copied from an overlay
 
-`SIM_CONFIG` is derived inside `docker-compose.yml` from the overlay mount point rather
-than being exported on the host, so host and container namespaces no longer mix.
+`SIM_CONFIG` names a path inside the `panja-sim` container, so its value depends on a
+mount layout that this repo owns and an overlay cannot know. `docker-compose.yml` now
+mounts the active overlay at `/panja_project` in the sim service, and
+`use_project.py` derives the value from the topology the overlay actually ships:
+
+```
+projects/<name>/sim/<file>.json   →   SIM_CONFIG=/panja_project/sim/<file>.json
+```
+
+A `SIM_CONFIG` found in an overlay's own env file is reported and ignored. With no
+topology shipped, the variable is left unset and compose falls back to the repo's
+bundled `/sim/example.json`. Two or more topologies is not guessed at: the variable is
+left unset and the candidates are printed.
+
+Compose's variable interpolation cannot test whether a file exists, so the derivation
+belongs in the generator rather than in the compose file — but the value still never
+reaches a human as something to maintain by hand.
 
 ### 2.5 A bootstrap command, not a symlink
 
