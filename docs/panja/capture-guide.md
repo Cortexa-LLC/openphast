@@ -33,7 +33,9 @@ From Landmark Network page screenshots (2026-04-17) and existing pcapng files:
 **Naming convention:** `<Device>-<Action>.pcapng`
 
 **Where to capture:** On the Landmark PC's network interface that connects to the Panja network.
-MCU MAC: `00:60:9f:00:01:ca`
+MCU MAC: `00:60:9f:xx:xx:xx` — `00:60:9f` is the Panja/AMX OUI; read the
+last three octets off your own MCU (they identify a specific unit, so no real
+value belongs in this repo).
 
 ---
 
