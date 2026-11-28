@@ -50,6 +50,14 @@ docker-compose --profile sim up --build
 TDD is the norm here: write the failing test first (RED-GREEN-REFACTOR).
 Coverage targets: 80%+ overall, 95%+ for packet encode/decode.
 
+`.github/workflows/claude-pr-review.yml` posts an advisory Claude review on
+every same-repo, non-draft PR, plus a `Claude verdict` check that fails only on
+a request-changes verdict. It needs the repo secret `CLAUDE_CODE_OAUTH_TOKEN`
+(minted locally with `claude setup-token`); without it the review job skips
+cleanly rather than failing. The workflow header carries the full provisioning
+and security notes. Merging stays a human act — never enable GitHub auto-merge
+on this repo.
+
 ## Hard rules
 
 - **C++20, Linux-only runtime.** No Windows/ATL/COM dependencies.
