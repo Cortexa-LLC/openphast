@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Merge projects/example/neuron_ids.json (primary) with projects/example/devices.json
-(PPJ room/zone) into projects/example/device_cache.json, keyed by neuron_id with
-subnet+node as fallback.
+"""Merge the active project overlay's neuron_ids.json (primary) with its
+devices.json (PPJ room/zone) into the overlay's device_cache.json, keyed by
+neuron_id with subnet+node as fallback.
 
 Also propagates sub-device metadata (contacts, zones, channels) from the PPJ-parsed
-device data (projects/example/devices_ppj.json) into the cache entries for PLC-IN7,
+device data (the overlay's devices_ppj.json) into the cache entries for PLC-IN7,
 PLB-AS16, and PLC-RL8 devices.
 
-The merged cache is also written to ha_component/panja_bridge/example_device_cache.json
-for use by the HA component during local development.
+The merged cache is also written to ha_component/panja_bridge/device_cache.json
+(gitignored) as the runtime copy for the HA component.  The bundled
+example_device_cache.json is never overwritten.
+
+The overlay is resolved by $PANJA_PROJECT_DIR, then .env, then auto-discovery of
+a single directory under projects/ — see
+docs/architecture/project-overlay-config.md.  Running without a resolvable
+overlay is an error.
 
 Usage:
     python3 tools/merge_device_cache.py
@@ -17,18 +23,18 @@ Usage:
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).parent.parent
-# Active project overlay: $PANJA_PROJECT_DIR, or the bundled example inputs.
-PROJECT_DIR = Path(os.environ.get("PANJA_PROJECT_DIR", REPO_ROOT / "projects" / "example"))
-NEURON_IDS_PATH = PROJECT_DIR / "neuron_ids.json"
-PPJ_DEVICES_PATH = PROJECT_DIR / "devices.json"
-PPJ_FULL_PATH    = PROJECT_DIR / "devices_ppj.json"
-OUTPUT_PATH = PROJECT_DIR / "device_cache.json"
+from _project import ProjectOverlayError, project_dir, require_project_dir
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# The active overlay is resolved lazily (in main()), not at import time: this
+# module must stay importable with no overlay selected, but *running* it without
+# one has to fail loudly.  It previously defaulted to projects/example, a path
+# that does not exist — see docs/architecture/project-overlay-config.md.
 
 # Path to the runtime copy of the cache inside the HA component directory.
 # Site caches are written to device_cache.json (gitignored) so real project
@@ -76,8 +82,15 @@ AREA_PREFIX_TABLE: list[tuple[str, str]] = [
 
 
 def _load_project_areas() -> None:
-    """Prepend site-specific area prefixes from the project overlay."""
-    areas_file = PROJECT_DIR / "areas.json"
+    """Prepend site-specific area prefixes from the project overlay.
+
+    Tolerant by design: areas.json is optional, and this runs at import time.
+    main() is where a missing overlay becomes an error.
+    """
+    proj = project_dir()
+    if proj is None:
+        return
+    areas_file = proj / "areas.json"
     if not areas_file.exists():
         return
     data = json.loads(areas_file.read_text(encoding="utf-8"))
@@ -242,24 +255,32 @@ def build_cache(
 
 
 def main() -> int:
-    print(f"Reading {NEURON_IDS_PATH}")
-    with NEURON_IDS_PATH.open() as fh:
+    # Site data is mandatory here, so an unresolved overlay is fatal.
+    project = require_project_dir()
+    neuron_ids_path = project / "neuron_ids.json"
+    ppj_devices_path = project / "devices.json"
+    ppj_full_path = project / "devices_ppj.json"
+    output_path = project / "device_cache.json"
+    print(f"Project overlay: {project}")
+
+    print(f"Reading {neuron_ids_path}")
+    with neuron_ids_path.open() as fh:
         neuron_data = json.load(fh)
 
-    print(f"Reading {PPJ_DEVICES_PATH}")
-    with PPJ_DEVICES_PATH.open() as fh:
+    print(f"Reading {ppj_devices_path}")
+    with ppj_devices_path.open() as fh:
         ppj_data = json.load(fh)
 
     # Load the fully-enriched PPJ device data (with contacts/zones/channels) if it exists.
     ppj_full_data: dict | None = None
-    if PPJ_FULL_PATH.exists():
-        print(f"Reading {PPJ_FULL_PATH} (sub-device metadata)")
-        with PPJ_FULL_PATH.open() as fh:
+    if ppj_full_path.exists():
+        print(f"Reading {ppj_full_path} (sub-device metadata)")
+        with ppj_full_path.open() as fh:
             ppj_full_data = json.load(fh)
     else:
-        print(f"NOTE: {PPJ_FULL_PATH} not found — sub-device metadata will not be included.")
+        print(f"NOTE: {ppj_full_path} not found — sub-device metadata will not be included.")
         print("      Run: python3 tools/parse_landmark.py <file.ppj> --contacts --zones --channels")
-        print(f"           -o {PPJ_FULL_PATH}")
+        print(f"           -o {ppj_full_path}")
 
     cache, unmapped = build_cache(neuron_data, ppj_data, ppj_full_data)
 
@@ -274,8 +295,8 @@ def main() -> int:
         "devices": cache,
     }
 
-    print(f"Writing {OUTPUT_PATH}")
-    with OUTPUT_PATH.open("w") as fh:
+    print(f"Writing {output_path}")
+    with output_path.open("w") as fh:
         json.dump(output, fh, indent=2)
     print(f"  → {len(cache)} entries written")
 
@@ -311,4 +332,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except ProjectOverlayError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(2)

@@ -20,11 +20,12 @@ Requirements:
 """
 
 import argparse
-import os
 import pathlib
 import shlex
 import subprocess
 import sys
+
+from _project import env_value
 
 # Project root is the parent of the directory containing this script.
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -70,17 +71,35 @@ def main() -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--host",
-        default=os.environ.get("PANJA_DEPLOY_HOST", "192.168.1.100"),
-        help="Remote hostname/IP (env: PANJA_DEPLOY_HOST)",
+        default=env_value("PANJA_DEPLOY_HOST"),
+        help="Remote hostname/IP (env or .env: PANJA_DEPLOY_HOST)",
     )
     parser.add_argument(
         "--user",
-        default=os.environ.get("PANJA_DEPLOY_USER", "user"),
-        help="SSH username (env: PANJA_DEPLOY_USER)",
+        default=env_value("PANJA_DEPLOY_USER"),
+        help="SSH username (env or .env: PANJA_DEPLOY_USER)",
     )
     parser.add_argument("--test", action="store_true",    help="Run ctest after build")
     parser.add_argument("--dry-run", action="store_true", help="Print commands, do not run")
     args = parser.parse_args()
+
+    # No fallback target: this rsyncs a source tree and runs a remote build, so
+    # a hardcoded default host/user would deploy to whatever machine happens to
+    # answer at that address.  Make the caller say where.
+    missing = [
+        name
+        for name, value in (("--host", args.host), ("--user", args.user))
+        if not value
+    ]
+    if missing:
+        print(
+            f"error: no deploy target: {', '.join(missing)} not given and "
+            "PANJA_DEPLOY_HOST / PANJA_DEPLOY_USER are unset.\n"
+            "       Set them in .env (python3 tools/use_project.py <name>) or "
+            "pass --host/--user.",
+            file=sys.stderr,
+        )
+        return 2
 
     print(f"Deploying to {args.user}@{args.host} …")
 

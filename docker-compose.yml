@@ -17,10 +17,16 @@
 #   Home Assistant UI: http://localhost:8123
 #   panja-bridge TCP:  localhost:4196
 #
-# Environment variables:
+# Environment variables (compose auto-loads the repo-root .env — generate it
+# with `python3 tools/use_project.py <name>`; see
+# docs/architecture/project-overlay-config.md):
+#   PANJA_PROJECT_DIR  Project overlay dir, relative to the repo root
+#                      (default: ./examples/overlay — an empty placeholder)
 #   PANJA_IFACE   Network interface (default: lo for simulation, use eth0 for production)
 #   PANJA_MAC     Host MAC address  (default: 02:00:00:00:00:01 for simulation)
-#   SIM_CONFIG    JSON config file for panja-sim (default: /sim/example.json)
+#   SIM_CONFIG    JSON config file for panja-sim, as an in-container path
+#                 (default: /sim/example.json; overlay topologies are at
+#                 /panja_project/sim/<file>.json)
 #   SIM_DEVICES   Override device list (comma-separated type:subnet:node, overrides SIM_CONFIG)
 # =============================================================================
 
@@ -50,6 +56,11 @@ services:
 
     volumes:
       - ./sim:/sim:ro
+      # The active overlay, so a site-specific topology can be used without
+      # copying it into the repo. SIM_CONFIG is a path *inside* this container:
+      # /sim/<file>.json for bundled topologies, /panja_project/sim/<file>.json
+      # for one shipped by an overlay.
+      - ${PANJA_PROJECT_DIR:-./examples/overlay}:/panja_project:ro
 
     environment:
       SIM_IFACE: ${PANJA_IFACE:-lo}
@@ -136,11 +147,14 @@ services:
       - ./config/configuration.yaml:/config/configuration.yaml:ro
 
       # Project overlay (site-specific device cache, apex zone map, …).
-      # Defaults to the repo's gitignored projects/ dir; set PANJA_PROJECT_DIR
-      # on the host (e.g. via `source projects/<name>/deploy.env`) to select a
-      # specific overlay. Harmless when empty — the component falls back to
-      # the bundled example installation.
-      - ${PANJA_PROJECT_DIR:-./projects}:/config/panja_project:ro
+      # Select one with `python3 tools/use_project.py <name>`, which writes
+      # PANJA_PROJECT_DIR into the repo-root .env that compose auto-loads.
+      #
+      # The default is an empty placeholder overlay, NOT ./projects: mounting
+      # the parent of all overlays put device_cache.json one level below where
+      # the component looks, so a cloned site silently served example data.
+      # See docs/architecture/project-overlay-config.md.
+      - ${PANJA_PROJECT_DIR:-./examples/overlay}:/config/panja_project:ro
 
     environment:
       TZ: America/Chicago

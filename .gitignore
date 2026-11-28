@@ -31,6 +31,13 @@ Testing/
 # Site-specific project data (per-installation, not generic code)
 projects/
 
+# Generated environment selection (see env.example, tools/use_project.py).
+# Holds the active overlay path and deploy target; never committed.
+.env
+
+# Local virtualenv for the tools/ test suite (tools/requirements-dev.txt)
+.venv/
+
 # Deployed site device cache (written by tools/merge_device_cache.py)
 ha_component/panja_bridge/device_cache.json
 

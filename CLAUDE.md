@@ -43,6 +43,9 @@ cd build && ctest --output-on-failure
 # HA component
 cd ha_component && python3 -m pytest
 
+# tools/ (runs without Home Assistant installed — see tools/requirements-dev.txt)
+python3 -m pytest tools/tests
+
 # Full offline simulation (daemon + MCU simulator, no hardware)
 docker-compose --profile sim up --build
 ```
@@ -94,10 +97,24 @@ Apex Destiny 6100=122. See `ha_component/panja_bridge/const.py` and
 | `PANJA_PROJECT_DIR` | HA component, tools, docker-compose | selects the project overlay |
 | `PANJA_DEPLOY_HOST` / `PANJA_DEPLOY_USER` | `tools/deploy.py` | daemon deploy target |
 | `PANJA_IFACE` / `PANJA_MAC` | docker-compose | capture interface / host MAC |
-| `SIM_CONFIG` | docker-compose (sim profile) | simulator topology JSON |
+| `SIM_CONFIG` | docker-compose (sim profile) | simulator topology JSON (in-container path) |
 
-Overlays conventionally ship a `deploy.env` that exports all of these —
-`source projects/<name>/deploy.env` before deploying.
+**Usually none of these need setting.** With exactly one overlay cloned under
+`projects/`, it is auto-discovered by every consumer on every platform. The one
+resolver is `ha_component/panja_bridge/project_paths.py` (a leaf module with no
+HA imports); `tools/` reaches it through `tools/_project.py`, because the
+component directory is deployed standalone and must never import from `tools/`.
+
+For anything that cannot be discovered, values live in a gitignored repo-root
+`.env` — plain `KEY=value`, no shell syntax, auto-loaded by Docker Compose and
+read by the Python consumers. Generate it with
+`python3 tools/use_project.py <name>`; the committed template is `env.example`.
+Never add a per-consumer fallback for a missing overlay: tools that need site
+data call `require_project_dir()` and fail loudly. See
+`docs/architecture/project-overlay-config.md`.
+
+Overlays may still ship a bash `deploy.env`; `use_project.py` reads it as data
+rather than sourcing it, so it works from PowerShell too.
 
 ## HA dev container
 
@@ -105,10 +122,14 @@ Overlays conventionally ship a `deploy.env` that exports all of these —
 bind-mounted read-only, so Python changes only need a container restart:
 
 ```bash
-source projects/<name>/deploy.env        # optional: select overlay
+python3 tools/use_project.py <name>      # optional: select overlay (writes .env)
 docker compose up -d homeassistant       # (re)create with current mounts
 docker restart homeassistant             # pick up component code changes
 ```
+
+Compose auto-loads `.env`, so no shell sourcing is needed. Without it the
+overlay mount defaults to the empty `examples/overlay/` placeholder and the
+component serves bundled example data.
 
 ## Documentation map
 
@@ -117,4 +138,5 @@ docker restart homeassistant             # pick up component code changes
 | `docs/architecture/driver-analysis.md` | in-depth PHAST protocol analysis |
 | `docs/architecture/architecture.md` | system-level architecture |
 | `docs/architecture/landmark-file-format.md` | Landmark `.ppj`/`.ppd` binary format |
+| `docs/architecture/project-overlay-config.md` | overlay selection and `.env` contract |
 | `docs/panja/` | per-device-type protocol notes |

@@ -19,10 +19,11 @@ Pipeline:
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 from textwrap import dedent
+
+from _project import project_dir
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -165,12 +166,23 @@ ALL_AUDIO_ENTITIES = [
 
 
 def _load_project_automation_config() -> None:
-    """Override the example tables from the project overlay (if configured)."""
+    """Override the example tables from the project overlay (if configured).
+
+    Optional enrichment, so an unresolved overlay is not fatal here — but it is
+    reported, because generating automations against the fictional example
+    entity names looks plausible and is useless.
+    """
     global FIREPLACE_SWITCH, INTERCOM_SCRIPT, ALL_AUDIO_ENTITIES
-    proj = os.environ.get('PANJA_PROJECT_DIR')
-    if not proj:
+    proj = project_dir()
+    if proj is None:
+        print(
+            'NOTE: no project overlay resolved; using example light scopes and '
+            'audio entities.\n'
+            '      Select one with: python3 tools/use_project.py <name>',
+            file=sys.stderr,
+        )
         return
-    cfg_file = Path(proj) / 'automation_config.json'
+    cfg_file = proj / 'automation_config.json'
     if not cfg_file.exists():
         return
     cfg = json.loads(cfg_file.read_text(encoding='utf-8'))

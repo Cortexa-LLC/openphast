@@ -1,0 +1,3 @@
+# Requirements for running the tools/ test suite.
+# Deliberately minimal: tools/ must stay runnable without Home Assistant.
+pytest

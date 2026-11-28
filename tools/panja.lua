@@ -49,7 +49,7 @@
 -- CAPTURE FILTER (tcpdump / Wireshark capture dialog)
 -- -----------------------------------------------------
 --   ipx                                   All IPX traffic
---   ether src 00:60:9f:00:0e:f3           Frames from example MCU only
+--   ether src 00:60:9f:00:01:ca           Frames from example MCU only
 -- =============================================================================
 
 local panja = Proto("panja", "Panja PHAST Protocol")

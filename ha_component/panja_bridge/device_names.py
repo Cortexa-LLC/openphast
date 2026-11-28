@@ -35,9 +35,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Optional
+
+from .project_paths import project_dir as _resolve_project_dir
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,12 +51,15 @@ _LOGGER = logging.getLogger(__name__)
 # Resolution order:
 #   1. $PANJA_PROJECT_DIR/device_cache.json — explicit project overlay
 #      (a site-specific project repo cloned anywhere, e.g. projects/<name>/).
-#   2. projects/<name>/device_cache.json — auto-discovered when exactly one
+#   2. .env at the repo root — PANJA_PROJECT_DIR=projects/<name>.
+#   3. projects/<name>/device_cache.json — auto-discovered when exactly one
 #      project is cloned under the gitignored projects/ directory.
-#   3. device_cache.json next to this module — site cache placed here by the
+#   4. device_cache.json next to this module — site cache placed here by the
 #      deploy workflow (gitignored).
-#   4. example_device_cache.json next to this module — bundled example data
+#   5. example_device_cache.json next to this module — bundled example data
 #      for a fictional installation (also used by the test suite).
+#
+# Steps 1-3 are implemented once in project_paths.project_dir().
 _LOCAL_CACHE = Path(__file__).parent / "example_device_cache.json"
 # Site cache dropped next to the module by the deploy workflow (gitignored).
 _DEPLOYED_CACHE = Path(__file__).parent / "device_cache.json"
@@ -64,19 +68,12 @@ _DEPLOYED_CACHE = Path(__file__).parent / "device_cache.json"
 def project_dir() -> Optional[Path]:
     """Return the active project overlay directory, or None.
 
-    $PANJA_PROJECT_DIR wins; otherwise a single directory under the
-    repo-root projects/ folder is auto-discovered.
+    Thin wrapper over :func:`project_paths.project_dir` — the shared resolver
+    used by the tools as well, so every consumer answers "which overlay is
+    active?" identically.  Kept as a module-level name because it is part of
+    this module's public surface.
     """
-    env_dir = os.environ.get("PANJA_PROJECT_DIR")
-    if env_dir:
-        return Path(env_dir)
-
-    projects_root = Path(__file__).parent.parent.parent / "projects"
-    candidates = sorted(p for p in projects_root.glob("*") if p.is_dir())
-    if len(candidates) == 1:
-        return candidates[0]
-
-    return None
+    return _resolve_project_dir()
 
 
 def _resolve_cache_path() -> Path:
