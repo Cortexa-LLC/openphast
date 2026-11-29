@@ -53,8 +53,17 @@ Checks: >
 #   explicitly permits specializing std::hash in namespace std for user types.
 #   DeviceRegistry's DeviceKey hash is a standard-compliant specialization.
 
+# Findings are gated in CI by tools/check_clang_tidy_suppressions.py, which
+# reconciles the report against sonar-project.properties, so clang-tidy itself
+# must exit 0 on a warning and let the reconciler judge.
 WarningsAsErrors: ''
-HeaderFilterRegex: '.*'
+
+# Our own headers only.  '.*' also matched FetchContent dependencies and the
+# system C library, whose findings this project can neither fix nor usefully
+# suppress.  Matched as a search against the full path, so an absolute CI
+# workspace path works too; '-src/' suffixes under _deps/ do not match,
+# because the pattern requires 'src' to be a whole path segment.
+HeaderFilterRegex: '(^|/)src/'
 FormatStyle: none
 CheckOptions:
   - key: readability-identifier-naming.ClassCase

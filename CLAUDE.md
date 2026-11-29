@@ -40,6 +40,13 @@ cmake -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build            # must succeed with zero errors and zero warnings
 cd build && ctest --output-on-failure
 
+# clang-tidy, reconciled against sonar-project.properties (what CI gates on).
+# Needs clang-tidy + run-clang-tidy; Linux-only, like the daemon itself.
+cmake -B build-tidy -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=OFF \
+      -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_CXX_COMPILER=clang++
+run-clang-tidy -p build-tidy -quiet "^$PWD/src/" > build/clang-tidy-report.txt
+python3 tools/check_clang_tidy_suppressions.py build/clang-tidy-report.txt
+
 # One-time: create .venv and install both test requirement sets
 python3 tools/setup_dev.py          # --check reports status without installing
 
@@ -60,11 +67,11 @@ Coverage targets: 80%+ overall, 95%+ for packet encode/decode.
 
 Two workflows run on every PR:
 
-- `.github/workflows/ci.yml` — three jobs: the tools suite plus compose config
-  validation, the HA component suite, and the C++ build with ctest. Home
-  Assistant does not support Windows, so the component suite is Linux-only —
-  on a Windows host run `tools/setup_dev.py --tools-only` and let CI cover the
-  rest.
+- `.github/workflows/ci.yml` — four jobs: the tools suite plus compose config
+  validation, the HA component suite, the C++ build with ctest, and clang-tidy
+  with a suppression audit. Home Assistant does not support Windows, so the
+  component suite is Linux-only — on a Windows host run
+  `tools/setup_dev.py --tools-only` and let CI cover the rest.
 - `.github/workflows/claude-pr-review.yml` — an advisory Claude review on every
   same-repo, non-draft PR, plus a `Claude verdict` check that fails only on a
   request-changes verdict. It needs the repo secret `CLAUDE_CODE_OAUTH_TOKEN`
@@ -84,7 +91,10 @@ Merging stays a human act — never enable GitHub auto-merge on this repo.
 - **No MQTT.** The HA integration is a direct custom component over TCP.
 - **Never suppress linter/static-analysis findings inline** (`// NOLINT`,
   `// NOSONAR`, per-line pragmas). Fix the code; project-level suppressions
-  live only in `sonar-project.properties` with a written rationale.
+  live only in `sonar-project.properties` with a written rationale. CI enforces
+  both halves of that bargain: the `clang-tidy` job fails on a finding no entry
+  covers **and** on an entry that matches no finding, since a rule key naming a
+  check clang-tidy never emits reads as deliberate while protecting nothing.
 - All C++ code goes in `src/`, HA Python code in `ha_component/`.
 
 ## Key protocol constants
