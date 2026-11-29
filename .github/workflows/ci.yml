@@ -80,6 +80,70 @@ jobs:
         run: python -m pytest -v
 
   # ---------------------------------------------------------------------------
+  # clang-tidy, reconciled against sonar-project.properties.
+  #
+  # CLAUDE.md forbids inline suppressions, so every unavoidable finding lives as
+  # a project-level entry with a written rationale.  Nothing checked that list
+  # until now: a new finding could appear unnoticed, and an entry whose ruleKey
+  # named a check clang-tidy never emits read as deliberate while protecting
+  # nothing.  tools/check_clang_tidy_suppressions.py fails the build on either.
+  #
+  # The toolchain version is pinned deliberately.  Each clang-tidy release adds
+  # checks, so a floating version would turn unrelated PRs red on findings their
+  # authors did not introduce; bumping it is then a reviewed change of its own.
+  # ---------------------------------------------------------------------------
+  clang-tidy:
+    name: clang-tidy + suppression audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install clang-tidy 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             cmake ninja-build clang-18 clang-tidy-18 clang-tools-18
+
+      - name: Configure
+        # A dedicated build tree: compile_commands.json must name clang++ so
+        # clang-tidy resolves the same resource dir and built-in includes as the
+        # recorded compile flags.  BUILD_TESTING=OFF skips the GoogleTest fetch,
+        # since sonar.sources is src/ and tests/ is outside this gate's scope.
+        # No build step follows — clang-tidy parses each TU itself, and nothing
+        # in this project generates a header at build time.
+        run: >
+          cmake -B build-tidy -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTING=OFF
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_CXX_COMPILER=clang++-18
+
+      - name: Run clang-tidy over src/
+        # The positional argument is a regex matched against the compilation
+        # database, which also holds the FetchContent dependencies' sources.
+        #
+        # clang-tidy exits non-zero when a translation unit fails to parse, and
+        # that must not abort the step: a parse failure surfaces as a
+        # clang-diagnostic-error finding, which the audit below reports as
+        # unaccounted-for.  A report that never got written fails the audit too,
+        # because every suppression then matches nothing.
+        run: |
+          mkdir -p build
+          run-clang-tidy-18             -p build-tidy             -j "$(nproc)"             -quiet             "^${GITHUB_WORKSPACE}/src/"             > build/clang-tidy-report.txt 2>&1 || true
+          echo "report: $(wc -l < build/clang-tidy-report.txt) lines"
+
+      - name: Reconcile findings with sonar-project.properties
+        run: |
+          python3 tools/check_clang_tidy_suppressions.py             build/clang-tidy-report.txt             --root "${GITHUB_WORKSPACE}"
+
+      - name: Upload clang-tidy report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clang-tidy-report
+          path: build/clang-tidy-report.txt
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
   # C++20 daemon. Linux-only runtime (AF_PACKET raw sockets); the unit tests do
   # not open raw sockets, so they run without extra capabilities.
   # ---------------------------------------------------------------------------
