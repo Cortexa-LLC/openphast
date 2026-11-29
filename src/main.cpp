@@ -19,6 +19,7 @@
 #include "panja/version.hpp"
 
 #include <csignal>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -36,7 +37,7 @@ namespace {
 panja::PanjaBridge* g_bridge = nullptr;
 } // namespace
 
-static void signal_handler(int /*signum*/) noexcept {
+static void SignalHandler(int /*signum*/) noexcept {
     if (g_bridge) {
         g_bridge->Stop();
     }
@@ -52,7 +53,7 @@ static bool ParseMac(const char* str, std::array<std::uint8_t, 6>& out) {
     if (std::strlen(str) != 17) {
         return false;
     }
-    for (int i = 0; i < 6; ++i) {
+    for (std::size_t i = 0; i < 6; ++i) {
         const char* p = str + i * 3;
         char* end = nullptr;
         const unsigned long val = std::strtoul(p, &end, 16);
@@ -62,7 +63,7 @@ static bool ParseMac(const char* str, std::array<std::uint8_t, 6>& out) {
         if (i < 5 && *(p + 2) != ':') {
             return false;
         }
-        out[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(val);
+        out[i] = static_cast<std::uint8_t>(val);
     }
     return true;
 }
@@ -83,7 +84,7 @@ int main(int argc, char* argv[]) {
 
     // Require at least <interface> and <host-mac>.
     if (argc - arg < 2) {
-        std::cerr << "panja-bridge v" << panja::version() << "\n"
+        std::cerr << "panja-bridge v" << panja::Version() << "\n"
                   << "Usage: " << argv[0]
                   << " [--promisc] <interface> <host-mac> [<tcp-addr> [<tcp-port>]]\n"
                   << "Example: " << argv[0]
@@ -114,7 +115,7 @@ int main(int argc, char* argv[]) {
         ++arg;
     }
 
-    std::cerr << "panja-bridge v" << panja::version()
+    std::cerr << "panja-bridge v" << panja::Version()
               << " starting on " << config.iface
               << " TCP " << config.tcp_addr << ":" << config.tcp_port
               << (config.promisc ? " [promisc]" : "") << "\n";
@@ -124,8 +125,8 @@ int main(int argc, char* argv[]) {
         g_bridge = &bridge;
 
         // Install signal handlers for graceful shutdown.
-        std::signal(SIGINT,  signal_handler);
-        std::signal(SIGTERM, signal_handler);
+        std::signal(SIGINT,  SignalHandler);
+        std::signal(SIGTERM, SignalHandler);
 
         bridge.Run();
 
