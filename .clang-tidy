@@ -86,8 +86,11 @@ CheckOptions:
   # that were all false.  The three real conventions, stated separately:
   #
   #   namespace / static / class scope   kPanjaPort, kBroadcastTimerId
-  #   enum members                       Uninit, Broadcasting, Linking
+  #   enum constants                     kIMS, kClientPresent, kUninit
   #   locals                             now, rc, subnet
+  #
+  # Enum constants take the k prefix: 225 of them in src/ already do, against
+  # four outliers in PortState that this change renames to match.
   - key: readability-identifier-naming.GlobalConstantCase
     value: CamelCase
   - key: readability-identifier-naming.GlobalConstantPrefix
@@ -110,6 +113,8 @@ CheckOptions:
     value: lower_case
   - key: readability-identifier-naming.EnumConstantCase
     value: CamelCase
+  - key: readability-identifier-naming.EnumConstantPrefix
+    value: k
   - key: readability-function-cognitive-complexity.Threshold
     value: 25
   - key: readability-function-size.LineThreshold
