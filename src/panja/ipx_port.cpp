@@ -860,7 +860,7 @@ void IpxPort::HandleSentMessage(std::span<const std::uint8_t> body) {
         return;  // Unknown device — nothing to dispatch.
     }
 
-    const std::uint8_t device_type = static_cast<std::uint8_t>(entry->type);
+    const auto device_type = static_cast<std::uint8_t>(entry->type);
     if (device_type != kWireDeviceType::kIMS &&
         device_type != kWireDeviceType::kDMS) {
         return;  // Only handle display packets for IMS/DMS.

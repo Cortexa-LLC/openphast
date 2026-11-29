@@ -135,18 +135,18 @@ public:
     // Observers
     // -----------------------------------------------------------------------
 
-    PortState State() const noexcept { return state_; }
+    [[nodiscard]] PortState State() const noexcept { return state_; }
 
     /// The MCU's 6-byte address (valid only when state == Initialized).
-    const std::array<std::uint8_t, 6>& McuAddress() const noexcept {
+    [[nodiscard]] const std::array<std::uint8_t, 6>& McuAddress() const noexcept {
         return mcu_address_;
     }
 
     /// The port number advertised by the MCU (valid only when Initialized).
-    std::uint16_t McuPort() const noexcept { return mcu_port_; }
+    [[nodiscard]] std::uint16_t McuPort() const noexcept { return mcu_port_; }
 
     /// Number of consecutive ACK timeouts detected since last successful ACK.
-    int TimeoutCount() const noexcept { return timeout_count_; }
+    [[nodiscard]] int TimeoutCount() const noexcept { return timeout_count_; }
 
     // -----------------------------------------------------------------------
     // Event callback
@@ -189,29 +189,29 @@ public:
 
     /// Build a raw CLIENT_PRESENT broadcast packet.
     /// Returns the full byte vector (PacketHeader, no body).
-    std::vector<std::uint8_t> BuildClientPresent() const;
+    [[nodiscard]] std::vector<std::uint8_t> BuildClientPresent() const;
 
     /// Build a raw MCU_ACK reply packet directed at the given MCU address/port.
-    std::vector<std::uint8_t> BuildMcuAck(
+    [[nodiscard]] std::vector<std::uint8_t> BuildMcuAck(
         const std::array<std::uint8_t, 6>& mcu_addr,
         std::uint16_t                      mcu_port) const;
 
     /// Build a raw NETWORK_HEARTBEAT packet.
     /// Constructs a minimal PhastSimplePacket heartbeat (management message).
-    std::vector<std::uint8_t> BuildHeartbeat() const;
+    [[nodiscard]] std::vector<std::uint8_t> BuildHeartbeat() const;
 
     /// Build a kLinkReset (0x0f) packet — triggers MCU_ACK, then we send NOT_LINKED.
-    std::vector<std::uint8_t> BuildLinkReset() const;
+    [[nodiscard]] std::vector<std::uint8_t> BuildLinkReset() const;
 
     /// Build a FUNCTION_LINK_STATE{kNotLinked} broadcast packet.
     /// Sent after the kLinkReset ACK is received.  Causes all devices on the
     /// MCU to respond with FUNCTION_VERSION announces.
-    std::vector<std::uint8_t> BuildLinkStateNotLinked() const;
+    [[nodiscard]] std::vector<std::uint8_t> BuildLinkStateNotLinked() const;
 
     /// Build a FUNCTION_LINK_STATE{kNormalReadyMode} unicast for one device.
     /// Sent after each FUNCTION_VERSION is received from a specific device.
-    std::vector<std::uint8_t> BuildLinkStateNormalReady(std::uint8_t subnet,
-                                                         std::uint8_t node) const;
+    [[nodiscard]] std::vector<std::uint8_t> BuildLinkStateNormalReady(std::uint8_t subnet,
+                                                                       std::uint8_t node) const;
 
 private:
     // -----------------------------------------------------------------------

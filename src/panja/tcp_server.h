@@ -91,10 +91,10 @@ public:
     // Observers
     // -----------------------------------------------------------------------
 
-    bool     IsListening()  const;
-    uint16_t Port()         const;
-    int      ListenFd()     const;
-    size_t   ClientCount()  const;
+    [[nodiscard]] bool     IsListening()  const;
+    [[nodiscard]] uint16_t Port()         const;
+    [[nodiscard]] int      ListenFd()     const;
+    [[nodiscard]] size_t   ClientCount()  const;
 
 private:
     // -----------------------------------------------------------------------
