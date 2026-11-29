@@ -50,11 +50,11 @@ struct DeviceEntry {
 
     /// Time of the most recent inbound application event from this device.
     /// Initialised to the epoch (zero); set on every HandleReceivedMessage hit.
-    std::chrono::steady_clock::time_point last_event_at;
+    std::chrono::steady_clock::time_point last_event_at{};
 
     /// Time when the daemon last sent FUNCTION_LINK_STATE{kNormalReadyMode}
     /// to this device.  Used to detect stale links.
-    std::chrono::steady_clock::time_point normal_ready_sent_at;
+    std::chrono::steady_clock::time_point normal_ready_sent_at{};
 };
 
 } // namespace panja

@@ -75,10 +75,10 @@ inline constexpr int kLinkingBurstCount     = 15;
 // ---------------------------------------------------------------------------
 
 enum class PortState : std::uint8_t {
-    Uninit       = 0,  ///< Not yet initialised.
-    Broadcasting = 1,  ///< Sending CLIENT_PRESENT, waiting for MCU_PRESENT.
-    Linking      = 2,  ///< Sent kLinkReset; awaiting MCU_ACK to broadcast NOT_LINKED.
-    Initialized  = 3,  ///< Fully linked; heartbeat active.
+    kUninit       = 0,  ///< Not yet initialised.
+    kBroadcasting = 1,  ///< Sending CLIENT_PRESENT, waiting for MCU_PRESENT.
+    kLinking      = 2,  ///< Sent kLinkReset; awaiting MCU_ACK to broadcast NOT_LINKED.
+    kInitialized  = 3,  ///< Fully linked; heartbeat active.
 };
 
 // ---------------------------------------------------------------------------
@@ -254,7 +254,7 @@ private:
     std::array<std::uint8_t, 6>            host_mac_{};
     ISocket*                                socket_;
     DeviceRegistry*                         registry_;
-    PortState                              state_{PortState::Uninit};
+    PortState                              state_{PortState::kUninit};
 
     // MCU address and port (set on MCU_PRESENT)
     std::array<std::uint8_t, 6>            mcu_address_{};
