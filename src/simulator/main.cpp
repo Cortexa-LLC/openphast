@@ -49,7 +49,7 @@ using namespace panja;
 // ---------------------------------------------------------------------------
 static volatile std::sig_atomic_t g_stop = 0;
 
-static void OnSignal(int) noexcept { g_stop = 1; }
+static void OnSignal(int /*signum*/) noexcept { g_stop = 1; }
 
 // ---------------------------------------------------------------------------
 // Helpers

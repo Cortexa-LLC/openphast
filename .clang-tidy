@@ -78,10 +78,38 @@ CheckOptions:
     value: lower_case
   - key: readability-identifier-naming.PrivateMemberSuffix
     value: '_'
-  - key: readability-identifier-naming.ConstantCase
+  # Constants come in three flavours here, and the single ConstantCase /
+  # ConstantPrefix pair could not express any of them correctly: as a catch-all
+  # it demanded kNow for a local `const auto now`, kRc for `const int rc`, and
+  # kUninit for the PortState enum members.  The codebase has never done either,
+  # so the rule asserted a convention no code followed and produced 71 findings
+  # that were all false.  The three real conventions, stated separately:
+  #
+  #   namespace / static / class scope   kPanjaPort, kBroadcastTimerId
+  #   enum members                       Uninit, Broadcasting, Linking
+  #   locals                             now, rc, subnet
+  - key: readability-identifier-naming.GlobalConstantCase
     value: CamelCase
-  - key: readability-identifier-naming.ConstantPrefix
+  - key: readability-identifier-naming.GlobalConstantPrefix
     value: k
+  - key: readability-identifier-naming.StaticConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.StaticConstantPrefix
+    value: k
+  - key: readability-identifier-naming.ClassConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.ClassConstantPrefix
+    value: k
+  - key: readability-identifier-naming.ConstexprVariableCase
+    value: CamelCase
+  - key: readability-identifier-naming.ConstexprVariablePrefix
+    value: k
+  - key: readability-identifier-naming.LocalConstantCase
+    value: lower_case
+  - key: readability-identifier-naming.LocalConstantPointerCase
+    value: lower_case
+  - key: readability-identifier-naming.EnumConstantCase
+    value: CamelCase
   - key: readability-function-cognitive-complexity.Threshold
     value: 25
   - key: readability-function-size.LineThreshold

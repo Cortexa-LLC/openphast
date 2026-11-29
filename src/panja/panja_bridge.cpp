@@ -22,9 +22,7 @@ namespace panja {
 PanjaBridge::PanjaBridge(const BridgeConfig& config)
     : socket_{config.iface, kInstancePortStart, config.promisc}
     , adapter_{socket_}
-    , registry_{}
     , port_{config.host_mac, &adapter_, &registry_}
-    , tcp_{}
 {
     // Wire IpxPort device-event callback → Broadcast to all HA clients.
     port_.SetEventCallback([this](const Message& msg) {

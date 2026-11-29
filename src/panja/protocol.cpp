@@ -174,7 +174,7 @@ protected:
     std::string_view src_;
     size_t           pos_{0};
 
-    char Peek() const {
+    [[nodiscard]] char Peek() const {
         return (pos_ < src_.size()) ? src_[pos_] : '\0';
     }
 
