@@ -350,6 +350,68 @@ A workable order:
 4. Keep the old instance shut down but intact until a write to real hardware
    has succeeded from the new one.
 
+## Rebuilding on a new host
+
+The full sequence, in order. Only the first two steps are interactive.
+
+1. **Install Npcap** from <https://npcap.com> using the GUI installer, leaving
+   WinPcap API compatibility enabled. There is no Chocolatey package (the
+   licence forbids redistribution) and `/S` is OEM-licensed, so this cannot be
+   scripted. An existing WinPcap installation is removed by the installer.
+2. **Install Landmark** with its own setup executable. It registers the Jet 3.5
+   and DAO 3.5 components it needs, so no separate database runtime is
+   required.
+3. **Run `ipxconfig.exe` once** and select real IPX mode with frame type
+   IEEE 802.2 (LLC), so it enumerates the host's adapters into the registry.
+4. **Run `Install-LandmarkIpx.ps1`** to apply the rest:
+
+   ```powershell
+   # inspect without changing anything
+   .\Install-LandmarkIpx.ps1 -CheckOnly
+
+   # apply (needs elevation to write into Program Files)
+   gsudo powershell -File .\Install-LandmarkIpx.ps1 `
+       -IpxWrapperDir C:\staging\ipxwrapper-0.8.1 `
+       -ProjectSource C:\staging\project.zip -ProjectName <ProjectName>
+   ```
+
+   It stages the IPXWrapper files, sets `use_pcap` and `frame_type`, forces the
+   **IPX network number to 0 on every adapter key** plus the wildcard, marks
+   `Landmark.exe` to always run elevated, reports any VirtualStore fork, and
+   optionally restores the project folder. Every step is idempotent, so
+   re-running it is also the way to audit a host.
+
+5. **Start Landmark and confirm the device list populates**, then verify on the
+   wire as described under [Verification](#verification).
+6. **Back up the project folder.** Landmark's own `Project Backup` folder
+   rotates, so it is not a substitute for a copy kept elsewhere.
+
+### Device bindings are not part of a rebuild
+
+Attachments between project objects and hardware live in the project's `.ppj`
+file as the devices' unique neuron IDs. They travel with the project folder, so
+a rebuild does **not** require re-identifying devices.
+
+This is worth stating because it is easy to conclude the opposite. A migration
+performed here surfaced a large number of unattached devices immediately after
+the move, which looked like the copy having lost them. It had not: every
+archived copy of that project, including each generation in Landmark's own
+`Project Backup` folder, contained exactly the same incomplete set. The
+bindings had been missing long before the host changed, and reattaching them
+was a one-time repair rather than a migration step.
+
+Two things follow. A rebuild from a *current* project folder comes up fully
+attached. And after any repair work, the live project is the only complete
+copy -- back it up before anything else, because the archive it came from is by
+definition the degraded one.
+
+A capture of the bus is an independent record of the bindings: every device
+announces its neuron ID periodically, so the set of `(subnet, node) -> neuron
+ID` observed on the wire can be compared against what the project holds. That
+comparison is what distinguishes a genuinely unattached object from one bound
+to hardware that has since been replaced -- and it catches transcription errors
+in any hand-maintained inventory.
+
 ## Verification
 
 Work in this order; each step isolates a different layer.
