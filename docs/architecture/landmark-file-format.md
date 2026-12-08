@@ -180,7 +180,11 @@ Installed device records appear as a large flat list in the PPJ file (around off
 
 ### PHAST Network Addressing
 
-In the example installation, all devices are on **subnet 1**. Node addresses correspond to physical card slots in the equipment rack (slot × 8):
+> **The extracted `node` is a bus slot, not the device's PHAST node address.**
+> See [Slot values are not node addresses](#slot-values-are-not-node-addresses)
+> below before using this field for anything.
+
+In the example installation, all devices are on **subnet 1**. The values below correspond to physical card slots in the equipment rack (slot × 8):
 
 | Node | Device | Notes |
 |------|--------|-------|
@@ -196,6 +200,45 @@ In the example installation, all devices are on **subnet 1**. Node addresses cor
 | 104  | PLH-MIC Microphone | |
 | 136  | PLH-MIC, PLC-RL8 | Second relay card |
 | 456  | PLB-AS16 Audio Switcher | 16×16 matrix |
+
+#### Slot values are not node addresses
+
+The value this parser extracts as `node`, and the table above, describe a
+device's **position on the bus** -- a hub slot. That is not the node address
+the device answers to on the wire, and the two are easy to conflate because the
+extracted field is published under the name `node`.
+
+Measured against a capture of a live bus, for one installation of 102 devices:
+
+| | |
+|---|---|
+| Device names present in both the extraction and the bus capture | 86 |
+| `(subnet, node)` agreeing between the two | **1** |
+| `(subnet, node)` disagreeing | **85** |
+| Extracted values that are a multiple of 8 | **102 of 102** |
+| Node addresses observed on the wire that are a multiple of 8 | 14 of 94 |
+
+The single agreement is coincidence: every `PLL-MLC` is extracted as node 8,
+and one device genuinely answers there. Keypads collapse the same way -- the
+`PLK-DMS`, `PLK-IMS` and `PLK-SB1` entries all share a slot, which is what the
+"shared node" annotations in the table above are really recording.
+
+Two consequences:
+
+* **Do not use this field to address a device.** The PHAST node address can be
+  read from the bus, where every device announces it periodically in a
+  `LINK VERSION` response, or recovered from the project's attachment data via
+  the device's neuron ID. It is not derivable from the slot value.
+* **Do not read a changed value as a device having moved.** Deleting or adding
+  project objects shifts records and therefore shifts these values. In one
+  observed case the same object's extracted value read 56, then 40, across a
+  project repair during which its hardware never changed -- and two `PLC-IROUT`
+  cards that answer at nodes 27 and 38 were extracted first as 56 and 72, then
+  as 56 and 56.
+
+The field keeps the name `node` for compatibility with already generated data.
+Renaming it to `slot` would be clearer and is worth doing, but it is a breaking
+change to the output schema and to any overlay carrying it.
 
 ### Device Type Code Pattern
 

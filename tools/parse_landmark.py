@@ -27,6 +27,20 @@ Sub-device Extraction (--contacts, --zones, --channels flags):
 
     The parser is generic — it works on any Landmark .ppj file, not just example.
 
+Caveat on the 'node' field:
+    The extracted 'subnet'/'node' pair is a bus SLOT, not the PHAST node address
+    the device answers to on the wire. Every extracted value is a multiple of 8,
+    and devices sharing a hub slot collapse onto one number - every PLL-MLC
+    comes out as node 8. Measured against a live capture of one 102-device
+    installation, 85 of the 86 comparable devices disagreed with the address the
+    hardware actually announces.
+
+    Read the real node address from the bus, where each device reports it in a
+    LINK VERSION response, rather than from this field; and do not read a change
+    in these values across project edits as a device having moved. See
+    docs/architecture/landmark-file-format.md, "Slot values are not node
+    addresses".
+
 Macro Extraction (--macros flag):
     Scans the PPJ binary for button records that contain scene zone references.
     Button records follow a length-prefixed name format followed by 8+ DWORDs of data.
