@@ -1,0 +1,10 @@
+# Third-party binaries and installers are not redistributed from this repo.
+# Keep only documentation under version control.
+*.zip
+*.exe
+*.msi
+*.dll
+*.ocx
+*.reg
+bin/
+dist/

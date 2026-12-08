@@ -27,6 +27,20 @@ Sub-device Extraction (--contacts, --zones, --channels flags):
 
     The parser is generic — it works on any Landmark .ppj file, not just example.
 
+Caveat on the 'node' field:
+    The extracted 'subnet'/'node' pair is a bus SLOT, not the PHAST node address
+    the device answers to on the wire. Every extracted value is a multiple of 8,
+    and devices sharing a hub slot collapse onto one number - every PLL-MLC
+    comes out with that slot's value. Compared against a capture of the same
+    bus, the overwhelming majority of name-matched devices disagreed with the
+    address the hardware actually announces.
+
+    Read the real node address from the bus, where each device reports it in a
+    LINK VERSION response, rather than from this field; and do not read a change
+    in these values across project edits as a device having moved. See
+    docs/architecture/landmark-file-format.md, "Slot values are not node
+    addresses".
+
 Macro Extraction (--macros flag):
     Scans the PPJ binary for button records that contain scene zone references.
     Button records follow a length-prefixed name format followed by 8+ DWORDs of data.
@@ -58,12 +72,13 @@ PPJ_MAGIC = bytes([0x09, 0xBA, 0xDC, 0xFE])  # at offset 8 in .ppj
 # Device type code → human-readable type name mapping
 DEVICE_TYPE_NAMES = {
     'PLL-MLC':  'MLC Dimmer',
+    'PMB-TCC':  'Basic TV Manager',
     'PLK-DMS':  'DMS Keypad',
     'PLK-IMS':  'IMS Keypad (7-Button LCD)',
     'PLK-SB1':  'Single Button Keypad',
     'PLC-MCU':  'PHAST MCU',
     'PLB-AS16': 'Audio Switcher 16x16',
-    'PLB-BTC':  'Bluetooth Controller',
+    'PLB-BTC':  'Basic Television Controller',
     'PLB-CF10': 'CF10 Controller',
     'PLB-HUB':  'Hub',
     'PLC-IN7':  'Input Card 7-zone',
