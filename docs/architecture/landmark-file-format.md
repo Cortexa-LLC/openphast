@@ -208,20 +208,16 @@ device's **position on the bus** -- a hub slot. That is not the node address
 the device answers to on the wire, and the two are easy to conflate because the
 extracted field is published under the name `node`.
 
-Measured against a capture of a live bus, for one installation of 102 devices:
+This was established by comparing an extraction against a capture of the same
+bus, matching devices by name. The overwhelming majority disagreed on
+`(subnet, node)`; the few agreements were coincidental, since every `PLL-MLC`
+is extracted with its shared slot value and some device does answer there.
+Every extracted value is a multiple of 8, which node addresses on a real bus
+are generally not.
 
-| | |
-|---|---|
-| Device names present in both the extraction and the bus capture | 86 |
-| `(subnet, node)` agreeing between the two | **1** |
-| `(subnet, node)` disagreeing | **85** |
-| Extracted values that are a multiple of 8 | **102 of 102** |
-| Node addresses observed on the wire that are a multiple of 8 | 14 of 94 |
-
-The single agreement is coincidence: every `PLL-MLC` is extracted as node 8,
-and one device genuinely answers there. Keypads collapse the same way -- the
-`PLK-DMS`, `PLK-IMS` and `PLK-SB1` entries all share a slot, which is what the
-"shared node" annotations in the table above are really recording.
+Keypads collapse the same way -- the `PLK-DMS`, `PLK-IMS` and `PLK-SB1` entries
+share a slot, which is what the "shared node" annotations in the table above
+are really recording.
 
 Two consequences:
 
@@ -230,11 +226,10 @@ Two consequences:
   `LINK VERSION` response, or recovered from the project's attachment data via
   the device's neuron ID. It is not derivable from the slot value.
 * **Do not read a changed value as a device having moved.** Deleting or adding
-  project objects shifts records and therefore shifts these values. In one
-  observed case the same object's extracted value read 56, then 40, across a
-  project repair during which its hardware never changed -- and two `PLC-IROUT`
-  cards that answer at nodes 27 and 38 were extracted first as 56 and 72, then
-  as 56 and 56.
+  project objects shifts records and therefore shifts these values. An object's
+  extracted value has been observed to change across a project repair in which
+  its hardware never changed, and two cards sharing one slot can both be
+  extracted with that slot's value while answering at unrelated addresses.
 
 The field keeps the name `node` for compatibility with already generated data.
 Renaming it to `slot` would be clearer and is worth doing, but it is a breaking

@@ -104,7 +104,7 @@ if ($script:Fail) { Write-Host "`nPrerequisites missing -- stopping.`n" -Foregro
 Write-Host "`nIPXWrapper files" -ForegroundColor White
 $needed = 'wsock32.dll','ipxwrapper.dll','mswsock.dll','ipxconfig.exe'
 
-if ($CheckOnly -or -not $IpxWrapperDir) {
+if ($CheckOnly) {   # -IpxWrapperDir is guaranteed otherwise by the throw above
     foreach ($f in $needed) {
         if (Test-Path (Join-Path $LandmarkDir $f)) { Report OK $f } else { Report WARN "$f missing (pass -IpxWrapperDir to stage it)" }
     }
