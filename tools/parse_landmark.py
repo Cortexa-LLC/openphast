@@ -469,6 +469,17 @@ def _derive_contact_device_class(name: str) -> str | None:
     return None
 
 
+def _is_zone_name(name: str) -> bool:
+    """True if *name* is an AS16 audio-zone name rather than a relay/contact name.
+
+    Landmark names zones "<Room> audio zone"; a few older projects use a bare
+    "<Room> zone".  This is also how the correct logical-object section is
+    identified, so it has to stay in one place.
+    """
+    nl = name.lower()
+    return 'audio zone' in nl or nl.endswith(' zone')
+
+
 def _zone_room_from_name(zone_name: str) -> str:
     """Strip common audio-zone suffixes to derive a room name.
 
@@ -581,28 +592,47 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         #
         # The zone/contact split is handled by downstream filtering (zone_lo vs other_lo).
 
-        # For IN7 or AS16: find the nearest preceding RL8 section header.
-        # Its logical objects contain both the contact names and the zone names.
-        def _find_preceding_rl8_header() -> int | None:
-            for prev_h_pos, _, prev_tc in reversed(headers[:i]):
-                if prev_tc == 'PLC-RL8':
-                    return prev_h_pos
-            return None
-
-        if type_code in ('PLC-IN7', 'PLB-AS16'):
-            rl8_header_pos = _find_preceding_rl8_header()
-            if rl8_header_pos is None:
-                continue
-            # Use the section that ends at the RL8 header.
-            # Walk back two headers to find a clean start.
+        # For IN7 or AS16: the logical objects carrying the contact names and
+        # the zone names sit in the section that ends at an RL8 header.
+        def _rl8_section_lo_names(rl8_header_pos: int) -> list[str]:
+            """Logical-object names in the section ending at *rl8_header_pos*."""
             rl8_idx = next((j for j, (hp, _, tc) in enumerate(headers)
                             if hp == rl8_header_pos), None)
             if rl8_idx is not None and rl8_idx >= 1:
-                prev_rec, _, _ = _ppj_find_device_record(data, headers[rl8_idx - 1][0], 256)
-                sect_start = (prev_rec + 600) if prev_rec else max(0, rl8_header_pos - 60000)
+                prev_rec, _, _ = _ppj_find_device_record(
+                    data, headers[rl8_idx - 1][0], 256)
+                start = ((prev_rec + 600) if prev_rec
+                         else max(0, rl8_header_pos - 60000))
             else:
-                sect_start = max(0, rl8_header_pos - 60000)
-            lo_names = _ppj_extract_lo_names(data, sect_start, rl8_header_pos)
+                start = max(0, rl8_header_pos - 60000)
+            return _ppj_extract_lo_names(data, start, rl8_header_pos)
+
+        if type_code in ('PLC-IN7', 'PLB-AS16'):
+            rl8_positions = [hp for hp, _, tc in headers if tc == 'PLC-RL8']
+            if not rl8_positions:
+                continue
+
+            if type_code == 'PLB-AS16':
+                # Zone names live in the Equipment Room RL8's section, which is
+                # NOT reliably the nearest preceding RL8.  Once the AS16 object
+                # sorts after a second RL8 -- adding a single keypad object was
+                # enough -- nearest-preceding selects that second section, which
+                # holds no zone names, and every zone is silently dropped.
+                # So identify the section by what it contains, not by position.
+                lo_names = []
+                for rl8_pos in rl8_positions:
+                    candidate = _rl8_section_lo_names(rl8_pos)
+                    if any(_is_zone_name(n) for n in candidate):
+                        lo_names = candidate
+                        break
+            else:
+                # Contact names are not self-identifying, so the IN7 keeps the
+                # nearest-preceding rule.  It carries the same latent fragility
+                # if an IN7 ever sorts after a second RL8.
+                preceding = [hp for hp in rl8_positions if hp < h_pos]
+                if not preceding:
+                    continue
+                lo_names = _rl8_section_lo_names(preceding[-1])
 
         elif type_code == 'PLC-RL8':
             # For RL8: use the section between the previous device record and this header.
@@ -639,7 +669,7 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
 
         # Split lo_names into zone names and non-zone names.
         # Landmark audio zone names consistently end in "audio zone" or " zone".
-        zone_lo  = [n for n in lo_names if 'audio zone' in n.lower() or n.lower().endswith(' zone')]
+        zone_lo  = [n for n in lo_names if _is_zone_name(n)]
         other_lo = [n for n in lo_names if n not in zone_lo]
 
         if type_code == 'PLC-IN7' and do_contacts:
