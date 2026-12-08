@@ -358,9 +358,13 @@ The full sequence, in order. Only the first two steps are interactive.
    WinPcap API compatibility enabled. There is no Chocolatey package (the
    licence forbids redistribution) and `/S` is OEM-licensed, so this cannot be
    scripted. An existing WinPcap installation is removed by the installer.
-2. **Install Landmark** with its own setup executable. It registers the Jet 3.5
-   and DAO 3.5 components it needs, so no separate database runtime is
-   required.
+2. **Install Landmark** with its own setup executable. On the host documented
+   here it self-registered Jet 3.5 and DAO 3.5 successfully, so no separate
+   database runtime was needed and
+   [Step 3](#step-3--restore-the-database-engine) could be skipped entirely.
+   Confirm that by opening a project: if it loads, the database engine is fine.
+   Step 3 is the fallback for when that self-registration does not take on a
+   64-bit host.
 3. **Run `ipxconfig.exe` once** and select real IPX mode with frame type
    IEEE 802.2 (LLC), so it enumerates the host's adapters into the registry.
 4. **Run `Install-LandmarkIpx.ps1`** to apply the rest:
@@ -374,6 +378,14 @@ The full sequence, in order. Only the first two steps are interactive.
        -IpxWrapperDir C:\staging\ipxwrapper-0.8.1 `
        -ProjectSource C:\staging\project.zip -ProjectName <ProjectName>
    ```
+
+   Note the trade-off on location. `-LandmarkDir` defaults to the standard
+   `Program Files (x86)` install path, which is where Landmark's own installer
+   puts it, and the script's forced elevation is what makes a Jet project
+   usable there. Installing outside `Program Files` (see
+   [Migrating by running side-by-side](#migrating-by-running-side-by-side))
+   avoids UAC file virtualisation altogether and is the safer choice for a new
+   host; pass `-LandmarkDir` to match wherever Landmark was actually installed.
 
    It stages the IPXWrapper files, sets `use_pcap` and `frame_type`, forces the
    **IPX network number to 0 on every adapter key** plus the wildcard, marks

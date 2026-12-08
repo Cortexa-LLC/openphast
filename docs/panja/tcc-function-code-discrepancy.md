@@ -7,51 +7,70 @@
 ## Summary
 
 `FunctionCodeTCC` in `src/panja/device_types.h` disagrees with
-`docs/panja/PMB-TCC_firm.md` on four values. Most of the enum matches exactly,
-which makes the four outliers look like transcription errors rather than a
-different protocol revision — but that has not been verified, so nothing has
-been changed.
+`docs/panja/PMB-TCC_firm.md` on four values. Nothing has been changed, because
+there is a plausible benign explanation for the most alarming of them.
 
-The most consequential of the four is `STATUS_UPDATE`, which is the message
-that reports the device's contact inputs.
+## Two namespaces, not one
+
+The firmware document defines function IDs in **two separate directions**, and
+conflating them is easy:
+
+| Document section | Line | IDs | Direction |
+|---|---|---|---|
+| "PHAST To BTM Function IDs" | `PMB-TCC_firm.md:4` | 1–30 | host → device (commands) |
+| "BTM To PHAST Function IDs" | `PMB-TCC_firm.md:321` | 40, 41 | device → host (reports) |
+
+`FunctionCodeTCC` is a single flat enum covering both. That matters for the
+comparison below: every value that *matches* is host-to-device, and both values
+that *disagree at the high end* are device-to-host. Two directions may simply
+number their messages independently, in which case `STATUS_UPDATE = 40` and
+`kStatusUpdate = 0x1f` need not describe the same byte at all.
 
 ## The discrepancy
 
-The firmware document numbers its function IDs in decimal. Converting:
+The document numbers its function IDs in decimal. Converting:
 
-| Doc (decimal) | Doc name | `device_types.h` | Agrees? |
-|---|---|---|---|
-| 1 | `SEND_AMX` | `kSendAmx = 0x01` | yes |
-| 2 | `STOP` | `kLoadAmx = 0x02` | **no** |
-| 3 | `LOAD` | `kStop = 0x03` | **no** |
-| 4 | `FLASH_LOAD` | `kStopped = 0x04` | **no** |
-| 5–13 | `EMIT_RESIDENT` … `SET_POLARITY` | `0x05`–`0x0d` | yes |
-| 20 | `SET_FLASH_SETTINGS` | `kSetFlashSettings = 0x14` | yes |
-| 30 | `SET_CONTACT_MODE` | `kSetContactMode = 0x1e` | yes |
-| **40** | **`STATUS_UPDATE`** | **`kStatusUpdate = 0x1f`** (= 31) | **no — expected `0x28`** |
-| 41 | `RESIDENT_CODE_DATA` | *(not defined)* | missing |
+| Doc (decimal) | Doc name | Direction | `device_types.h` | Agrees? |
+|---|---|---|---|---|
+| 1 | `SEND_AMX` | → device | `kSendAmx = 0x01` | yes |
+| 2 | `STOP` | → device | `kLoadAmx = 0x02` | **no** |
+| 3 | `LOAD` | → device | `kStop = 0x03` | **no** |
+| 4 | `FLASH_LOAD` | → device | `kStopped = 0x04` | **no** |
+| 5–13 | `EMIT_RESIDENT` … `SET_POLARITY` | → device | `0x05`–`0x0d` | yes |
+| 20 | `SET_FLASH_SETTINGS` | → device | `kSetFlashSettings = 0x14` | yes |
+| 30 | `SET_CONTACT_MODE` | → device | `kSetContactMode = 0x1e` | yes |
+| 40 | `STATUS_UPDATE` | ← device | `kStatusUpdate = 0x1f` (= 31) | unclear |
+| 41 | `RESIDENT_CODE_DATA` | ← device | *(not defined)* | missing |
 
-`kStopped` has no counterpart in the document's command list; it may be a
-response code rather than a command, which would explain part of the offset in
-the 2–4 range.
+`kStopped` has no counterpart in the host-to-device list; it may be a response
+rather than a command, which would explain part of the offset across 2–4.
 
 ## Why `STATUS_UPDATE` matters
 
-A TCC is not only an IR transmitter. Per `PMB-TCC_firm.md`, function 40
-`STATUS_UPDATE` carries:
+A TCC is not only an IR transmitter. Function 40 reports, in full:
 
 ```
-0b0001 = Contact 1 bit
-0b0010 = Contact 2 bit
-0b0100 = Video sensor bit
+Data[0] IRInFunction   0=INVALID 1=IR_START 2=IR_END
+                       3=START_RESIDENT 4=IR_END_RESIDENT
+Data[1] IRInData       Remote control button ID number
+Data[2] bIOChanged     0 = IO unchanged, 1 = new IO has occurred
+Data[3] CurrentIO      Current IO. Valid regardless of Data[2].
+                         0b0001 = Contact 1 bit
+                         0b0010 = Contact 2 bit
+                         0b0100 = Video sensor bit
+                         0b1000 = Switch bit
+Data[4] FlashStatus    0 = no new information, 20 = FLASH_WRITE_DONE, ...
 ```
 
-and function 30 `SET_CONTACT_MODE` selects "fast or slow contact closure
-detection" (fast mode as quick as 200 ns).
+So the device exposes **two contact inputs, a video sensor and a switch input**,
+reports an **edge flag** (`bIOChanged`) separately from current state, and also
+*receives* IR — `IRInData` carries a decoded remote-control button ID. Four
+input bits, not three: anyone decoding `CurrentIO` from an incomplete copy of
+this table will mask off bit 3 and silently lose the switch.
 
-So the device exposes **two contact inputs and a video sensor** in addition to
-four IR output ports. If the daemon matches `STATUS_UPDATE` on `0x1f` while the
-hardware sends `0x28`, contact transitions from a TCC are silently dropped.
+Whatever byte carries function 40, if the daemon matches it on the wrong value
+then contact transitions, switch changes and inbound IR button presses from a
+TCC are all dropped.
 
 This also means `PLC-IN7` is not the only source of contact/binary events on
 the bus. Code comments currently under-describe the device:
@@ -61,31 +80,38 @@ the bus. Code comments currently under-describe the device:
 
 ## Why this has not been fixed
 
-Two plausible sources of truth, and they may legitimately differ:
+Three plausible explanations, and they are not distinguishable from documents
+alone:
 
-1. The firmware document is **Rev 3.04**; deployed units may run another
-   revision.
-2. `const.py:135` cites both `PMB-TCC_firm.md` *and* the original Premise
-   driver (`premise/panja/PanjaDriver.h`). If the enum came from the driver, it
-   may encode real observed firmware behaviour that the document does not
-   describe, in which case the code is right and the doc is stale.
+1. **The two directions number independently.** `STATUS_UPDATE` is
+   device-to-host; the host-to-device values that match run only to 30. A
+   device-to-host `0x1f` and a document's "40" may both be right.
+2. **Revision drift.** The document is **Rev 3.04**; deployed units may run
+   another revision.
+3. **Transcription error.** `const.py:135` cites both `PMB-TCC_firm.md` *and*
+   the original Premise driver (`premise/panja/PanjaDriver.h`). If the enum came
+   from the driver it may encode observed firmware behaviour; if it came from
+   the document, 40 decimal should have been `0x28`.
 
 Changing the enum on the strength of the document alone risks breaking a path
 that currently works against real hardware.
 
 ## How to resolve
 
-Capture on the segment while a contact wired to a TCC changes state, and read
-the function code off the wire:
+Capture on the segment while a contact, the switch, or an IR remote triggers a
+TCC, and read the function code off the wire:
 
-- Function code `0x28` observed → the document is correct; fix the enum, add
-  `RESIDENT_CODE_DATA` (`0x29`), and re-check codes 2–4.
-- Function code `0x1f` observed → the code is correct; annotate the enum
-  explaining that it intentionally diverges from the Rev 3.04 document.
+- `0x28` observed → the document's numbering applies literally; fix the enum
+  and re-check 2–4.
+- `0x1f` observed → the enum is right and the directions number independently;
+  annotate the enum to say so.
+
+Either way, keep the two directions distinct. If `RESIDENT_CODE_DATA` (41) is
+added, it belongs in a separate device-to-host enum rather than appended to
+`FunctionCodeTCC`, which would otherwise mix command and report namespaces in
+one type.
 
 The same capture settles codes 2–4 if a `STOP` or `LOAD` is exercised.
-
-Until one of those observations exists, treat both sources as unconfirmed.
 
 ## Related naming notes
 

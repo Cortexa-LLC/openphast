@@ -16,11 +16,18 @@
     Writing into Program Files requires elevation. Run via:
         gsudo powershell -File .\Install-LandmarkIpx.ps1 -IpxWrapperDir <dir>
 
+    Elevate as the SAME account that runs Landmark. The IPX settings, the
+    elevation layer and the VirtualStore check all live in per-user state
+    (HKCU and %LOCALAPPDATA%); elevating with separate admin credentials
+    writes them into the administrator's profile instead, where Landmark will
+    never read them -- and every step still reports OK.
+
 .PARAMETER LandmarkDir
     Landmark install directory. Defaults to the 32-bit Program Files location.
 
 .PARAMETER IpxWrapperDir
-    Directory holding an extracted IPXWrapper release. Required unless -CheckOnly.
+    Directory holding an extracted IPXWrapper release. Required unless
+    -CheckOnly is passed.
 
 .PARAMETER ProjectSource
     Optional .zip or folder to restore into <LandmarkDir>\Projects\<ProjectName>.
@@ -49,6 +56,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $script:Fail = 0
 
+if (-not $CheckOnly -and -not $IpxWrapperDir) {
+    throw 'Pass -IpxWrapperDir (the extracted IPXWrapper release), or -CheckOnly to audit without changing anything.'
+}
+
 function Report {
     param([ValidateSet('OK','FIXED','SKIP','WARN','FAIL')][string]$State, [string]$Message)
     $colour = @{ OK='Green'; FIXED='Cyan'; SKIP='DarkGray'; WARN='Yellow'; FAIL='Red' }[$State]
@@ -65,11 +76,18 @@ function Test-Elevated {
 # --- 1. Prerequisites -------------------------------------------------------
 Write-Host "`nPrerequisites" -ForegroundColor White
 
-$npcapDll = Join-Path $env:SystemRoot 'System32\Npcap\wpcap.dll'
-if ((Test-Path $npcapDll) -or (Get-Service npcap -ErrorAction SilentlyContinue)) {
-    Report OK 'Npcap present'
+# Npcap always installs its own DLLs under System32\Npcap, whether or not
+# WinPcap API-compatible mode was selected, so that path proves nothing. The
+# shim needs the compatibility DLLs, and because Landmark is 32-bit it needs the
+# SysWOW64 copy specifically.
+$npcapDriver = Get-Service npcap -ErrorAction SilentlyContinue
+$compatDll   = Join-Path $env:SystemRoot 'SysWOW64\wpcap.dll'
+if (-not $npcapDriver) {
+    Report FAIL 'Npcap NOT installed. Install from https://npcap.com (GUI installer). No Chocolatey package exists and /S is OEM-only.'
+} elseif (-not (Test-Path $compatDll)) {
+    Report FAIL "Npcap is installed but WinPcap API-compatible mode is not: $compatDll is missing. Re-run the Npcap installer with 'Install Npcap in WinPcap API-compatible Mode' checked, or IPXWrapper cannot select real IPX mode."
 } else {
-    Report FAIL 'Npcap NOT installed. Install it from https://npcap.com (GUI installer; leave WinPcap API compatibility enabled). No Chocolatey package exists and /S is OEM-only.'
+    Report OK 'Npcap present with WinPcap API compatibility (32-bit shim available)'
 }
 
 $landmarkExe = Join-Path $LandmarkDir 'Landmark.exe'
@@ -147,7 +165,7 @@ if (Test-Path $root) {
     $zero = [byte[]](0,0,0,0)
     $keys = @(Get-ChildItem $root -ErrorAction SilentlyContinue | Select-Object -ExpandProperty PSChildName)
     if (-not $keys) {
-        Report WARN 'no adapter keys yet -- run ipxconfig.exe once so it enumerates the NICs'
+        Report FAIL 'no adapter keys -- run ipxconfig.exe once so it enumerates the NICs. Only the wildcard can be corrected until then, so this audit is not conclusive.'
     }
     # The wildcard key applies to any adapter without one of its own, so it is
     # always corrected even when no adapter keys exist yet.
@@ -178,14 +196,21 @@ if (Test-Path $root) {
 Write-Host "`nElevation" -ForegroundColor White
 $layers = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
 $cur = (Get-ItemProperty $layers -Name $landmarkExe -ErrorAction SilentlyContinue).$landmarkExe
-if ($cur -and $cur -match 'RUNASADMIN') {
-    Report OK 'Landmark.exe set to always run as administrator'
+if ($cur -and ($cur -split '\s+') -contains 'RUNASADMIN') {
+    Report OK "Landmark.exe set to always run as administrator (layers: $cur)"
 } elseif ($CheckOnly) {
     Report WARN 'Landmark.exe not set to run elevated -- project will fork into VirtualStore'
 } elseif ($PSCmdlet.ShouldProcess($landmarkExe, 'Always run as administrator')) {
     if (-not (Test-Path $layers)) { New-Item $layers -Force | Out-Null }
-    Set-ItemProperty $layers -Name $landmarkExe -Value '~ RUNASADMIN'
-    Report FIXED 'Landmark.exe will now always run elevated'
+    # The value is a token list, and a compatibility mode such as WINXPSP3 may
+    # already be set (the runbook suggests one). Append rather than replace, or
+    # the shim is silently dropped.
+    $tokens = @()
+    if ($cur) { $tokens = @($cur -split '\s+' | Where-Object { $_ -and $_ -ne '~' }) }
+    if ($tokens -notcontains 'RUNASADMIN') { $tokens += 'RUNASADMIN' }
+    $value = '~ ' + ($tokens -join ' ')
+    Set-ItemProperty $layers -Name $landmarkExe -Value $value
+    Report FIXED "Landmark.exe layers set to '$value'"
 }
 
 # --- 5. VirtualStore fork ---------------------------------------------------
@@ -236,8 +261,10 @@ Write-Host @'
      always means an IPX network number of 1 somewhere -- re-run with
      -CheckOnly to confirm every adapter key reads 00000000.
   3. Verify traffic on the wire before trusting it, e.g.
-       tshark -i <iface> -f "ether proto 0x8137 or llc" -c 20
-     CLIENT_PRESENT broadcasts should appear roughly once a second.
+       tshark -i <iface> -Y "llc && ipx" -c 20
+     CLIENT_PRESENT broadcasts should appear roughly once a second. A bare
+     "llc" capture filter also matches STP and other LLC traffic, so filter on
+     ipx rather than trusting frame counts alone.
   4. Back up the project folder once it loads correctly. Landmark's own
      Project Backup folder rotates and is not a substitute.
 '@ -ForegroundColor Gray
