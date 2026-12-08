@@ -199,7 +199,11 @@ $cur = (Get-ItemProperty $layers -Name $landmarkExe -ErrorAction SilentlyContinu
 if ($cur -and ($cur -split '\s+') -contains 'RUNASADMIN') {
     Report OK "Landmark.exe set to always run as administrator (layers: $cur)"
 } elseif ($CheckOnly) {
-    Report WARN 'Landmark.exe not set to run elevated -- project will fork into VirtualStore'
+    # Two independent mechanisms grant elevation, and this only sees one. A
+    # shortcut with "Run as administrator" ticked stores that flag in the .lnk,
+    # so launching through it elevates even with no layer set here. Launching
+    # the executable directly then does NOT, and that path forks the project.
+    Report WARN 'No RUNASADMIN layer on Landmark.exe. If you launch via a shortcut with "Run as administrator" ticked, that path is covered -- but running Landmark.exe directly will not elevate, and its writes will fork into VirtualStore. Setting the layer covers both.'
 } elseif ($PSCmdlet.ShouldProcess($landmarkExe, 'Always run as administrator')) {
     if (-not (Test-Path $layers)) { New-Item $layers -Force | Out-Null }
     # The value is a token list, and a compatibility mode such as WINXPSP3 may
@@ -255,8 +259,10 @@ if ($ProjectSource) {
 
 # --- Summary ----------------------------------------------------------------
 Write-Host "`nRemaining manual steps" -ForegroundColor White
+if ($CheckOnly) { Write-Host '  (-CheckOnly: nothing above was changed)' -ForegroundColor DarkGray }
 Write-Host @'
-  1. Start Landmark (it now self-elevates) and open the project.
+  1. Start Landmark -- elevated, via the RUNASADMIN layer or a shortcut set to
+     run as administrator -- and open the project.
   2. Confirm the device list populates. "Socket opens but no devices" almost
      always means an IPX network number of 1 somewhere -- re-run with
      -CheckOnly to confirm every adapter key reads 00000000.
