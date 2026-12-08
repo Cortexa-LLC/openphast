@@ -58,12 +58,13 @@ PPJ_MAGIC = bytes([0x09, 0xBA, 0xDC, 0xFE])  # at offset 8 in .ppj
 # Device type code → human-readable type name mapping
 DEVICE_TYPE_NAMES = {
     'PLL-MLC':  'MLC Dimmer',
+    'PMB-TCC':  'Basic TV Manager',
     'PLK-DMS':  'DMS Keypad',
     'PLK-IMS':  'IMS Keypad (7-Button LCD)',
     'PLK-SB1':  'Single Button Keypad',
     'PLC-MCU':  'PHAST MCU',
     'PLB-AS16': 'Audio Switcher 16x16',
-    'PLB-BTC':  'Bluetooth Controller',
+    'PLB-BTC':  'Basic Television Controller',
     'PLB-CF10': 'CF10 Controller',
     'PLB-HUB':  'Hub',
     'PLC-IN7':  'Input Card 7-zone',
