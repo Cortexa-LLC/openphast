@@ -471,13 +471,35 @@ is how a successful power cycle gets mistaken for a failed one -- and how a
 settling artefact gets mistaken for an ongoing decay cycle, which is a trap the
 drafting of this section fell into twice.
 
-Once settled, the display is trustworthy and sharply diagnostic: a device shown
-detached is a device that is not announcing on the wire. The correspondence
-observed here was exact -- the single object still greyed was the single known
-device absent from a twelve-minute capture, out of ninety-odd announcing
-normally. So a device still detached after settling is a hardware question, not
-a project-data or enumeration question, and that is the point at which looking
-at the physical device becomes worthwhile.
+### Reading the assignment tab: transient grey is normal
+
+Landmark marks a device detached after roughly 300 seconds without an
+announcement. Devices announce about every 220 seconds, but with enough spread
+that gaps routinely cross that line, so **grey on its own means nothing**. A
+device greys, announces, and comes straight back. Measured over a 25-minute
+window, keypads sat detached 10-15% of the time and loads almost never.
+
+What matters is grey that *persists* across several announcement cycles. That is
+a fault; anything shorter is the system working normally.
+
+Keypads are not a special class, which is the easiest way to misread this. They
+run the same ~220 second schedule as loads -- what differs is the tail. A
+keypad's 90th-percentile gap is around 440 seconds, almost exactly two cycles,
+so keypads skip a turn roughly a fifth of the time against 6% for loads. Because
+several skip the same round, they grey together and return together, which
+looks like a separate cycle and is not one.
+
+Two numbers make a device worth investigating physically: a miss rate far above
+the system baseline, and long multi-cycle gaps. On the installation documented
+here that picked out two units at 85% and 41% missed announcements against a
+baseline near 12%, one of which also showed a 661-second gap -- three missed
+cycles in succession. Both were confirmed as marginal hardware. A device that
+never announces at all, across a window of several cycles, is a different and
+simpler case: absent or dead.
+
+Treat the baseline rate with care. If it is derived by comparing observed counts
+against a strict cadence, normal jitter inflates it, so a system-wide figure of
+that kind is softer than a per-device outlier standing well clear of it.
 
 ## Verification
 
