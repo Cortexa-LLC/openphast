@@ -395,7 +395,13 @@ The full sequence, in order. Only the first two steps are interactive.
 
 5. **Start Landmark and confirm the device list populates**, then verify on the
    wire as described under [Verification](#verification).
-6. **Back up the project folder.** Landmark's own `Project Backup` folder
+6. **Power-cycle the MCU, leaving Landmark running.** Devices announce
+   themselves as they come back up, and Landmark has to be listening to record
+   them. They do so on their own schedule, so the list fills in gradually rather
+   than all at once, and it is not steady for about twenty minutes --
+   see [Stale MCU enumeration](#stale-mcu-enumeration-looks-like-healthy-hardware),
+   which also explains why this step is the easiest in the sequence to skip.
+7. **Back up the project folder.** Landmark's own `Project Backup` folder
    rotates, so it is not a substitute for a copy kept elsewhere.
 
 ### Device bindings are not part of a rebuild
@@ -423,6 +429,92 @@ ID` observed on the wire can be compared against what the project holds. That
 comparison is what distinguishes a genuinely unattached object from one bound
 to hardware that has since been replaced -- and it catches transcription errors
 in any hand-maintained inventory.
+
+### Stale MCU enumeration looks like healthy hardware
+
+The MCU holds the enumeration of what is on the bus, and Landmark works from
+that. A device the MCU has not enumerated is invisible to Landmark even when the
+device itself is working perfectly: Landmark discards its keypad events and
+macros skip it.
+
+None of this presents as a communication fault, which is what makes it expensive
+to diagnose:
+
+- the keypad's own display reports that it has found the master and that the
+  wire is good -- both true;
+- it shows no menu at all, because Landmark is what serves menus and Landmark is
+  not answering;
+- the object sits greyed, or detached, in the Network view's assignment tab;
+- direct load control keeps working, so the bus is plainly fine.
+
+A capture settles it in one pass, and the cleanest form of that test is to press
+buttons on an affected keypad and on a working one inside the same window. The
+affected keypad's press and release events arrive at the PC correctly formed,
+carrying their button bitmasks, and draw no reply whatsoever; the keypad that
+has announced draws a reply for substantially every event. The keypads are not
+failing to ask. Landmark is declining to answer.
+
+Power-cycling the MCU forces a full re-enumeration and clears it: every device
+announces within a short burst, and Landmark begins answering immediately.
+
+Two consequences are worth carrying away. After a migration, do this before
+concluding anything about missing or unattached devices -- objects bound to
+hardware that had merely gone unenumerated come back at the same time, so they
+are indistinguishable beforehand from objects bound to hardware that is really
+gone. And treat any device inventory gathered while enumeration was stale as a
+lower bound rather than a record, the hand-maintained kind included.
+
+**Allow about twenty minutes before judging the result.** Attachment is unstable
+while the system settles: devices come up, some drop out again, and more than one
+scan may pass before the list holds steady. Reading the screen during that window
+is how a successful power cycle gets mistaken for a failed one, and how a
+settling artefact gets mistaken for an ongoing decay cycle. Both are easy to
+misjudge from a single window; wait for the list to stop moving before drawing
+any conclusion from it.
+
+### Reading the assignment tab: transient grey is normal
+
+Landmark marks a device detached after roughly 300 seconds without an
+announcement. Devices announce about every 220 seconds, but with enough spread
+that gaps can cross that line, so **grey on its own means nothing**. A device
+greys, announces, and comes straight back.
+
+What matters is grey that *persists* across several announcement cycles. That is
+a fault; anything shorter is the system working normally.
+
+Keypads are not a special class, which is the easiest way to misread this. They
+run the same ~220 second schedule as loads; what differs is the length of the
+tail, and that varies with the state of the bus. Where it is long, several
+keypads skip the same round, so they grey together and return together, which
+looks like a separate cycle and is not one.
+
+A device missing most of its announcements is worth investigating, and so are
+long multi-cycle gaps -- but investigate the bus before the device. On the
+installation documented here two units sat at 85% and 41% missed announcements
+against a system baseline near 12%, one of them with a 661-second gap, and they
+read unambiguously as failing hardware. They were not: both later returned to
+normal rates with nobody having touched them, one of them to zero missed
+announcements across an hour. A unit electrically worst-placed on a marginal bus
+presents exactly as a dying unit, and a per-device rate cannot tell the two
+apart.
+
+A device that never announces at all, across a window of several cycles, is a
+different and simpler case: absent or dead.
+
+Treat any baseline rate with care. If it is derived by comparing observed counts
+against a strict cadence, normal jitter inflates it, so a system-wide figure of
+that kind is softer than a per-device outlier standing well clear of it.
+
+**What is not yet understood.** Episodes still recur on this installation in
+which many devices grey at once and then recover on their own, and for as long
+as a keypad stays grey it has also been unresponsive to its own key presses --
+the grey is a real loss of communication, not a bookkeeping artefact in
+Landmark. Episodes have recurred after both an MCU power cycle and the
+termination of an unterminated card frame, each of which measurably improved the
+announcement statistics for as long as they were observed. So neither is the
+whole story, and a figure measured in one quiet hour is not a baseline for this
+system. Until the cause is known, read a mass greying that clears by itself as
+unexplained -- not as a fault you have fixed, and not as normal behaviour.
 
 ## Verification
 
