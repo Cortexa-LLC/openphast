@@ -741,9 +741,27 @@ def _ppj_resolve_subdevice_owners(data: bytes, headers: list,
                       f"file says which, so file order decides. Verify the "
                       f"resulting lists.", file=sys.stderr)
             elif warn:
-                print(f"[PPJ] WARNING: owner object {owner!r} matches no "
-                      f"{type_code} card by name; falling back to file order. "
-                      f"Verify the resulting list.", file=sys.stderr)
+                # Distinguish the two ways a lone candidate can be missing: no
+                # card is named for this owner at all, or one is but another
+                # owner with the same stem reached it first.  They call for
+                # different corrections, so the diagnostic names the cause
+                # rather than blaming the naming in both cases.
+                taken_match = [rec_name for idx, rec_name in type_cards
+                               if idx in claimed
+                               and _ppj_card_matches_owner(rec_name, stem)]
+                if taken_match:
+                    print(f"[PPJ] WARNING: owner object {owner!r} names "
+                          f"{type_code} card(s) "
+                          f"({', '.join(repr(n) for n in taken_match)}) that "
+                          f"another owner with the same stem claimed first; "
+                          f"falling back to file order. Two controllers share "
+                          f"a name prefix -- verify the resulting lists.",
+                          file=sys.stderr)
+                else:
+                    print(f"[PPJ] WARNING: owner object {owner!r} matches no "
+                          f"{type_code} card by name; falling back to file "
+                          f"order. Verify the resulting list.",
+                          file=sys.stderr)
             claimed[free] = group
 
         # Serve the cards in header order, carrying a controller's overflow
@@ -806,9 +824,11 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
     # an IROUT and a BTC all sitting on one -- so a slot-only key keeps just
     # the last of them and can hand it another device's contacts or zones.
     # Adding the type code separates the kinds that actually collide.  Two
-    # devices of the SAME target type on one slot would still be ambiguous;
-    # that is not known to occur, and nothing here can distinguish them,
-    # because the project file holds no address to tell them apart.
+    # devices of the SAME target type on one slot are not separable by address
+    # at all, since the project file holds none that differs -- but the name
+    # join below does separate them, and only two that ALSO share a name are
+    # left ambiguous.  Those fall back to this key and collapse onto one
+    # entry, as they did before.
     by_sn: dict[tuple, dict] = {}
     for dev in devices:
         if dev.get('type_code') in target_tc:

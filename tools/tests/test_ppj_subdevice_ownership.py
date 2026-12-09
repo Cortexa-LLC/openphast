@@ -422,3 +422,47 @@ class TestWarningsAreScopedToWhatTheCallerAsked:
         M.enrich_ppj_devices(devs, data, do_contacts=False, do_zones=False,
                              do_channels=True)
         assert "Tango Relay Card" in capsys.readouterr().err
+
+
+class TestTheFallbackDiagnosticNamesItsCause:
+    """'Matches no card by name' is the wrong story for a name collision.
+
+    An owner left without a lone candidate has two very different reasons: no
+    card is named for it at all -- an unrecognised naming convention -- or one
+    is, and another owner sharing the stem reached it first.  The corrections
+    differ, so the warning has to say which happened rather than blame the
+    naming either way.
+    """
+
+    def _two_owners_one_stem(self) -> bytes:
+        """Two owner objects differing only in case, so one stem, two groups.
+
+        Names are matched case-insensitively but grouped by the string the
+        file holds, which is how two controllers come to share a stem without
+        being the same controller.
+        """
+        return (b"\x00" * 0x9000
+                + _load("Whiskey Door", "Tango Relay Controller")
+                + _load("Xray Burner", "TANGO Relay Controller")
+                + _section(M._PPJ_DEV_TYPE_RL8, "PLC-RL8", "Tango Relays", 1, 10)
+                + b"\x00" * 64
+                + _section(M._PPJ_DEV_TYPE_RL8, "PLC-RL8", "Sierra Relays", 1, 60)
+                + b"\x00" * 64)
+
+    def test_a_stem_whose_card_was_claimed_first_says_so(self, capsys):
+        devs = [
+            {"name": "Tango Relays", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 10},
+            {"name": "Sierra Relays", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 60},
+        ]
+        M.enrich_ppj_devices(devs, self._two_owners_one_stem(), do_zones=False)
+        err = capsys.readouterr().err
+        assert "claimed first" in err
+        assert "matches no PLC-RL8 card by name" not in err
+
+    def test_an_unrecognised_name_still_reports_a_naming_problem(self, capsys):
+        """No card is named for this owner at all."""
+        data = _build(b"", _load("Yankee Pump", "Zulu Relay Controller"))
+        _enrich(data)
+        err = capsys.readouterr().err
+        assert "matches no PLC-RL8 card by name" in err
+        assert "claimed first" not in err
