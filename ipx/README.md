@@ -397,10 +397,10 @@ The full sequence, in order. Only the first two steps are interactive.
    wire as described under [Verification](#verification).
 6. **Power-cycle the MCU, leaving Landmark running.** Devices announce
    themselves as they come back up, and Landmark has to be listening to record
-   them. Allow several minutes: devices announce on their own schedule, so the
-   list fills in gradually rather than all at once. This step is the easiest in
-   the sequence to skip, because nothing looks wrong without it -- see
-   [Stale MCU enumeration](#stale-mcu-enumeration-looks-like-healthy-hardware).
+   them. Devices announce on their own schedule, so the list fills in gradually
+   rather than all at once, and it is not steady for about twenty minutes --
+   see [Stale MCU enumeration](#stale-mcu-enumeration-looks-like-healthy-hardware),
+   which also explains why this step is the easiest in the sequence to skip.
 7. **Back up the project folder.** Landmark's own `Project Backup` folder
    rotates, so it is not a substitute for a copy kept elsewhere.
 
@@ -440,12 +440,12 @@ macros skip it.
 None of this presents as a communication fault, which is what makes it expensive
 to diagnose:
 
-* the keypad's own display reports that it has found the master and that the
+- the keypad's own display reports that it has found the master and that the
   wire is good -- both true;
-* it shows no menu at all, because Landmark is what serves menus and Landmark is
+- it shows no menu at all, because Landmark is what serves menus and Landmark is
   not answering;
-* the object sits greyed, or detached, in the Network view's assignment tab;
-* direct load control keeps working, so the bus is plainly fine.
+- the object sits greyed, or detached, in the Network view's assignment tab;
+- direct load control keeps working, so the bus is plainly fine.
 
 A capture settles it in one pass, and the cleanest form of that test is to press
 buttons on an affected keypad and on a working one inside the same window. The
@@ -467,9 +467,10 @@ lower bound rather than a record, the hand-maintained kind included.
 **Allow about twenty minutes before judging the result.** Attachment is unstable
 while the system settles: devices come up, some drop out again, and more than one
 scan may pass before the list holds steady. Reading the screen during that window
-is how a successful power cycle gets mistaken for a failed one -- and how a
-settling artefact gets mistaken for an ongoing decay cycle, which is a trap the
-drafting of this section fell into twice.
+is how a successful power cycle gets mistaken for a failed one, and how a
+settling artefact gets mistaken for an ongoing decay cycle. Both are easy to
+misjudge from a single window; wait for the list to stop moving before drawing
+any conclusion from it.
 
 ### Reading the assignment tab: transient grey is normal
 
