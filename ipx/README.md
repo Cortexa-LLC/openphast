@@ -397,8 +397,8 @@ The full sequence, in order. Only the first two steps are interactive.
    wire as described under [Verification](#verification).
 6. **Power-cycle the MCU, leaving Landmark running.** Devices announce
    themselves as they come back up, and Landmark has to be listening to record
-   them. Devices announce on their own schedule, so the list fills in gradually
-   rather than all at once, and it is not steady for about twenty minutes --
+   them. They do so on their own schedule, so the list fills in gradually rather
+   than all at once, and it is not steady for about twenty minutes --
    see [Stale MCU enumeration](#stale-mcu-enumeration-looks-like-healthy-hardware),
    which also explains why this step is the easiest in the sequence to skip.
 7. **Back up the project folder.** Landmark's own `Project Backup` folder
