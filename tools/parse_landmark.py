@@ -504,6 +504,25 @@ def _ppj_subdevice_owner_type(name: str) -> str | None:
     return None
 
 
+# An owner stem shorter than this is not evidence of anything: it would match
+# cards it has nothing to do with, and a wrong match is worse than none
+# because the positional fallback at least warns.
+_PPJ_MIN_OWNER_STEM = 3
+
+
+def _ppj_owner_stem(owner: str) -> str:
+    """Return the part of an owner object's name that names the *card*.
+
+    An owner object is named "<card> <kind>" -- the kind being the phrase that
+    identified it as an owner at all.  Dropping that phrase leaves the part
+    that says which card, which is what matches the card's own device record.
+    """
+    stem = owner
+    for pattern, _type_code in _LO_OWNER_PATTERNS:
+        stem = stem.replace(pattern, ' ')
+    return _ppj_norm_name(stem)
+
+
 def _ppj_extract_owned_loads(data: bytes, start: int, end: int
                               ) -> list[tuple[str, tuple[str, ...]]]:
     """Return ``[(load_name, (owner_object_names, ...))]`` in file order.
@@ -591,6 +610,119 @@ def _ppj_rl8_section_lo_names(data: bytes, headers: list, rl8_header_pos: int
     return _ppj_extract_lo_names(data, start, rl8_header_pos)
 
 
+def _ppj_resolve_subdevice_owners(data: bytes, headers: list
+                                  ) -> dict[int, list[str]]:
+    """Map each capacity-card header index to the load names it owns.
+
+    Ownership is recovered in two steps, and the order matters.
+
+    *Grouping.*  Loads are grouped by the OWNER object, not merely by card
+    type.  A card serves one controller, so two independent relay controllers
+    must not have their loads poured into one list: the first card would
+    swallow the second controller's loads up to its capacity and the second
+    would be left with the remainder.
+
+    *Assignment.*  Each group goes to the card its owner object NAMES.  An
+    owner is named "<card> <kind>", so dropping the kind leaves a stem that
+    matches the card's own device record.  Assignment used to be positional --
+    the groups of a type handed to the cards of that type in header order, one
+    apiece -- which silently assumed every card owns at least one load.  An
+    idle card owns none and so produces no group, sliding the queue by one:
+    the idle card absorbed the next controller's entire list and that
+    controller's own card was left empty.  Both halves are silent and both
+    read as plausible, which is the byte-range failure this code replaced,
+    promoted from per-channel to per-controller granularity.
+
+    Spill survives assignment: a controller driving more loads than one card
+    carries fills its own card, then continues onto the following cards of the
+    same type that no owner claims -- which is the order Landmark writes.
+    """
+    owned = _ppj_extract_owned_loads(data, _PPJ_SECTION_SCAN_START,
+                                     headers[-1][0])
+
+    groups: dict[str, list[tuple[str, list[str]]]] = {
+        tc: [] for tc in _SUBDEVICE_CAPACITY}
+    group_index: dict[tuple[str, str], list[str]] = {}
+    for name, owners in owned:
+        for owner in owners:
+            type_code = _ppj_subdevice_owner_type(owner)
+            if type_code is None:
+                continue
+            group = group_index.get((type_code, owner))
+            if group is None:
+                group = []
+                group_index[(type_code, owner)] = group
+                groups[type_code].append((owner, group))
+            group.append(name)
+
+    # The cards of each capacity type, in header order, with the name their
+    # device record carries -- the thing an owner stem is matched against.
+    cards: dict[str, list[tuple[int, str]]] = {tc: [] for tc in _SUBDEVICE_CAPACITY}
+    for idx, (h_pos, _dev_type_id, type_code) in enumerate(headers):
+        if type_code not in _SUBDEVICE_CAPACITY:
+            continue
+        rec_pos, rec_name, rec_tc = _ppj_find_device_record(data, h_pos, scan=256)
+        if rec_pos is None or rec_tc != type_code:
+            continue
+        cards[type_code].append((idx, rec_name or ''))
+
+    resolved: dict[int, list[str]] = {}
+    for type_code, type_groups in groups.items():
+        capacity = _SUBDEVICE_CAPACITY[type_code]
+        type_cards = cards[type_code]
+        claimed: dict[int, list[str]] = {}
+        unmatched: list[tuple[str, list[str]]] = []
+
+        for owner, group in type_groups:
+            stem = _ppj_owner_stem(owner)
+            hit = None
+            if len(stem) >= _PPJ_MIN_OWNER_STEM:
+                hit = next((idx for idx, rec_name in type_cards
+                            if idx not in claimed
+                            and _ppj_norm_name(rec_name).startswith(stem)), None)
+            if hit is None:
+                unmatched.append((owner, group))
+            else:
+                claimed[hit] = group
+
+        # A group whose owner names no card present keeps the old positional
+        # handout -- it is the only reading left -- but says so, because an
+        # unrecognised naming convention would otherwise look like success.
+        for owner, group in unmatched:
+            free = next((idx for idx, _rec_name in type_cards
+                         if idx not in claimed), None)
+            if free is None:
+                print(f"[PPJ] WARNING: owner object {owner!r} names loads "
+                      f"({len(group)}) but no {type_code} card is left to hold "
+                      f"them; they are dropped. Check the card's name in the "
+                      f"project file.", file=sys.stderr)
+                continue
+            print(f"[PPJ] WARNING: owner object {owner!r} matches no "
+                  f"{type_code} card by name; falling back to file order. "
+                  f"Verify the resulting list.", file=sys.stderr)
+            claimed[free] = group
+
+        # Serve the cards in header order, carrying a controller's overflow
+        # forward onto the unclaimed cards that follow it.
+        pending: list[str] = []
+        for idx, rec_name in type_cards:
+            if idx in claimed:
+                if pending:
+                    print(f"[PPJ] WARNING: {len(pending)} load(s) overflowed "
+                          f"onto {type_code} card {rec_name!r}, which has an "
+                          f"owner of its own; the overflow is dropped: "
+                          f"{', '.join(pending)}", file=sys.stderr)
+                pending = list(claimed[idx])
+            resolved[idx] = pending[:capacity]
+            pending = pending[capacity:]
+        if pending:
+            print(f"[PPJ] WARNING: {len(pending)} {type_code} load(s) did not "
+                  f"fit on any card and are dropped: {', '.join(pending)}",
+                  file=sys.stderr)
+
+    return resolved
+
+
 def enrich_ppj_devices(devices: list[dict], data: bytes,
                         do_contacts: bool = True,
                         do_zones: bool = True,
@@ -667,29 +799,9 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         return
 
     # Ownership is stated across the whole file, not within any one section, so
-    # it is read once here rather than per header.  Each card type gets its
-    # loads in file order; the header loop below hands them out.
-    owned = _ppj_extract_owned_loads(data, _PPJ_SECTION_SCAN_START,
-                                     headers[-1][0])
-    # Grouped by the OWNER, not merely by card type.  A card serves one
-    # controller, so a project with two independent relay controllers must not
-    # have their loads poured into one list -- the first card would swallow the
-    # second controller's loads up to its capacity and the second card would be
-    # left with whatever remained.  Groups keep first-appearance order, which
-    # is the order the cards themselves appear in.
-    owned_groups: dict[str, list[list[str]]] = {tc: [] for tc in _SUBDEVICE_CAPACITY}
-    group_index: dict[tuple[str, str], list[str]] = {}
-    for name, owners in owned:
-        for owner in owners:
-            tc = _ppj_subdevice_owner_type(owner)
-            if tc is None:
-                continue
-            group = group_index.get((tc, owner))
-            if group is None:
-                group = []
-                group_index[(tc, owner)] = group
-                owned_groups[tc].append(group)
-            group.append(name)
+    # it is resolved once here rather than per header.  The result is final:
+    # the header loop below only reads off what each card was given.
+    owned_by_header = _ppj_resolve_subdevice_owners(data, headers)
 
     # For each section header, find the device record that follows it, then
     # extract logical-object names from the binary section that precedes it.
@@ -703,27 +815,19 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         if rec_pos is None or rec_tc != type_code:
             continue
 
-        # Take this card's share now, before any check that might skip it.
-        # A card absent from *devices* still occupies its place in the order
-        # and still fills up: charging it its capacity is what keeps the
-        # following card's list correct.
+        # This card's share was settled across the whole file, by name, before
+        # any card was served; read it off rather than take a turn in a queue.
         taken: list[str] | None = None
         if type_code in _SUBDEVICE_CAPACITY:
-            groups = owned_groups[type_code]
-            while groups and not groups[0]:
-                groups.pop(0)
-            if groups:
-                cap = _SUBDEVICE_CAPACITY[type_code]
-                taken = groups[0][:cap]
-                del groups[0][:cap]
-                # A card draws from one controller only.  When that
-                # controller's loads run out the card stops there, however
-                # much capacity it has left, and the next card starts the
-                # next controller.
-                if not groups[0]:
-                    groups.pop(0)
-            else:
-                taken = []
+            taken = owned_by_header.get(i, [])
+            if not taken:
+                # Silent success with an empty list is the shape of the
+                # original bug, so a card that ends up holding nothing says
+                # so -- whether it genuinely owns no loads or a match failed.
+                print(f"[PPJ] WARNING: {type_code} card {rec_name!r}: no owned "
+                      f"loads in the project file; its list is left empty. "
+                      f"Expected names here means the ownership link or the "
+                      f"card's name needs checking.", file=sys.stderr)
 
         # Parse subnet + bus slot from the PHAST device record
         brand_end = rec_pos

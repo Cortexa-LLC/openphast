@@ -207,3 +207,81 @@ class TestTwoCardsOnOneSlotAreToldApartByName:
         by_name = self._enrich_same_slot()
         for name, dev in by_name.items():
             assert dev.get("channels"), f"{name} was given no channels"
+
+
+class TestACardThatOwnsNoLoadsTakesNothingFromTheNext:
+    """An idle card creates no ownership group, which desyncs a positional handout.
+
+    Recovered groups were handed to the cards of their type in header order,
+    one apiece.  That assumes every card owns at least one load, and a spare
+    RL8 or IN7 with nothing wired to it owns none -- so it produces no group,
+    and the queue slides by one: the idle card absorbs the next controller's
+    entire list, and the controller's own card is left empty.
+
+    Both halves are silent and both read as plausible, which is the same
+    failure shape as the byte-range inference this file was written against --
+    only at per-controller instead of per-channel granularity.  So ownership
+    has to say *which* card a group belongs to, not merely that some card of
+    that type does.
+    """
+
+    def test_the_loaded_relay_card_keeps_its_own_channels(self):
+        data = _build(b"", _load("Yankee Pump", "Victor Relay Controller"))
+        by_name = _enrich(data)
+        assert [c["name"] for c in by_name["Victor Relay Card"]["channels"]] == [
+            "Yankee Pump"]
+
+    def test_the_idle_relay_card_is_given_nothing(self):
+        data = _build(b"", _load("Yankee Pump", "Victor Relay Controller"))
+        by_name = _enrich(data)
+        assert not by_name["Tango Relay Card"].get("channels")
+
+    def _two_contact_cards(self) -> bytes:
+        """An idle IN7 ahead of a loaded one, so the contact path is covered too."""
+        return (b"\x00" * 0x9000
+                + _section(M._PPJ_DEV_TYPE_IN7, "PLC-IN7", "Sierra Contact Card", 1, 40)
+                + b"\x00" * 64
+                + _load("Whiskey Door", CONTACT)
+                + _section(M._PPJ_DEV_TYPE_IN7, "PLC-IN7", "Tango Contact Card", 1, 30)
+                + b"\x00" * 64)
+
+    def _enrich_contacts(self):
+        devs = [
+            {"name": "Sierra Contact Card", "type_code": "PLC-IN7", "subnet": 1, "bus_slot": 40},
+            {"name": "Tango Contact Card", "type_code": "PLC-IN7", "subnet": 1, "bus_slot": 30},
+        ]
+        M.enrich_ppj_devices(devs, self._two_contact_cards(), do_zones=False)
+        return {d["name"]: d for d in devs}
+
+    def test_the_loaded_contact_card_keeps_its_own_contacts(self):
+        by_name = self._enrich_contacts()
+        assert [c["name"] for c in by_name["Tango Contact Card"]["contacts"]] == [
+            "Whiskey Door"]
+
+    def test_the_idle_contact_card_is_given_nothing(self):
+        by_name = self._enrich_contacts()
+        assert not by_name["Sierra Contact Card"].get("contacts")
+
+
+class TestAnEmptySubDeviceListIsReported:
+    """Silent success with an empty list is the shape of the original bug.
+
+    The AS16 and the old positional IN7 scan both warned when they recovered
+    nothing.  The ownership path did not, so a card losing its whole list --
+    whether because it genuinely owns nothing or because a match failed --
+    passed without a word, and a regenerated overlay would simply be missing
+    the names.
+    """
+
+    def test_a_warning_names_the_card_left_empty(self, capsys):
+        data = _build(b"", _load("Yankee Pump", "Victor Relay Controller"))
+        _enrich(data)
+        err = capsys.readouterr().err
+        assert "Tango Relay Card" in err
+        assert "no owned loads" in err
+
+    def test_no_warning_when_every_card_has_its_own_loads(self, capsys):
+        data = _build(_load("Whiskey Door", RELAY, CONTACT),
+                      _load("Yankee Pump", "Victor Relay Controller"))
+        _enrich(data)
+        assert "no owned loads" not in capsys.readouterr().err

@@ -260,6 +260,20 @@ class TestDecoySectionIsNotAdopted:
         rl8 = _enrich_decoy()[("PLC-RL8", 136)]
         assert DECOY_CHANNEL not in [c["name"] for c in rl8["channels"]]
 
+    def test_the_equipment_card_keeps_the_channels_it_owns(self):
+        """The decoy section sits FIRST, so it is served first.
+
+        Only the Equipment Room channels carry an owner object here, so they
+        are the only group the file offers.  Handing groups out in header order
+        gave that group to the decoy card -- the first RL8 -- and left the card
+        that actually owns it empty, and this class asserted nothing about
+        either card's list, so the swap went unnoticed.
+        """
+        devs = _enrich_decoy()
+        assert [c["name"] for c in devs[("PLC-RL8", 24)]["channels"]] \
+            == EQUIPMENT_CHANNELS
+        assert not devs[("PLC-RL8", 136)]["channels"]
+
 
 class TestEmptyResultIsReported:
     """Silent success with no zones is the shape this fix exists to remove."""
