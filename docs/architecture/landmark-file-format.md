@@ -156,7 +156,7 @@ Installed device records appear as a large flat list in the PPJ file (around off
 
 ```
 [record_header u32×8...]                — device ID, type ref, etc.
-[name_len u32] [device_name\0]          — e.g. "Dining Chandelier\0"
+[name_len u32] [device_name\0]          — e.g. "Parlour Chandelier\0"
 [type_len u8+3zeros u32] [type_code\0]  — e.g. 0x08000000 "PLL-MLC\0"
 [brand_len u32] [brand\0]              — e.g. "PHAST\0"
 [subnet u32]                           — network subnet (1 in example)
@@ -353,7 +353,7 @@ python3 tools/parse_landmark.py \
 **Installed device entry** (`devices[]`):
 ```json
 {
-  "name":      "Dining Chandelier",
+  "name":      "Parlour Chandelier",
   "type":      "MLC Dimmer",
   "type_code": "PLL-MLC",
   "subnet":    1,

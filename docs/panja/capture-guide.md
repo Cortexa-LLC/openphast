@@ -10,10 +10,10 @@ protocol payload decoding only (needed to implement bridge control commands).
 
 From Landmark Network page screenshots (2026-04-17) and existing pcapng files:
 
-- ✅ All 104 devices named and mapped to subnet:node
+- ✅ Every device named and mapped to subnet:node (in the overlay, not here)
 - ✅ Card cage layout: RL8 relay assignments, IN7 inputs, IROUT targets
-- ✅ SB1 buttons identified: Family/Living/Master Fire Place (nodes 01:04, 01:65, 01:38)
-- ✅ Proceed AVP = "Media Proceed AVP" (node 01:6e), Apex Panel = RS-232 (node 01:62)
+- ✅ SB1 fireplace-switch buttons identified and mapped to their nodes
+- ✅ A/V processor identified by node; security panel reached over RS-232
 - ✅ PACKET_HEADER and PHAST_SIMPLE_PACKET structure confirmed
 - ✅ Initialization sequence: CLIENT_PRESENT → LINK → VERSION × N → LINK_STATE → HEARTBEAT
 - ✅ All P1 control command payloads decoded (MLC, RL8, IMS, AS16) — bridge implemented
@@ -97,19 +97,18 @@ value belongs in this repo).
 
 **Setup:**
 1. Start capture
-2. Press a button on a DMS keypad (LCD kind — Entry KP, Master KP, or Kitchen KP)
+2. Press a button on a DMS keypad (the LCD kind)
 3. Navigate one menu level (e.g. MUSIC → source list)
 4. Stop capture
 
-**DMS keypads:**
-- Entry KP: subnet 1, node 72 (hex 01:48)
-- Master KP: subnet 1, node 14 (hex 01:0e)
-- Kitchen KP: subnet 2, node 79 (hex 02:4f)
+**DMS keypads:** look up the subnet and node of yours in the overlay's
+`device_cache.json` (`type_code` `PLK-DMS`); the capture filters below take
+them as `<subnet>` and `<node>`.
 
 **What we need:**
 - FC=0x0a button press/release payload — firmware spec says Response 10 Key Pressed: Keys[1]
   bitmask (bit 0 = button 1). Confirm this matches IMS format.
-- FC=0x12 menu state payload — previously saw `00 34 20 08` from Entry KP; need more examples
+- FC=0x12 menu state payload — previously saw `00 34 20 08` from one DMS keypad; need more examples
   to understand encoding (page index? menu depth?)
 - FC=0x07 `SEND_DISPLAY` packets (Landmark updating the LCD)
 
@@ -123,13 +122,11 @@ value belongs in this repo).
 
 **Setup:**
 1. Start capture
-2. Press one fireplace button (e.g. Family Fire Place wall button)
+2. Press one fireplace wall button
 3. Stop capture
 
-**SB1 nodes:**
-- Family Fire Place: subnet 1, node 4 (01:04)
-- Master Fire Place: subnet 1, node 56 (01:38)
-- Living Fire Place: subnet 1, node 65 (01:41)
+**SB1 nodes:** the overlay's `device_cache.json` lists them (`type_code`
+`PLK-SB1`).
 
 **What we need:**
 - Does the SB1 emit a kLink button event (like IMS) or does it directly trigger a relay command?
@@ -150,7 +147,7 @@ value belongs in this repo).
 4. Turn it back down 5 steps
 5. Stop capture
 
-**Device:** "Media Proceed AVP" (subnet 1, node 110 = hex 01:6e)
+**Device:** the A/V processor, at the subnet and node the overlay lists for it
 
 **What we need:**
 - FC=0x1f 18-byte payload at known dB levels
@@ -170,7 +167,7 @@ value belongs in this repo).
 **Purpose:** Identify this device — listed in device map as type 131 (`kEnerzoneThermosta`),
 but physical device in example home is unconfirmed.
 
-**Action:** Physically locate the device at subnet 1, node 97 in the home, or look it up
+**Action:** Physically locate the unidentified device in the home, or look it up
 in Landmark. If it is an Enerzone thermostat, evaluate whether a HA climate entity is worthwhile.
 
 **File:** `Landmark/Captures/Unknown-Type131.pcapng` (only if capture is needed for decode)
@@ -179,8 +176,9 @@ in Landmark. If it is an Enerzone thermostat, evaluate whether a HA climate enti
 
 ### 3.2 4th DMS Keypad ⬜ NEEDED
 
-**Purpose:** Identify the 4th DMS (NeuronID `01:00:8b:43:c2:00`, node unknown from screenshots).
-Three DMS keypads are known: Entry KP (1:72), Master KP (1:14), Kitchen KP (2:79).
+**Purpose:** Identify a DMS keypad that shows up in the wire data but not in the project
+screenshots: its neuron ID is known, its node is not.
+The overlay's `neuron_ids.json` holds both for the keypads already identified.
 
 **Action:** In Landmark, search for a device with that NeuronID, or look for any LCD keypad
 in the home not accounted for by the three known rooms.
@@ -193,10 +191,10 @@ in the home not accounted for by the three known rooms.
 
 **Purpose:** Confirm IN7 (type 6) input event format.
 
-**Device:** "Equipment Room Contact Switch Card" (subnet 2, node 63 = hex 02:3f)
-Inputs 1–3: Garage Door 1/2/3 sensors.
+**Device:** an IN7 contact card, at the subnet and node the overlay lists for
+it. Its inputs are named in the card's `contacts` list.
 
-**Setup:** Open and close a monitored garage door while capturing.
+**Setup:** Trigger one monitored contact, open and closed, while capturing.
 
 **File:** `Landmark/Captures/IN7-GarageDoor.pcapng`
 
@@ -229,7 +227,7 @@ Inputs 1–3: Garage Door 1/2/3 sensors.
 | 2.3 | Proceed AVP Volume (known dB) | Volume byte calibration | P2 | ⬜ deferred |
 | 3.1 | Unknown type 131 (node 1:97) | Physical identification | P3 | ⬜ needed (human) |
 | 3.2 | 4th DMS keypad (NeuronID 01:00:8b:43:c2:00) | Physical identification | P3 | ⬜ needed (human) |
-| 4.1 | IN7 Garage Door open/close | IN7 event format | P4 | ⬜ needed |
+| 4.1 | IN7 contact open/close | IN7 event format | P4 | ⬜ needed |
 | 4.2 | Cold-start full init | Verify device list | P4 | ⬜ needed |
 
 ---

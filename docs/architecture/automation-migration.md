@@ -228,8 +228,8 @@ Adapt to your HA MQTT integration, ESPHome keypad firmware, or physical keypad b
 
 Light entities follow the convention `light.<slugified_device_name>`.
 For example:
-- "Dining Cans" → `light.dining_cans`
-- "Entry Chandelier" → `light.entry_chandelier`
+- "Parlour Cans" → `light.parlour_cans`
+- "Parlour Chandelier" → `light.parlour_chandelier`
 
 Update entity IDs in the YAML to match your actual HA configuration using
 `grep -n "light\." ha_component/automations/example_automations.yaml`.
