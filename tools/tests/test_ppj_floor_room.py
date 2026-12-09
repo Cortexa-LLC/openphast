@@ -1,0 +1,216 @@
+"""Tests for floor/room extraction from a Landmark .ppj binary.
+
+Until now a device's room was *guessed* from its name with ``guess_room`` --
+a longest-prefix match against a list of known room names.  The Landmark
+project file actually records the assignment, and the guess disagrees with it
+for roughly a fifth of a real installation's devices: fixtures whose names
+carry no room prefix at all, lights named for what they illuminate rather than
+where they are, and devices deliberately filed under a different room than
+their name suggests.  Those cases are not fixable by extending the prefix
+list, because the information is simply not in the name.
+
+The structures involved:
+
+* A **floor** is a name immediately followed by its floorplan ``.bmp`` path.
+  Floors are numbered by file order, 1-based.
+* A **room** record carries ``room_index``, ``floor_index`` and a ``tag`` in
+  the three u32 fields *preceding* its name.
+* A **device** record carries its floor index and room index 32 and 36 bytes
+  past the end of its ``PHAST`` brand string.
+
+``tag`` is the trap, and the regression this file exists to pin.  It takes the
+value 2 for some rooms and 0 for others, and reading it as a room marker in its
+own right -- "rooms are the records with tag == 2" -- silently yields only a
+*subset* of the rooms: on a real project, just those rooms that have an audio
+zone.  Every device in the remaining rooms then resolves to no room at all,
+which looks like a device-side failure and is not.  Rooms are the records whose tag is 0 *or* 2.
+
+All names here are synthetic (phonetic alphabet), so no installation data is
+needed to reproduce any of it.
+"""
+from __future__ import annotations
+
+import struct
+
+import parse_landmark as P
+
+FLOOR_NAMES = ["Tango", "Victor"]
+# Tango's rooms deliberately mix the two tag values, so a tag == 2 rule fails.
+TANGO_ROOMS = [(1, "Whiskey", 2), (2, "Xray", 0)]
+VICTOR_ROOMS = [(1, "Yankee", 0), (2, "Zulu", 2)]
+
+
+def _lenstr(text: str) -> bytes:
+    raw = text.encode("ascii") + b"\x00"
+    return struct.pack("<I", len(raw)) + raw
+
+
+def _floor(name: str) -> bytes:
+    """A floor: its name, then its floorplan path."""
+    return _lenstr(name) + _lenstr(f"Plans/{name}.bmp")
+
+
+def _room(room_index: int, floor_index: int, name: str, tag: int = 0) -> bytes:
+    """A room record: room index, floor index and tag, then the room name."""
+    return struct.pack("<III", room_index, floor_index, tag) + _lenstr(name)
+
+
+def _device(name: str, type_code: str, subnet: int, node: int,
+            floor_index: int, room_index: int) -> bytes:
+    """A PHAST device record carrying its floor and room assignment."""
+    return (
+        _lenstr(name) + _lenstr(type_code) + _lenstr("PHAST")
+        + struct.pack("<II", subnet, node)
+        + struct.pack("<6I", 0, 0, 0, 0, 0, 0)
+        + struct.pack("<II", floor_index, room_index)
+    )
+
+
+def _build_ppj() -> bytes:
+    parts = [b"\x00" * 8 + P.PPJ_MAGIC + b"\x00" * 0x8000]
+
+    parts.append(_floor(FLOOR_NAMES[0]))
+    for idx, name, tag in TANGO_ROOMS:
+        parts.append(_room(idx, 1, name, tag))
+
+    # Decoys that a looser rule would adopt as rooms, each rejected for a
+    # different reason: a tag outside {0, 2}, a room index far out of range,
+    # a name that is punctuation, and a floor index that names no floor.
+    parts.append(_room(1, 1, "%name%", tag=1))
+    parts.append(_room(71, 1, "VOLUME", tag=0))
+    parts.append(_room(3, 1, "(", tag=0))
+    parts.append(_room(4, 97, "Nowhere", tag=0))
+
+    parts.append(_floor(FLOOR_NAMES[1]))
+    for idx, name, tag in VICTOR_ROOMS:
+        parts.append(_room(idx, 2, name, tag))
+
+    parts.append(_device("Whiskey Cans", "PLL-MLC", 1, 11, 1, 1))
+    # Named for one room, recorded in another: the record must win.
+    parts.append(_device("Yankee Lamp", "PLL-MLC", 1, 12, 1, 2))
+    parts.append(_device("Zulu Sconce", "PLL-MLC", 1, 13, 2, 2))
+    # No room prefix in the name at all -- unguessable, but recorded.
+    parts.append(_device("Sierra Fixture", "PLL-MLC", 1, 14, 2, 1))
+    # Points at a room index that does not exist.
+    parts.append(_device("Orphan Light", "PLL-MLC", 1, 15, 1, 9))
+
+    parts.append(b"\x00" * 64)
+    return b"".join(parts)
+
+
+def _located() -> dict[str, dict]:
+    data = _build_ppj()
+    devices = P.parse_ppj_devices(data)
+    P.enrich_ppj_locations(devices, data)
+    return {d["name"]: d for d in devices}
+
+
+class TestFloors:
+
+    def test_floors_are_read_in_file_order(self):
+        assert P.parse_ppj_floors(_build_ppj()) == FLOOR_NAMES
+
+    def test_a_floorplan_path_is_not_itself_a_floor(self):
+        assert not any(f.lower().endswith(".bmp")
+                       for f in P.parse_ppj_floors(_build_ppj()))
+
+
+class TestRooms:
+
+    def test_every_room_is_found_on_every_floor(self):
+        rooms = P.parse_ppj_rooms(_build_ppj(), len(FLOOR_NAMES))
+        assert rooms == {
+            (1, 1): "Whiskey", (1, 2): "Xray",
+            (2, 1): "Yankee", (2, 2): "Zulu",
+        }
+
+    def test_rooms_tagged_zero_are_not_dropped(self):
+        """The regression: a tag == 2 rule silently returns only a subset."""
+        rooms = P.parse_ppj_rooms(_build_ppj(), len(FLOOR_NAMES))
+        tagged_zero = {(1, 2): "Xray", (2, 1): "Yankee"}
+        assert tagged_zero.items() <= rooms.items()
+
+    def test_decoy_records_are_not_adopted_as_rooms(self):
+        names = set(P.parse_ppj_rooms(_build_ppj(), len(FLOOR_NAMES)).values())
+        assert names.isdisjoint({"%name%", "VOLUME", "(", "Nowhere"})
+
+    def test_room_indexes_are_one_based_and_contiguous_per_floor(self):
+        rooms = P.parse_ppj_rooms(_build_ppj(), len(FLOOR_NAMES))
+        for floor in (1, 2):
+            found = sorted(r for f, r in rooms if f == floor)
+            assert found == list(range(1, len(found) + 1))
+
+
+class TestDeviceLocations:
+
+    def test_device_resolves_to_its_floor_and_room(self):
+        d = _located()["Whiskey Cans"]
+        assert (d["floor"], d["room"]) == ("Tango", "Whiskey")
+
+    def test_the_record_wins_over_the_name(self):
+        """'Yankee Lamp' is recorded in Xray; the name must not override it."""
+        d = _located()["Yankee Lamp"]
+        assert (d["floor"], d["room"]) == ("Tango", "Xray")
+
+    def test_a_device_with_no_room_prefix_still_gets_its_room(self):
+        d = _located()["Sierra Fixture"]
+        assert (d["floor"], d["room"]) == ("Victor", "Yankee")
+
+    def test_room_index_on_the_right_floor(self):
+        d = _located()["Zulu Sconce"]
+        assert (d["floor"], d["room"]) == ("Victor", "Zulu")
+
+    def test_an_unresolvable_room_is_left_unset_rather_than_guessed(self):
+        """A stale name-derived guess must not survive as the device's room."""
+        data = _build_ppj()
+        devices = P.parse_ppj_devices(data)
+        for device in devices:
+            device["room"] = "Guessed Room"
+        P.enrich_ppj_locations(devices, data)
+        d = {x["name"]: x for x in devices}["Orphan Light"]
+        assert d["floor"] == "Tango"
+        assert d["room"] is None
+
+
+class TestTheGuessIsKeptButDemoted:
+
+    def test_the_name_based_guess_is_preserved_under_its_own_key(self):
+        """The guess is evidence, not an answer -- keep it, don't act on it."""
+        data = _build_ppj()
+        devices = P.parse_ppj_devices(data)
+        for device in devices:
+            device["room"] = "Guessed Room"
+        P.enrich_ppj_locations(devices, data)
+        by_name = {d["name"]: d for d in devices}
+        assert by_name["Orphan Light"]["room_guess"] == "Guessed Room"
+        assert by_name["Yankee Lamp"]["room"] == "Xray"
+
+
+class TestKnownLimitation:
+    """A record that satisfies every field a room record satisfies is adopted.
+
+    The four numeric fields plus a name that reads like a room name are all
+    that distinguishes a room here.  A non-room record that happens to match on
+    all of them is indistinguishable, and a real project contains one: a single
+    extra entry on the equipment floor.  It is harmless in practice -- no
+    device refers to it, because device records carry their own room index and
+    none points at it -- but the room table is one entry longer than the
+    project's own floor plan shows, so a caller that enumerates rooms (rather
+    than looking them up by index) will see it.  Pinned here so the behaviour
+    is a documented limit rather than a surprise.
+    """
+
+    def test_a_non_room_record_matching_every_field_is_adopted(self):
+        parts = [b"\x00" * 8 + P.PPJ_MAGIC + b"\x00" * 0x8000,
+                 _floor("Tango"), _room(1, 1, "Whiskey", 0),
+                 _room(2, 1, "Not A Room", 0), b"\x00" * 64]
+        rooms = P.parse_ppj_rooms(b"".join(parts), 1)
+        assert rooms[(1, 2)] == "Not A Room"
+
+    def test_such_a_record_still_captures_no_device(self):
+        """The limitation stays contained: devices resolve by their own index."""
+        data = _build_ppj()
+        devices = P.parse_ppj_devices(data)
+        P.enrich_ppj_locations(devices, data)
+        orphan = {d["name"]: d for d in devices}["Orphan Light"]
+        assert orphan["room"] is None
