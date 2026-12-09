@@ -395,7 +395,13 @@ The full sequence, in order. Only the first two steps are interactive.
 
 5. **Start Landmark and confirm the device list populates**, then verify on the
    wire as described under [Verification](#verification).
-6. **Back up the project folder.** Landmark's own `Project Backup` folder
+6. **Power-cycle the MCU, leaving Landmark running.** Devices announce
+   themselves as they come back up, and Landmark has to be listening to record
+   them. Allow several minutes: devices announce on their own schedule, so the
+   list fills in gradually rather than all at once. This step is the easiest in
+   the sequence to skip, because nothing looks wrong without it -- see
+   [Stale MCU enumeration](#stale-mcu-enumeration-looks-like-healthy-hardware).
+7. **Back up the project folder.** Landmark's own `Project Backup` folder
    rotates, so it is not a substitute for a copy kept elsewhere.
 
 ### Device bindings are not part of a rebuild
@@ -423,6 +429,40 @@ ID` observed on the wire can be compared against what the project holds. That
 comparison is what distinguishes a genuinely unattached object from one bound
 to hardware that has since been replaced -- and it catches transcription errors
 in any hand-maintained inventory.
+
+### Stale MCU enumeration looks like healthy hardware
+
+The MCU holds the enumeration of what is on the bus, and Landmark works from
+that. A device the MCU has not enumerated is invisible to Landmark even when the
+device itself is working perfectly: Landmark discards its keypad events and
+macros skip it.
+
+None of this presents as a communication fault, which is what makes it expensive
+to diagnose:
+
+* the keypad's own display reports that it has found the master and that the
+  wire is good -- both true;
+* it shows no menu at all, because Landmark is what serves menus and Landmark is
+  not answering;
+* the object sits greyed, or detached, in the Network view's assignment tab;
+* direct load control keeps working, so the bus is plainly fine.
+
+A capture settles it in one pass, and the cleanest form of that test is to press
+buttons on an affected keypad and on a working one inside the same window. The
+affected keypad's press and release events arrive at the PC correctly formed,
+carrying their button bitmasks, and draw no reply whatsoever; the keypad that
+has announced draws a reply for substantially every event. The keypads are not
+failing to ask. Landmark is declining to answer.
+
+Power-cycling the MCU forces a full re-enumeration and clears it: every device
+announces within a short burst, and Landmark begins answering immediately.
+
+Two consequences are worth carrying away. After a migration, do this before
+concluding anything about missing or unattached devices -- objects bound to
+hardware that had merely gone unenumerated come back at the same time, so they
+are indistinguishable beforehand from objects bound to hardware that is really
+gone. And treat any device inventory gathered while enumeration was stale as a
+lower bound rather than a record, the hand-maintained kind included.
 
 ## Verification
 
