@@ -504,23 +504,37 @@ def _ppj_subdevice_owner_type(name: str) -> str | None:
     return None
 
 
-# An owner stem shorter than this is not evidence of anything: it would match
-# cards it has nothing to do with, and a wrong match is worse than none
-# because the positional fallback at least warns.
+# The fewest stem characters that can identify a card; see
+# _ppj_card_matches_owner.
 _PPJ_MIN_OWNER_STEM = 3
 
 
-def _ppj_owner_stem(owner: str) -> str:
-    """Return the part of an owner object's name that names the *card*.
+def _ppj_owner_stem(owner: str) -> list[str]:
+    """Return the words of an owner object's name that name the *card*.
 
     An owner object is named "<card> <kind>" -- the kind being the phrase that
     identified it as an owner at all.  Dropping that phrase leaves the part
     that says which card, which is what matches the card's own device record.
+
+    Words, not a string, because the match has to respect word boundaries: as
+    a character prefix a shorter stem claims a longer card ('Tang' matches
+    'Tango Relay Card'), and with both cards present the two lists simply swap
+    -- a plausible-looking wrong list, which is what this join exists to stop.
     """
     stem = owner
     for pattern, _type_code in _LO_OWNER_PATTERNS:
         stem = stem.replace(pattern, ' ')
-    return _ppj_norm_name(stem)
+    return _ppj_norm_name(stem).split()
+
+
+def _ppj_card_matches_owner(rec_name: str, stem: list[str]) -> bool:
+    """True if *rec_name* is the card an owner with *stem* names."""
+    if not stem or sum(len(word) for word in stem) < _PPJ_MIN_OWNER_STEM:
+        # Too little left to be evidence of anything: it would match cards it
+        # has nothing to do with, and a wrong match is worse than none because
+        # the positional fallback at least warns.
+        return False
+    return _ppj_norm_name(rec_name).split()[:len(stem)] == stem
 
 
 def _ppj_extract_owned_loads(data: bytes, start: int, end: int
@@ -610,9 +624,14 @@ def _ppj_rl8_section_lo_names(data: bytes, headers: list, rl8_header_pos: int
     return _ppj_extract_lo_names(data, start, rl8_header_pos)
 
 
-def _ppj_resolve_subdevice_owners(data: bytes, headers: list
+def _ppj_resolve_subdevice_owners(data: bytes, headers: list,
+                                  warn_for: frozenset[str] = frozenset()
                                   ) -> dict[int, list[str]]:
     """Map each capacity-card header index to the load names it owns.
+
+    *warn_for* names the card types whose problems the caller cares about.
+    A regen asking only for audio zones has no use for a complaint about a
+    relay card, and printing one reads as unrelated noise.
 
     Ownership is recovered in two steps, and the order matters.
 
@@ -670,36 +689,61 @@ def _ppj_resolve_subdevice_owners(data: bytes, headers: list
     for type_code, type_groups in groups.items():
         capacity = _SUBDEVICE_CAPACITY[type_code]
         type_cards = cards[type_code]
+        warn = type_code in warn_for
         claimed: dict[int, list[str]] = {}
-        unmatched: list[tuple[str, list[str]]] = []
 
-        for owner, group in type_groups:
+        # Assign the groups whose stem fits exactly one unclaimed card, and
+        # repeat while that keeps narrowing the rest.  One card's name can be
+        # a word-prefix of another's -- 'Tango' fits both 'Tango Relays' and
+        # 'Tango Lower Relays' -- and taking the first match would pick by
+        # header order, silently, because a match was found and was merely the
+        # wrong one.  The narrower stem settles it: 'Tango Lower' fits one
+        # card only, so claiming it first leaves 'Tango' a single candidate.
+        waiting = list(type_groups)
+        while waiting:
+            deferred: list[tuple[str, list[str]]] = []
+            for owner, group in waiting:
+                stem = _ppj_owner_stem(owner)
+                hits = [idx for idx, rec_name in type_cards
+                        if idx not in claimed
+                        and _ppj_card_matches_owner(rec_name, stem)]
+                if len(hits) == 1:
+                    claimed[hits[0]] = group
+                else:
+                    deferred.append((owner, group))
+            if len(deferred) == len(waiting):
+                # No group narrowed this round, so none ever will.
+                break
+            waiting = deferred
+
+        # Whatever is still waiting cannot be settled from the file, so it
+        # keeps the old positional handout -- the only reading left -- and says
+        # which of the two reasons it is, because an unrecognised naming
+        # convention and a name collision call for different corrections.
+        for owner, group in waiting:
             stem = _ppj_owner_stem(owner)
-            hit = None
-            if len(stem) >= _PPJ_MIN_OWNER_STEM:
-                hit = next((idx for idx, rec_name in type_cards
-                            if idx not in claimed
-                            and _ppj_norm_name(rec_name).startswith(stem)), None)
-            if hit is None:
-                unmatched.append((owner, group))
-            else:
-                claimed[hit] = group
-
-        # A group whose owner names no card present keeps the old positional
-        # handout -- it is the only reading left -- but says so, because an
-        # unrecognised naming convention would otherwise look like success.
-        for owner, group in unmatched:
+            rival = [rec_name for idx, rec_name in type_cards
+                     if idx not in claimed
+                     and _ppj_card_matches_owner(rec_name, stem)]
             free = next((idx for idx, _rec_name in type_cards
                          if idx not in claimed), None)
             if free is None:
-                print(f"[PPJ] WARNING: owner object {owner!r} names loads "
-                      f"({len(group)}) but no {type_code} card is left to hold "
-                      f"them; they are dropped. Check the card's name in the "
-                      f"project file.", file=sys.stderr)
+                if warn:
+                    print(f"[PPJ] WARNING: owner object {owner!r} names "
+                          f"{len(group)} load(s) but no {type_code} card is "
+                          f"left to hold them; they are dropped. Check the "
+                          f"card's name in the project file.", file=sys.stderr)
                 continue
-            print(f"[PPJ] WARNING: owner object {owner!r} matches no "
-                  f"{type_code} card by name; falling back to file order. "
-                  f"Verify the resulting list.", file=sys.stderr)
+            if warn and len(rival) > 1:
+                print(f"[PPJ] WARNING: owner object {owner!r} matches more "
+                      f"than one {type_code} card by name "
+                      f"({', '.join(repr(n) for n in rival)}); nothing in the "
+                      f"file says which, so file order decides. Verify the "
+                      f"resulting lists.", file=sys.stderr)
+            elif warn:
+                print(f"[PPJ] WARNING: owner object {owner!r} matches no "
+                      f"{type_code} card by name; falling back to file order. "
+                      f"Verify the resulting list.", file=sys.stderr)
             claimed[free] = group
 
         # Serve the cards in header order, carrying a controller's overflow
@@ -707,7 +751,7 @@ def _ppj_resolve_subdevice_owners(data: bytes, headers: list
         pending: list[str] = []
         for idx, rec_name in type_cards:
             if idx in claimed:
-                if pending:
+                if pending and warn:
                     print(f"[PPJ] WARNING: {len(pending)} load(s) overflowed "
                           f"onto {type_code} card {rec_name!r}, which has an "
                           f"owner of its own; the overflow is dropped: "
@@ -715,7 +759,7 @@ def _ppj_resolve_subdevice_owners(data: bytes, headers: list
                 pending = list(claimed[idx])
             resolved[idx] = pending[:capacity]
             pending = pending[capacity:]
-        if pending:
+        if pending and warn:
             print(f"[PPJ] WARNING: {len(pending)} {type_code} load(s) did not "
                   f"fit on any card and are dropped: {', '.join(pending)}",
                   file=sys.stderr)
@@ -801,7 +845,15 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
     # Ownership is stated across the whole file, not within any one section, so
     # it is resolved once here rather than per header.  The result is final:
     # the header loop below only reads off what each card was given.
-    owned_by_header = _ppj_resolve_subdevice_owners(data, headers)
+    #
+    # Scoped to the sub-devices the caller actually asked for: a zones-only
+    # regen has no use for the whole-file scan, nor for a complaint about a
+    # relay card it is not collecting.
+    wanted = frozenset(
+        type_code for type_code, flag in (('PLC-IN7', do_contacts),
+                                          ('PLC-RL8', do_channels)) if flag)
+    owned_by_header = (_ppj_resolve_subdevice_owners(data, headers, wanted)
+                       if wanted else {})
 
     # For each section header, find the device record that follows it, join it
     # to the device it describes, and hand the device its sub-devices: the
@@ -843,7 +895,7 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
             # settled across the whole file before any card was served; read
             # this card's share off rather than take a turn in a queue.
             taken = owned_by_header.get(i, [])
-            if not taken:
+            if not taken and type_code in wanted:
                 # Silent success with an empty list is the shape of the
                 # original bug, so a card that ends up holding nothing says
                 # so -- whether it genuinely owns no loads or a match failed.

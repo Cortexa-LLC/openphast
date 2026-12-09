@@ -285,3 +285,140 @@ class TestAnEmptySubDeviceListIsReported:
                       _load("Yankee Pump", "Victor Relay Controller"))
         _enrich(data)
         assert "no owned loads" not in capsys.readouterr().err
+
+
+class TestAnOwnerStemMatchesWholeWordsOnly:
+    """A stem is a run of words in the card's name, not a run of characters.
+
+    Owner stems are matched against the card's own device-record name.  Tested
+    as a character prefix, a shorter stem claims a longer card: 'Tang' matches
+    'Tango Relay Card'.  With two such cards present the two groups then swap,
+    because the first owner takes the wrong card and the second is left to the
+    positional fallback -- a plausible-looking wrong list, which is the exact
+    failure this whole join exists to remove.
+
+    'Tang' is not a phonetic letter; it is here precisely because it is a
+    near-miss of one, and nothing in the fixture describes anything real.
+    """
+
+    def _data(self) -> bytes:
+        return (b"\x00" * 0x9000
+                + _load("Whiskey Door", "Tang Relay Controller")
+                + _load("Xray Burner", "Tango Relay Controller")
+                + _section(M._PPJ_DEV_TYPE_RL8, "PLC-RL8", "Tango Relay Card", 1, 10)
+                + b"\x00" * 64
+                + _section(M._PPJ_DEV_TYPE_RL8, "PLC-RL8", "Tang Relay Card", 1, 50)
+                + b"\x00" * 64)
+
+    def _enrich_near_miss(self):
+        devs = [
+            {"name": "Tango Relay Card", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 10},
+            {"name": "Tang Relay Card", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 50},
+        ]
+        M.enrich_ppj_devices(devs, self._data(), do_zones=False)
+        return {d["name"]: d for d in devs}
+
+    def test_each_card_gets_the_loads_its_own_owner_names(self):
+        by_name = self._enrich_near_miss()
+        assert [c["name"] for c in by_name["Tang Relay Card"]["channels"]] == [
+            "Whiskey Door"]
+        assert [c["name"] for c in by_name["Tango Relay Card"]["channels"]] == [
+            "Xray Burner"]
+
+
+class TestTwoCardsSharingAStemAreResolvedNotGuessed:
+    """One card's name can be a word-prefix of another's.
+
+    'Tango Relay Controller' leaves the stem 'Tango', which is a legitimate
+    word-prefix of BOTH 'Tango Relays' and 'Tango Lower Relays'.  Taking the
+    first unclaimed card that matches picks by header order again -- silently,
+    because a match was found, it was merely the wrong one.  That is the same
+    misattribution this join replaced, relocated from queue position to name
+    collision.
+
+    The narrower stem decides it: 'Tango Lower' fits only one of the two, so
+    assigning the unambiguous groups first leaves the ambiguous one with a
+    single candidate.  Only a group still ambiguous once no more progress can
+    be made is a guess, and that one warns.
+    """
+
+    def _data(self, *, distinct_owners: bool, broad_card_first: bool) -> bytes:
+        second = ("Tango Lower Relay Controller" if distinct_owners
+                  else "Tango Relay Controller")
+        broad = _section(M._PPJ_DEV_TYPE_RL8, "PLC-RL8", "Tango Relays", 1, 10)
+        narrow = _section(M._PPJ_DEV_TYPE_RL8, "PLC-RL8",
+                          "Tango Lower Relays", 1, 50)
+        first, last = (broad, narrow) if broad_card_first else (narrow, broad)
+        return (b"\x00" * 0x9000
+                + _load("Whiskey Door", "Tango Relay Controller")
+                + _load("Xray Burner", second)
+                + first + b"\x00" * 64
+                + last + b"\x00" * 64)
+
+    def _enrich_shared_stem(self, *, distinct_owners: bool = True,
+                            broad_card_first: bool = True):
+        devs = [
+            {"name": "Tango Relays", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 10},
+            {"name": "Tango Lower Relays", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 50},
+        ]
+        M.enrich_ppj_devices(
+            devs, self._data(distinct_owners=distinct_owners,
+                             broad_card_first=broad_card_first),
+            do_zones=False)
+        return {d["name"]: d for d in devs}
+
+    @pytest.mark.parametrize("broad_card_first", [True, False])
+    def test_the_narrower_stem_claims_its_card(self, broad_card_first):
+        """Either header order: the broad stem must not take the narrow card.
+
+        With the narrow card first, taking the first name-prefix match hands
+        'Tango' the 'Tango Lower Relays' card and leaves that card's real
+        owner to the positional fallback -- the two lists swap, silently.
+        """
+        by_name = self._enrich_shared_stem(broad_card_first=broad_card_first)
+        assert [c["name"] for c in by_name["Tango Lower Relays"]["channels"]] == [
+            "Xray Burner"]
+
+    @pytest.mark.parametrize("broad_card_first", [True, False])
+    def test_the_broader_stem_keeps_the_card_left_to_it(self, broad_card_first):
+        by_name = self._enrich_shared_stem(broad_card_first=broad_card_first)
+        assert [c["name"] for c in by_name["Tango Relays"]["channels"]] == [
+            "Whiskey Door"]
+
+    def test_a_genuinely_ambiguous_stem_is_reported_not_guessed(self, capsys):
+        """Both loads name the same controller, so nothing narrows the choice."""
+        self._enrich_shared_stem(distinct_owners=False)
+        err = capsys.readouterr().err
+        assert "Tango Relay Controller" in err
+        assert "Tango Relays" in err and "Tango Lower Relays" in err
+
+    def test_no_ambiguity_is_reported_when_the_stems_decide_it(self, capsys):
+        self._enrich_shared_stem()
+        assert "matches more than one" not in capsys.readouterr().err
+
+
+class TestWarningsAreScopedToWhatTheCallerAsked:
+    """A zones-only regen must not be told about relay or contact cards.
+
+    Ownership resolution covers every RL8 and IN7 in the file regardless of
+    which sub-devices the caller is collecting, so its warnings reached a run
+    that asked only for audio zones -- where a complaint about a relay card is
+    noise about something the caller never requested and cannot act on from
+    that output.
+    """
+
+    def test_a_zones_only_run_says_nothing_about_relay_cards(self, capsys):
+        data = _build(b"", _load("Yankee Pump", "Victor Relay Controller"))
+        devs = _devices()
+        M.enrich_ppj_devices(devs, data, do_contacts=False, do_zones=True,
+                             do_channels=False)
+        err = capsys.readouterr().err
+        assert "PLC-RL8" not in err
+        assert "PLC-IN7" not in err
+
+    def test_a_channels_only_run_still_reports_relay_cards(self, capsys):
+        data = _build(b"", _load("Yankee Pump", "Victor Relay Controller"))
+        devs = _devices()
+        M.enrich_ppj_devices(devs, data, do_contacts=False, do_zones=False,
+                             do_channels=True)
+        assert "Tango Relay Card" in capsys.readouterr().err
