@@ -307,3 +307,40 @@ class TestFloorBitmapPairsAreTakenAtFaceValue:
         parts = [b"\x00" * 8 + P.PPJ_MAGIC + b"\x00" * 0x8000,
                  _floor("Tango"), b"\x00" * 64]
         assert "" not in P.parse_ppj_floors(b"".join(parts))
+
+
+class TestBothScansAgreeOnWhatCountsAsADevice:
+    """The device list and the location index must accept the same records.
+
+    They share ``_PPJ_DEVICE_RE`` for the regex and ``_ppj_device_header`` for
+    the brand-length and address bounds, so a record either is a device to
+    both scans or to neither.  Were the two to drift apart, a record could
+    land in the device list with no index entry (no room at all) or in the
+    index without a device -- the silent misassignment the sharing exists to
+    rule out.  These pin the agreement itself, not just the regex.
+    """
+
+    @staticmethod
+    def _data() -> bytes:
+        return b"".join([
+            b"\x00" * 8 + P.PPJ_MAGIC + b"\x00" * 0x8000,
+            _floor("Tango"), _room(1, 1, "Whiskey", 0),
+            _device("Romeo Light", "PLL-MLC", 1, 31, 1, 1),
+            # Subnet past the 0..15 sanity bound: a device to neither scan.
+            _device("Bogus Light", "PLL-MLC", 99, 32, 1, 1),
+            b"\x00" * 64,
+        ])
+
+    def test_a_record_failing_the_bounds_is_in_neither(self):
+        data = self._data()
+        names = [d["name"] for d in P.parse_ppj_devices(data)]
+        assert names == ["Romeo Light"]
+        assert not any(k[0] == "Bogus Light"
+                       for k in P._build_ppj_location_index(data))
+
+    def test_every_parsed_device_has_an_index_entry(self):
+        data = self._data()
+        index = P._build_ppj_location_index(data)
+        for d in P.parse_ppj_devices(data):
+            assert (d["name"], d["type_code"], d["subnet"],
+                    d["node"], d["zone"]) in index

@@ -813,6 +813,11 @@ def _ppj_lenstr_ending_at(data: bytes, end: int, max_len: int = 200):
     Returns ``(text, start)`` or ``(None, None)``.  Searching backwards from a
     known end is what lets a record be found from a marker in its middle.
     """
+    # Nearest start wins: the scan returns the first candidate that resolves
+    # to *end*, which is the shortest lenstr ending there.  That is deliberate
+    # -- .ppj records are packed back to back, so the nearest valid start is
+    # the record that actually precedes *end* -- but it does mean a longer
+    # start that also resolves is never considered.
     # end - 6 is the shortest record worth trying: 4 length bytes, one
     # character, one terminator.  Starting at end - 5 only ever offers a
     # zero-length string, which is never a name this looks for.
@@ -870,6 +875,38 @@ def parse_ppj_rooms(data: bytes, floor_count: int) -> dict[tuple[int, int], str]
     return rooms
 
 
+def _ppj_device_header(data: bytes, pos: int
+                       ) -> tuple[int, int, int, int] | None:
+    """Read the address fields of the device record whose brand begins at *pos*.
+
+    *pos* is the end of a ``_PPJ_DEVICE_RE`` match, i.e. the brand string's
+    length prefix.  Returns ``(subnet, node, zone_id, addr_base)``, or ``None``
+    if the record fails the brand-length or address sanity checks.
+
+    Shared by ``parse_ppj_devices`` and ``_build_ppj_location_index`` for the
+    same reason those two share ``_PPJ_DEVICE_RE``: both scans must agree on
+    which matches count as devices.  With these bounds written twice, widening
+    one of them -- a future installation needing a subnet above 15, say --
+    silently desynchronises the device list from the location index, and
+    devices start getting another record's room or no room at all.  One
+    definition is what makes that divergence impossible.
+    """
+    try:
+        brand_len = struct.unpack_from('<I', data, pos)[0]
+        if not (0 < brand_len < 20):
+            return None
+        addr_base = pos + 4 + brand_len
+        subnet  = struct.unpack_from('<I', data, addr_base)[0]
+        node    = struct.unpack_from('<I', data, addr_base + 4)[0]
+        zone_id = struct.unpack_from('<I', data, addr_base + 12)[0]
+    except struct.error:
+        return None
+    # Sanity filter: subnet 0–15, node 0–2000
+    if not (0 <= subnet <= 15 and 0 <= node <= 2000):
+        return None
+    return subnet, node, zone_id, addr_base
+
+
 def _build_ppj_location_index(data: bytes) -> dict[tuple, tuple[int, int]]:
     """Map a device's identity to its ``(floor_index, room_index)``.
 
@@ -890,19 +927,13 @@ def _build_ppj_location_index(data: bytes) -> dict[tuple, tuple[int, int]]:
     for m in _PPJ_DEVICE_RE.finditer(data):
         name      = m.group(1).decode('latin-1')
         type_code = m.group(3).decode('latin-1')
-        pos       = m.end()
+        header = _ppj_device_header(data, m.end())
+        if header is None:
+            continue
+        subnet, node, zone_id, addr_base = header
         try:
-            brand_len = struct.unpack_from('<I', data, pos)[0]
-            if not (0 < brand_len < 20):
-                continue
-            addr_base = pos + 4 + brand_len
-            subnet  = struct.unpack_from('<I', data, addr_base)[0]
-            node    = struct.unpack_from('<I', data, addr_base + 4)[0]
-            zone_id = struct.unpack_from('<I', data, addr_base + 12)[0]
             floor_index, room_index = struct.unpack_from('<II', data, addr_base + 32)
         except struct.error:
-            continue
-        if not (0 <= subnet <= 15 and 0 <= node <= 2000):
             continue
         index.setdefault((name, type_code, subnet, node, zone_id),
                          (floor_index, room_index))
@@ -977,27 +1008,14 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
     for m in _PPJ_DEVICE_RE.finditer(data):
         name      = m.group(1).decode('latin-1')
         type_code = m.group(3).decode('latin-1')
-        pos       = m.end()
 
-        # Read brand string
-        try:
-            brand_len = struct.unpack_from('<I', data, pos)[0]
-            if not (0 < brand_len < 20):
-                continue
-            brand = data[pos + 4: pos + 4 + brand_len - 1].decode('latin-1', errors='ignore')
-
-            addr_base = pos + 4 + brand_len
-            subnet  = struct.unpack_from('<I', data, addr_base)[0]
-            node    = struct.unpack_from('<I', data, addr_base + 4)[0]
-            _zero   = struct.unpack_from('<I', data, addr_base + 8)[0]
-            zone_id = struct.unpack_from('<I', data, addr_base + 12)[0]
-
-        except struct.error:
+        # Brand length, address fields and their sanity bounds live in
+        # _ppj_device_header, shared with _build_ppj_location_index so both
+        # scans accept exactly the same records.
+        header = _ppj_device_header(data, m.end())
+        if header is None:
             continue
-
-        # Sanity filter: subnet 0–15, node 0–2000
-        if not (0 <= subnet <= 15 and 0 <= node <= 2000):
-            continue
+        subnet, node, zone_id, _addr_base = header
 
         key = (name, type_code, subnet, node, zone_id)
         if key in seen:
