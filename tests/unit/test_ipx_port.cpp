@@ -143,7 +143,7 @@ protected:
     }
 
     /// Advance the port through the full Uninit→Broadcasting→Linking→Initialized
-    /// sequence.  After this call, port.State() == PortState::Initialized.
+    /// sequence.  After this call, port.State() == PortState::kInitialized.
     void advanceToInitialized() {
         port.Tick(t0);         // Uninit → Broadcasting, sends CLIENT_PRESENT
         sendMcuPresent();      // Broadcasting → Linking, sends MCU_ACK + kLinkReset
@@ -158,7 +158,7 @@ protected:
 // ---------------------------------------------------------------------------
 
 TEST_F(IpxPortTest, InitialStateIsUninit) {
-    EXPECT_EQ(port.State(), PortState::Uninit);
+    EXPECT_EQ(port.State(), PortState::kUninit);
 }
 
 // ---------------------------------------------------------------------------
@@ -167,7 +167,7 @@ TEST_F(IpxPortTest, InitialStateIsUninit) {
 
 TEST_F(IpxPortTest, FirstTickTransitionsToBroadcasting) {
     port.Tick(t0);
-    EXPECT_EQ(port.State(), PortState::Broadcasting);
+    EXPECT_EQ(port.State(), PortState::kBroadcasting);
 }
 
 TEST_F(IpxPortTest, FirstTickSendsClientPresent) {
@@ -236,7 +236,7 @@ TEST_F(IpxPortTest, ClientPresentSizeEqualsHeaderOnly) {
 TEST_F(IpxPortTest, McuPresentTransitionsToLinking) {
     port.Tick(t0);
     sendMcuPresent();
-    EXPECT_EQ(port.State(), PortState::Linking);
+    EXPECT_EQ(port.State(), PortState::kLinking);
 }
 
 TEST_F(IpxPortTest, McuPresentStoresAddress) {
@@ -292,7 +292,7 @@ TEST_F(IpxPortTest, AckInLinkingTransitionsToInitialized) {
     sendMcuPresent();  // → Linking
     auto ack = buildAckPayload(1);
     port.OnReceive(ack);
-    EXPECT_EQ(port.State(), PortState::Initialized);
+    EXPECT_EQ(port.State(), PortState::kInitialized);
 }
 
 TEST_F(IpxPortTest, AckInLinkingBroadcastsLinkStateNotLinked) {
@@ -335,7 +335,7 @@ TEST_F(IpxPortTest, AckInLinkingBroadcastsLinkStateNotLinked) {
 
 TEST_F(IpxPortTest, AdvanceToInitializedHelperWorks) {
     advanceToInitialized();
-    EXPECT_EQ(port.State(), PortState::Initialized);
+    EXPECT_EQ(port.State(), PortState::kInitialized);
 }
 
 // ---------------------------------------------------------------------------
@@ -1239,12 +1239,12 @@ static std::vector<std::uint8_t> buildMcuAckWithOrigin(
 
 TEST_F(IpxPortTest, McuAckInBroadcastingFromExternalTransitionsToLinking) {
     port.Tick(t0);  // Uninit → Broadcasting
-    ASSERT_EQ(port.State(), PortState::Broadcasting);
+    ASSERT_EQ(port.State(), PortState::kBroadcasting);
 
     auto pkt = buildMcuAckWithOrigin(kMcuMac);
     port.OnReceive(pkt);
 
-    EXPECT_EQ(port.State(), PortState::Linking);
+    EXPECT_EQ(port.State(), PortState::kLinking);
 }
 
 TEST_F(IpxPortTest, McuAckInBroadcastingFromExternalStoresMcuAddress) {
@@ -1284,24 +1284,24 @@ TEST_F(IpxPortTest, McuAckInBroadcastingThenAckTransitionsToInitialized) {
     // First kMcuAck in Broadcasting → Linking + LINK_RESET sent.
     auto pkt1 = buildMcuAckWithOrigin(kMcuMac);
     port.OnReceive(pkt1);
-    ASSERT_EQ(port.State(), PortState::Linking);
+    ASSERT_EQ(port.State(), PortState::kLinking);
 
     // Second kMcuAck (MCU heartbeat or LINK_RESET ack) → Initialized + NOT_LINKED.
     auto pkt2 = buildAckPayload(0);
     port.OnReceive(pkt2);
-    EXPECT_EQ(port.State(), PortState::Initialized);
+    EXPECT_EQ(port.State(), PortState::kInitialized);
 }
 
 TEST_F(IpxPortTest, McuAckInBroadcastingFromSelfDoesNotTransition) {
     port.Tick(t0);  // Uninit → Broadcasting
-    ASSERT_EQ(port.State(), PortState::Broadcasting);
+    ASSERT_EQ(port.State(), PortState::kBroadcasting);
 
     // A kMcuAck with our own host MAC as origin should NOT trigger the transition
     // (it would be our own looped-back packet).
     auto pkt = buildMcuAckWithOrigin(kHostMac);
     port.OnReceive(pkt);
 
-    EXPECT_EQ(port.State(), PortState::Broadcasting);
+    EXPECT_EQ(port.State(), PortState::kBroadcasting);
 }
 
 

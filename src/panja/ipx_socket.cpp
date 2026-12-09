@@ -259,17 +259,22 @@ std::optional<IpxFrame> IpxSocket::ParseFrame(std::span<const uint8_t> raw)
 /// discards anything that is not a valid IPX 802.3 LLC frame.
 static constexpr uint16_t kEthPAll = 0x0003U;
 
+// Open AF_PACKET raw socket, binding to ETH_P_ALL so the kernel delivers 802.3
+// LLC frames (which eth_type_trans() classifies as ETH_P_802_2, not
+// ETH_P_802_3).  ParseFrame filters non-IPX frames after receipt.
+//
+// fd_ is initialised in the member list rather than assigned in the body, so it
+// is set exactly once instead of taking its in-class -1 and then being
+// overwritten.  The order matches the declaration order in the header: fd_ sits
+// outside the __linux__ block, src_socket_ inside it.
 IpxSocket::IpxSocket(std::string_view interface_name, uint16_t src_socket,
                      bool promisc)
-    : src_socket_(src_socket)
+    : fd_(::socket(AF_PACKET, SOCK_RAW, htons(kEthPAll)))
+    , src_socket_(src_socket)
 {
     // snprintf buffer for error messages that include the errno description.
     char errbuf[256];
 
-    // Open AF_PACKET raw socket, binding to ETH_P_ALL so the kernel delivers
-    // 802.3 LLC frames (which eth_type_trans() classifies as ETH_P_802_2, not
-    // ETH_P_802_3).  ParseFrame filters non-IPX frames after receipt.
-    fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(kEthPAll));
     if (fd_ < 0) {
         std::snprintf(errbuf, sizeof(errbuf),
                       "IpxSocket: socket() failed: %s", std::strerror(errno));

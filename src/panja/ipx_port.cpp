@@ -36,14 +36,14 @@ void IpxPort::Tick(std::chrono::steady_clock::time_point now) {
     using Ms = std::chrono::milliseconds;
 
     switch (state_) {
-    case PortState::Uninit:
+    case PortState::kUninit:
         // Start broadcasting immediately on first tick.
-        state_ = PortState::Broadcasting;
+        state_ = PortState::kBroadcasting;
         SendClientPresent();
         last_broadcast_at_ = now;
         break;
 
-    case PortState::Broadcasting: {
+    case PortState::kBroadcasting: {
         auto elapsed = std::chrono::duration_cast<Ms>(now - last_broadcast_at_).count();
         if (elapsed >= kBroadcastIntervalMs) {
             SendClientPresent();
@@ -52,7 +52,7 @@ void IpxPort::Tick(std::chrono::steady_clock::time_point now) {
         break;
     }
 
-    case PortState::Linking: {
+    case PortState::kLinking: {
         // --- ACK timeout handling for kLinkReset ---
         if (ack_pending_.has_value()) {
             auto elapsed =
@@ -72,7 +72,7 @@ void IpxPort::Tick(std::chrono::steady_clock::time_point now) {
         break;
     }
 
-    case PortState::Initialized: {
+    case PortState::kInitialized: {
         // --- ACK timeout handling ---
         if (ack_pending_.has_value()) {
             auto elapsed =
@@ -166,7 +166,7 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
     //                the MCU when it suppresses MCU_PRESENT for already-linked clients.
     //
     // In both cases: extract MAC from OriginAddress, enter Linking, send LINK_RESET.
-    if (state_ == PortState::Broadcasting &&
+    if (state_ == PortState::kBroadcasting &&
         (ptype == PacketType::kMcuPresent || ptype == PacketType::kMcuAck)) {
         const bool from_self =
             hdr->OriginAddress.id[0] == host_mac_[0] &&
@@ -181,7 +181,7 @@ void IpxPort::OnReceive(std::span<const std::uint8_t> payload) {
             std::cerr << "[ipx_port] MCU detected via "
                       << (ptype == PacketType::kMcuPresent ? "kMcuPresent" : "kMcuAck")
                       << " in Broadcasting → Linking; sending LINK_RESET\n";
-            state_ = PortState::Linking;
+            state_ = PortState::kLinking;
             if (ptype == PacketType::kMcuPresent) {
                 SendMcuAck();  // Acknowledge the MCU_PRESENT as normal handshake requires.
             }
@@ -254,7 +254,7 @@ void IpxPort::HandleMcuPresent(std::span<const std::uint8_t> body) {
 
     // Transition to Linking state — must send kLinkReset and await ACK
     // before broadcasting FUNCTION_LINK_STATE{kNotLinked} to enumerate devices.
-    state_ = PortState::Linking;
+    state_ = PortState::kLinking;
 
     // Send MCU_ACK reply (not ACK-tracked; MCU doesn't ACK the ACK).
     SendMcuAck();
@@ -290,7 +290,7 @@ void IpxPort::HandleAckMessage(std::span<const std::uint8_t> body) {
 
     std::cerr << "[ipx_port] ACK received, state=" << static_cast<int>(state_) << "\n";
 
-    if (state_ == PortState::Linking) {
+    if (state_ == PortState::kLinking) {
         // kLinkReset was ACK'd — broadcast FUNCTION_LINK_STATE{kNotLinked}
         // to all devices.  This triggers every device on the MCU to send a
         // FUNCTION_VERSION announcement so we can populate the registry.
@@ -298,7 +298,7 @@ void IpxPort::HandleAckMessage(std::span<const std::uint8_t> body) {
         last_not_linked_at_    = std::chrono::steady_clock::now();
         linking_burst_remaining_ = kLinkingBurstCount - 1;  // Already sent one.
         std::cerr << "[ipx_port] NOT_LINKED sent → Initialized, burst=" << linking_burst_remaining_ << "\n";
-        state_ = PortState::Initialized;
+        state_ = PortState::kInitialized;
         last_heartbeat_at_ = std::chrono::steady_clock::now();
     }
 }
@@ -860,7 +860,7 @@ void IpxPort::HandleSentMessage(std::span<const std::uint8_t> body) {
         return;  // Unknown device — nothing to dispatch.
     }
 
-    const std::uint8_t device_type = static_cast<std::uint8_t>(entry->type);
+    const auto device_type = static_cast<std::uint8_t>(entry->type);
     if (device_type != kWireDeviceType::kIMS &&
         device_type != kWireDeviceType::kDMS) {
         return;  // Only handle display packets for IMS/DMS.
@@ -1019,7 +1019,7 @@ void IpxPort::SendCommand(const Message& msg) {
     if (msg.type != MessageType::kCommand) {
         return;  // Only kCommand messages are forwarded to the MCU.
     }
-    if (state_ != PortState::Initialized) {
+    if (state_ != PortState::kInitialized) {
         return;  // Cannot send to MCU until the port is initialised.
     }
 
@@ -1094,7 +1094,7 @@ void IpxPort::SendCommand(const Message& msg) {
 // ---------------------------------------------------------------------------
 
 void IpxPort::ResetDevice(std::uint8_t subnet, std::uint8_t node) {
-    if (state_ != PortState::Initialized) {
+    if (state_ != PortState::kInitialized) {
         return;  // Cannot reset a device until the port is initialised.
     }
 
