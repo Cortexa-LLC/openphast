@@ -344,3 +344,38 @@ class TestBothScansAgreeOnWhatCountsAsADevice:
         for d in P.parse_ppj_devices(data):
             assert (d["name"], d["type_code"], d["subnet"],
                     d["node"], d["zone"]) in index
+
+
+def _single_room_ppj(room_index: int) -> bytes:
+    """A .ppj with one floor and one room record at *room_index*."""
+    return b"".join([
+        b"\x00" * 8 + P.PPJ_MAGIC + b"\x00" * 0x8000,
+        _floor("Tango"),
+        _room(room_index, 1, "Whiskey", 0),
+        b"\x00" * 64,
+    ])
+
+
+class TestRoomIndexBoundary:
+    """Pin the exact edges of the accepted room-index range.
+
+    The range is what rejects menu labels and other look-alike records whose
+    index runs far past any real room count.  A decoy well outside the range
+    proves the rule fires at all; only these pin where it fires, so widening
+    or narrowing the constant cannot pass unnoticed.
+    """
+
+    def test_the_highest_allowed_index_is_accepted(self):
+        rooms = P.parse_ppj_rooms(_single_room_ppj(P._PPJ_MAX_ROOM_INDEX), 1)
+        assert rooms == {(1, P._PPJ_MAX_ROOM_INDEX): "Whiskey"}
+
+    def test_one_past_the_highest_allowed_index_is_rejected(self):
+        rooms = P.parse_ppj_rooms(_single_room_ppj(P._PPJ_MAX_ROOM_INDEX + 1), 1)
+        assert rooms == {}
+
+    def test_the_lowest_allowed_index_is_accepted(self):
+        assert P.parse_ppj_rooms(_single_room_ppj(1), 1) == {(1, 1): "Whiskey"}
+
+    def test_a_zero_index_is_rejected(self):
+        """Room indexes are 1-based; 0 is a look-alike, not the first room."""
+        assert P.parse_ppj_rooms(_single_room_ppj(0), 1) == {}

@@ -763,8 +763,9 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
 # rooms and 0 for others, and treating "tag == 2" as the room marker returns a
 # strict subset of the rooms with no error -- on a real project, only those
 # rooms that have an audio zone.  Every device in the rest then resolves to no
-# room, which reads as a device-side bug and is not one.  Rooms are the records tagged 0 or 2; the decoys are rejected on the
-# other three fields instead.
+# room, which reads as a device-side bug and is not one.  Rooms are the
+# records tagged 0 or 2; the decoys are rejected on the other three fields
+# instead.
 # ---------------------------------------------------------------------------
 
 _PPJ_ROOM_TAGS = (0, 2)
@@ -813,6 +814,11 @@ def _ppj_lenstr_ending_at(data: bytes, end: int, max_len: int = 200):
     Returns ``(text, start)`` or ``(None, None)``.  Searching backwards from a
     known end is what lets a record be found from a marker in its middle.
     """
+    # Cost: the window is bounded by max_len and does not widen with the
+    # input, so one call is constant-bounded regardless of file size and a
+    # caller running it once per hit is linear in hits, never quadratic in
+    # file length.  This is why no file-size ceiling is stated: there is no
+    # size at which the scan's behaviour changes.
     # Nearest start wins: the scan returns the first candidate that resolves
     # to *end*, which is the shortest lenstr ending there.  That is deliberate
     # -- .ppj records are packed back to back, so the nearest valid start is
@@ -834,6 +840,9 @@ def parse_ppj_floors(data: bytes) -> list[str]:
     A floor's index is its 1-based position in this list, which is what device
     and room records refer to.
     """
+    # Cost: one regex pass for the floorplan hits, plus a bounded backward
+    # scan per hit.  Hits are floorplan records, so this is linear in file
+    # length.
     floors: list[str] = []
     for m in re.finditer(rb"\.[bB][mM][pP]\x00", data):
         path, path_start = _ppj_lenstr_ending_at(data, m.end(), 140)
@@ -857,6 +866,10 @@ def parse_ppj_rooms(data: bytes, floor_count: int) -> dict[tuple[int, int], str]
     first record for a given key wins; later repeats of a room's name are menu
     labels and navigation entries, not further rooms.
     """
+    # Cost: a single forward pass doing constant work per position -- a match
+    # advances past the record it read, a non-match advances one byte, so no
+    # byte is examined twice.  Linear in file length and independent of how
+    # many rooms or devices the project holds.
     rooms: dict[tuple[int, int], str] = {}
     pos = 12
     limit = len(data) - 8
