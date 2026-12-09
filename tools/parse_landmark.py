@@ -1331,49 +1331,57 @@ def _load_project_buttons() -> None:
 _load_project_buttons()
 
 
-# Scene zone semantic definitions — derived from binary analysis
+# Scene zone semantic definitions — derived from binary analysis.
+#
+# A scene ID's MEANING is per-installation: what one site programs as scene 144
+# another programs as something else entirely. Only the entries marked
+# 'confirmed' are believed to be fixed across sites. The names here therefore
+# describe what a scene DOES where that is known generically, and are left as
+# "Scene <id>" where the only name available was one site's own room; site
+# labels belong in a project overlay, never here.
+#
 # Light levels are inferred from button press/hold semantics
 # (confirmed mappings: IDs 142, 143, 161 per task brief)
 SCENE_SEMANTICS: dict[int, dict] = {
-    141: {"name": "Scene 141", "type": "lighting", "action": "room_off",   "level_pct": 0},
+    141: {"name": "Scene 141",       "type": "lighting",  "action": "room_off",              "level_pct": 0},
     142: {"name": "House All Off", "type": "lighting", "action": "all_off", "level_pct": 0,
           "confirmed": True},
     143: {"name": "Intercom Activate", "type": "intercom", "action": "intercom",
           "confirmed": True},
-    144: {"name": "Garage Full",     "type": "lighting", "action": "set_level", "level_pct": 100},
-    145: {"name": "Dining Dim",      "type": "lighting", "action": "set_level", "level_pct": 30},
-    146: {"name": "Living Room Dim", "type": "lighting", "action": "set_level", "level_pct": 30},
-    147: {"name": "Kitchen Dim",     "type": "lighting", "action": "set_level", "level_pct": 30},
-    148: {"name": "Master Bed Dim",  "type": "lighting", "action": "set_level", "level_pct": 30},
-    149: {"name": "Scene 149",       "type": "lighting", "action": "set_level", "level_pct": 50},
-    150: {"name": "Bonus Dim",       "type": "lighting", "action": "set_level", "level_pct": 30},
-    151: {"name": "Dining Full",     "type": "lighting", "action": "set_level", "level_pct": 100},
-    152: {"name": "Garage Scene",    "type": "lighting", "action": "set_level", "level_pct": 60},
-    153: {"name": "Kitchen Full",    "type": "lighting", "action": "set_level", "level_pct": 100},
-    154: {"name": "Living Room Full","type": "lighting", "action": "set_level", "level_pct": 100},
-    155: {"name": "Low Scene",       "type": "lighting", "action": "set_level", "level_pct": 10},
-    156: {"name": "Office Dim",      "type": "lighting", "action": "set_level", "level_pct": 30},
-    157: {"name": "Audio Off",       "type": "audio",    "action": "audio_off"},
-    158: {"name": "Volume Control",  "type": "audio",    "action": "volume"},
-    159: {"name": "Audio Away",      "type": "audio",    "action": "audio_standby"},
-    160: {"name": "Navigate Exit",   "type": "navigation","action": "navigate"},
+    144: {"name": "Scene 144",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    145: {"name": "Scene 145",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    146: {"name": "Scene 146",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    147: {"name": "Scene 147",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    148: {"name": "Scene 148",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    149: {"name": "Scene 149",       "type": "lighting",  "action": "set_level",             "level_pct": 50},
+    150: {"name": "Scene 150",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    151: {"name": "Scene 151",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    152: {"name": "Scene 152",       "type": "lighting",  "action": "set_level",             "level_pct": 60},
+    153: {"name": "Scene 153",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    154: {"name": "Scene 154",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    155: {"name": "Low Scene",       "type": "lighting",  "action": "set_level",             "level_pct": 10},
+    156: {"name": "Scene 156",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    157: {"name": "Audio Off",       "type": "audio",     "action": "audio_off"},
+    158: {"name": "Volume Control",  "type": "audio",     "action": "volume"},
+    159: {"name": "Audio Away",      "type": "audio",     "action": "audio_standby"},
+    160: {"name": "Navigate Exit",   "type": "navigation", "action": "navigate"},
     161: {"name": "Room Off",        "type": "lighting", "action": "room_off",   "level_pct": 0,
           "confirmed": True},
-    162: {"name": "CD Music Context","type": "audio",    "action": "audio_source"},
-    163: {"name": "CD List",         "type": "audio",    "action": "audio_nav"},
-    164: {"name": "Audio Setting",   "type": "audio",    "action": "audio_config"},
-    165: {"name": "Full Bright",     "type": "lighting", "action": "set_level",  "level_pct": 100},
-    166: {"name": "Audio Play",      "type": "audio",    "action": "media_play"},
-    167: {"name": "Audio Mute",      "type": "audio",    "action": "media_mute"},
-    168: {"name": "AV Play",         "type": "av",       "action": "media_play"},
-    169: {"name": "Audio Stop",      "type": "audio",    "action": "media_stop"},
-    170: {"name": "Audio Pause",     "type": "audio",    "action": "media_pause"},
-    171: {"name": "Track Forward",   "type": "audio",    "action": "media_next_track"},
-    172: {"name": "Track Reverse",   "type": "audio",    "action": "media_previous_track"},
-    173: {"name": "Next Disc",       "type": "audio",    "action": "media_next_disc"},
-    174: {"name": "Volume Zone",     "type": "audio",    "action": "volume"},
-    180: {"name": "Fireplace Toggle","type": "relay",    "action": "relay_toggle"},
-    181: {"name": "IR TV Control",   "type": "av",       "action": "ir_command"},
+    162: {"name": "CD Music Context", "type": "audio",     "action": "audio_source"},
+    163: {"name": "CD List",         "type": "audio",     "action": "audio_nav"},
+    164: {"name": "Audio Setting",   "type": "audio",     "action": "audio_config"},
+    165: {"name": "Full Bright",     "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    166: {"name": "Audio Play",      "type": "audio",     "action": "media_play"},
+    167: {"name": "Audio Mute",      "type": "audio",     "action": "media_mute"},
+    168: {"name": "AV Play",         "type": "av",        "action": "media_play"},
+    169: {"name": "Audio Stop",      "type": "audio",     "action": "media_stop"},
+    170: {"name": "Audio Pause",     "type": "audio",     "action": "media_pause"},
+    171: {"name": "Track Forward",   "type": "audio",     "action": "media_next_track"},
+    172: {"name": "Track Reverse",   "type": "audio",     "action": "media_previous_track"},
+    173: {"name": "Next Disc",       "type": "audio",     "action": "media_next_disc"},
+    174: {"name": "Volume Zone",     "type": "audio",     "action": "volume"},
+    180: {"name": "Fireplace Toggle", "type": "relay",     "action": "relay_toggle"},
+    181: {"name": "IR TV Control",   "type": "av",        "action": "ir_command"},
 }
 
 
