@@ -21,7 +21,8 @@ From Landmark Network page screenshots (2026-04-17) and existing pcapng files:
 - ✅ kLink (PacketType 0x02) is the MCU→LM unsolicited event path for all device state changes
 
 **Remaining gaps:** SB1 button event format; DMS menu encoding; device type 131 identity;
-4th DMS keypad room; optional captures (IN7, cold-start, AVP volume calibration).
+the unaccounted DMS keypad's room; optional captures (IN7, cold-start, AVP volume
+calibration).
 
 ---
 
@@ -162,10 +163,11 @@ them as `<subnet>` and `<node>`.
 
 ## Priority 3 — Investigation
 
-### 3.1 Unknown Device Type 131 (Node 01:61 = decimal 1:97) ⬜ NEEDED
+### 3.1 Unknown Device Type 131 ⬜ NEEDED
 
-**Purpose:** Identify this device — listed in device map as type 131 (`kEnerzoneThermosta`),
-but physical device in example home is unconfirmed.
+**Purpose:** Identify this device — listed in the device map as type 131
+(`kEnerzoneThermosta`), but the physical device is unconfirmed. The overlay's
+device cache holds the subnet and node it answers on.
 
 **Action:** Physically locate the unidentified device in the home, or look it up
 in Landmark. If it is an Enerzone thermostat, evaluate whether a HA climate entity is worthwhile.
@@ -174,14 +176,14 @@ in Landmark. If it is an Enerzone thermostat, evaluate whether a HA climate enti
 
 ---
 
-### 3.2 4th DMS Keypad ⬜ NEEDED
+### 3.2 Unaccounted DMS Keypad ⬜ NEEDED
 
 **Purpose:** Identify a DMS keypad that shows up in the wire data but not in the project
 screenshots: its neuron ID is known, its node is not.
 The overlay's `neuron_ids.json` holds both for the keypads already identified.
 
 **Action:** In Landmark, search for a device with that NeuronID, or look for any LCD keypad
-in the home not accounted for by the three known rooms.
+in the home not accounted for by the keypads the overlay already lists.
 
 ---
 
@@ -225,8 +227,8 @@ it. Its inputs are named in the card's `contacts` list.
 | 2.1 | DMS Button + Menu Nav | DMS button + FC=0x12 menu | P2 | ⬜ needed |
 | 2.2 | SB1 Fireplace Button Press | SB1 kLink event format | P2 | ⬜ needed |
 | 2.3 | Proceed AVP Volume (known dB) | Volume byte calibration | P2 | ⬜ deferred |
-| 3.1 | Unknown type 131 (node 1:97) | Physical identification | P3 | ⬜ needed (human) |
-| 3.2 | 4th DMS keypad (NeuronID 01:00:8b:43:c2:00) | Physical identification | P3 | ⬜ needed (human) |
+| 3.1 | Unknown type 131 | Physical identification | P3 | ⬜ needed (human) |
+| 3.2 | Unaccounted DMS keypad | Physical identification | P3 | ⬜ needed (human) |
 | 4.1 | IN7 contact open/close | IN7 event format | P4 | ⬜ needed |
 | 4.2 | Cold-start full init | Verify device list | P4 | ⬜ needed |
 

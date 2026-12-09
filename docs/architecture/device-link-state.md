@@ -101,7 +101,7 @@ CF-2 (Media cage, Frame ID=1):
 
 | Slot | Card type | PHAST type | Devices |
 |------|-----------|-----------|---------|
-| 1 | IR Output Card | IROUT (8) | Optoma HD27 projector |
+| 1 | IR Output Card | IROUT (8) | A projector |
 
-Family Room PHAST Television node (separate logical device):
-- IR outputs: Family Room Television, Family Room DVD Player, Family Room Receiver
+A PHAST Television node (separate logical device):
+- IR outputs: an AV rack — television, disc player, receiver
