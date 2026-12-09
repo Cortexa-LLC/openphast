@@ -395,12 +395,12 @@ The full sequence, in order. Only the first two steps are interactive.
 
 5. **Start Landmark and confirm the device list populates**, then verify on the
    wire as described under [Verification](#verification).
-6. **Power-cycle the MCU, leaving Landmark running.** Devices announce
-   themselves as they come back up, and Landmark has to be listening to record
-   them. Allow several minutes: devices announce on their own schedule, so the
-   list fills in gradually rather than all at once. This step is the easiest in
-   the sequence to skip, because nothing looks wrong without it -- see
-   [Stale MCU enumeration](#stale-mcu-enumeration-looks-like-healthy-hardware).
+6. **Power-cycle the MCU, leaving Landmark running.** This forces an immediate
+   scan rather than waiting for Landmark's own, and devices announce themselves
+   as they come back up, so Landmark has to be listening to record them. Allow
+   several minutes for the list to fill in. A full device list is not a durable
+   state -- see
+   [Attachment is scan-driven](#attachment-is-scan-driven-and-it-decays-between-scans).
 7. **Back up the project folder.** Landmark's own `Project Backup` folder
    rotates, so it is not a substitute for a copy kept elsewhere.
 
@@ -430,15 +430,28 @@ comparison is what distinguishes a genuinely unattached object from one bound
 to hardware that has since been replaced -- and it catches transcription errors
 in any hand-maintained inventory.
 
-### Stale MCU enumeration looks like healthy hardware
+### Attachment is scan-driven, and it decays between scans
 
-The MCU holds the enumeration of what is on the bus, and Landmark works from
-that. A device the MCU has not enumerated is invisible to Landmark even when the
-device itself is working perfectly: Landmark discards its keypad events and
-macros skip it.
+Landmark does not learn the bus continuously. It discovers devices in a *scan*,
+and between scans it ignores what the devices say about themselves. A device
+whose attachment has lapsed is invisible to Landmark even though the device is
+working perfectly: Landmark discards its keypad events and macros skip it.
 
-None of this presents as a communication fault, which is what makes it expensive
-to diagnose:
+On the wire this is unusually clean. During a scan, Landmark answers
+substantially every announcement it hears. Between scans it answers none of
+them -- not a declining rate, a flat zero -- while the devices go on announcing
+themselves at an unchanged rate throughout. There is no partial state: Landmark
+is either scanning and answering everything, or not scanning and answering
+nothing.
+
+Devices announce themselves infrequently, on the order of once every three to
+four minutes each, with outliers well beyond that. The scan period is longer
+still -- about eleven minutes on the installation documented here, with no
+operator action involved in starting one. Attachments therefore lapse faster
+than the scan that renews them, and at any moment some part of the system is
+detached and inert.
+
+None of this presents as a fault:
 
 * the keypad's own display reports that it has found the master and that the
   wire is good -- both true;
@@ -447,22 +460,28 @@ to diagnose:
 * the object sits greyed, or detached, in the Network view's assignment tab;
 * direct load control keeps working, so the bus is plainly fine.
 
-A capture settles it in one pass, and the cleanest form of that test is to press
-buttons on an affected keypad and on a working one inside the same window. The
-affected keypad's press and release events arrive at the PC correctly formed,
-carrying their button bitmasks, and draw no reply whatsoever; the keypad that
-has announced draws a reply for substantially every event. The keypads are not
-failing to ask. Landmark is declining to answer.
+The natural conclusion is that the project data is wrong, which sends you
+editing bindings that were correct all along.
 
-Power-cycling the MCU forces a full re-enumeration and clears it: every device
-announces within a short burst, and Landmark begins answering immediately.
+A capture separates the two cases in one pass, and the cleanest form of the test
+is to press buttons on an affected keypad and on a working one inside the same
+window. The affected keypad's press and release events arrive at the PC
+correctly formed, carrying their button bitmasks, and draw no reply whatsoever;
+the attached keypad draws a reply for substantially every event. The keypads are
+not failing to ask. Landmark is declining to answer.
 
-Two consequences are worth carrying away. After a migration, do this before
-concluding anything about missing or unattached devices -- objects bound to
-hardware that had merely gone unenumerated come back at the same time, so they
-are indistinguishable beforehand from objects bound to hardware that is really
-gone. And treat any device inventory gathered while enumeration was stale as a
-lower bound rather than a record, the hand-maintained kind included.
+**Power-cycling the MCU forces an immediate scan, which is worth doing after a
+migration -- but it is a diagnostic, not a cure.** Everything attaches, and then
+it decays again over the following minutes exactly as before. Treat a fully
+attached device list as a statement about the last few minutes, not about the
+installation.
+
+Two further consequences. Objects bound to hardware that is merely detached come
+back at the moment of a scan, so outside a scan window they are
+indistinguishable from objects bound to hardware that is genuinely gone -- which
+makes any "missing device" conclusion drawn between scans unreliable. And a
+device inventory gathered between scans is a lower bound rather than a record, a
+hand-maintained one included.
 
 ## Verification
 
