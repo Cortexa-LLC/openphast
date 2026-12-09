@@ -216,16 +216,33 @@ def build_cache(
         # modules never made it into the cache at all. The garage-door covers
         # that depend on those contacts were silently never created.
         #
-        # The slot IS published as "node" when it collides with nothing. Rack
-        # cards are addressed individually, so for them a slot plausibly is
-        # the node, and the AS16 and RL8 lookups that rely on it have no
-        # evidence against them. Where the slot collides with a wire node,
-        # though, it is provably not this device's address -- two devices
-        # cannot share one -- so "node" is omitted rather than guessed, and
-        # the collision is reported. Writing it anyway would not be harmless:
-        # whichever entry loaded last would own that address, so publishing it
-        # breaks the real device's lookup instead of this one's.
+        # Attach sub-device data to the device that already exists, matched
+        # by NAME. The modules usually appear in phase 1 too, with their real
+        # neuron ID and the node address read off the wire; the project file
+        # knows their contacts and zones but only a bus slot. Matching on the
+        # slot instead produced both failures this replaces: a duplicate
+        # entry addressed by a slot, and -- when that slot happened to equal
+        # some other device's node -- the sub-device data being written onto
+        # that unrelated device.
+        #
+        # Names are normalised because the two sources disagree on spacing
+        # for at least one module ("16x16" vs "16 x 16").
+        # Two stages, because the sources disagree about spacing in two
+        # different ways: collapsing runs of spaces settles "Equipment  Room",
+        # but one module is written "16x16" in one source and "16 x 16" in the
+        # other, where the spaces are inserted rather than doubled. The
+        # squashed form is only consulted when the collapsed form misses, so
+        # it can relax a match but never override a better one.
+        def _norm(value: str) -> str:
+            return " ".join(value.split()).strip().lower()
+
+        def _squash(value: str) -> str:
+            return "".join(value.split()).lower()
+
+        by_name = {_norm(e["name"]): e for e in cache if e.get("name")}
+        by_squash = {_squash(e["name"]): e for e in cache if e.get("name")}
         wire_nodes = {(e["subnet"], e["node"]) for e in cache if "node" in e}
+
         for dev in ppj_full_data.get("devices", []):
             tc = dev.get("type_code", "")
             if tc not in _PHAST_ONLY_TYPE_CODES:
@@ -233,24 +250,39 @@ def build_cache(
 
             subnet = int(dev.get("subnet", 0))
             slot = int(dev.get("bus_slot", 0))
+            sub_data = {k: dev[k] for k in ("contacts", "zones", "channels")
+                        if k in dev}
+
+            existing = (by_name.get(_norm(dev["name"]))
+                        or by_squash.get(_squash(dev["name"])))
+            if existing is not None:
+                # The real device, with the address the hardware answers to.
+                existing["type_code"] = tc
+                existing["bus_slot"] = slot
+                existing.update(sub_data)
+                continue
+
+            # Not commissioned on the wire, so no real address is known for
+            # it anywhere. Publish the slot as "node" only where it collides
+            # with nothing: where it collides it is provably not this
+            # device's address, and writing it would hand this entry an
+            # address the other device answers to.
             entry: dict = {
-                "neuron_id": "",   # no Neuron ID for PHAST-only devices
+                "neuron_id": "",
                 "name": dev["name"],
                 "subnet": subnet,
                 "bus_slot": slot,
                 "fw_version": "",
                 "type_code": tc,
             }
+            room = dev.get("room", "")
+            if room:
+                entry["area"] = room
+            entry.update(sub_data)
             if (subnet, slot) in wire_nodes:
                 collisions.append((dev["name"], subnet, slot))
             else:
                 entry["node"] = slot
-            room = dev.get("room", "")
-            if room:
-                entry["area"] = room
-            for key in ("contacts", "zones", "channels"):
-                if key in dev:
-                    entry[key] = dev[key]
             cache.append(entry)
 
     for nm, sn, sl in collisions:

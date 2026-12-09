@@ -105,3 +105,56 @@ class TestTheUnsoundLookupIsGone:
     def test_the_name_keyed_lookup_is_still_there(self):
         """Name is the only sound join between PPJ data and wire data."""
         assert hasattr(M, "build_ppj_name_lookup")
+
+
+class TestPhastOnlyDevicesJoinTheirRealDevice:
+    """Phase 2 of the cache merge: attach sub-device data, never duplicate it.
+
+    IN7 / AS16 / RL8 modules normally appear twice over: once in the wire data
+    with their neuron ID and the node address the hardware answers to, and once
+    in the project file with their contacts, zones or channels but only a bus
+    slot.  Joining those two records on the slot is what produced the damage
+    this guards against -- a duplicate entry addressed by a slot, and, when a
+    slot happened to equal another device's node, that device being handed the
+    module's type and sub-devices.  The join is by name.
+
+    Nothing covered this path before, which is how a NameError in it survived a
+    passing suite.
+    """
+
+    def _merge(self, monkeypatch):
+        import merge_device_cache as mdc
+        neuron = {"devices": [
+            {"name": "Equipment Room Contact Card", "subnet": 3, "node": 83,
+             "neuron_id": "01005B4A1A00", "fw_version": "3.12"},
+            {"name": "Alpha Light", "subnet": 1, "node": 56,
+             "neuron_id": "01004FD8E200", "fw_version": "3.12"},
+        ]}
+        ppj_full = {"devices": [
+            # Same module, spelled with different spacing, and carrying a bus
+            # slot that collides with Alpha Light's real node address.
+            {"name": "Equipment  Room Contact Card", "type_code": "PLC-IN7",
+             "subnet": 1, "bus_slot": 56,
+             "contacts": [{"index": 1, "name": "Door One"}]},
+        ]}
+        cache, _ = mdc.build_cache(neuron, {"devices": []}, ppj_full)
+        return {e["name"]: e for e in cache}
+
+    def test_the_contacts_land_on_the_real_device(self, monkeypatch):
+        by_name = self._merge(monkeypatch)
+        entry = by_name["Equipment Room Contact Card"]
+        assert entry["node"] == 83
+        assert entry["neuron_id"] == "01005B4A1A00"
+        assert entry["contacts"] == [{"index": 1, "name": "Door One"}]
+
+    def test_no_duplicate_entry_is_created(self, monkeypatch):
+        by_name = self._merge(monkeypatch)
+        assert len(by_name) == 2
+
+    def test_the_colliding_device_is_left_alone(self, monkeypatch):
+        """Alpha Light's node equals the module's slot; it must not be touched."""
+        by_name = self._merge(monkeypatch)
+        alpha = by_name["Alpha Light"]
+        assert alpha["node"] == 56
+        assert "contacts" not in alpha
+        assert alpha.get("type_code") != "PLC-IN7"
