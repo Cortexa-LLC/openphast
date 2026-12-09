@@ -803,31 +803,15 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
     # the header loop below only reads off what each card was given.
     owned_by_header = _ppj_resolve_subdevice_owners(data, headers)
 
-    # For each section header, find the device record that follows it, then
-    # extract logical-object names from the binary section that precedes it.
-    #
-    # Key design: each header's "section" starts just after the *previous*
-    # section header's device record.  We give a generous 600-byte offset to
-    # skip past the previous device record (name + type_code + PHAST + channel
-    # list), ensuring we start in clean territory.
+    # For each section header, find the device record that follows it, join it
+    # to the device it describes, and hand the device its sub-devices: the
+    # ownership link's verdict for a relay or contact card, and -- for the
+    # AS16 alone, whose zone names carry no owner object -- the names of the
+    # logical-object section identified below.
     for i, (h_pos, dev_type_id, type_code) in enumerate(headers):
         rec_pos, rec_name, rec_tc = _ppj_find_device_record(data, h_pos, scan=256)
         if rec_pos is None or rec_tc != type_code:
             continue
-
-        # This card's share was settled across the whole file, by name, before
-        # any card was served; read it off rather than take a turn in a queue.
-        taken: list[str] | None = None
-        if type_code in _SUBDEVICE_CAPACITY:
-            taken = owned_by_header.get(i, [])
-            if not taken:
-                # Silent success with an empty list is the shape of the
-                # original bug, so a card that ends up holding nothing says
-                # so -- whether it genuinely owns no loads or a match failed.
-                print(f"[PPJ] WARNING: {type_code} card {rec_name!r}: no owned "
-                      f"loads in the project file; its list is left empty. "
-                      f"Expected names here means the ownership link or the "
-                      f"card's name needs checking.", file=sys.stderr)
 
         # Parse subnet + bus slot from the PHAST device record
         brand_end = rec_pos
@@ -854,11 +838,20 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         if dev is None:
             continue  # this device is not in the target list
 
-        if taken is not None:
-            # Relay channels and contact inputs come from the ownership link.
-            # The positional scan below is now only the AS16's, whose zone
-            # names carry no owner object and are identified by their own
-            # naming convention instead.
+        if type_code in _SUBDEVICE_CAPACITY:
+            # Relay channels and contact inputs come from the ownership link,
+            # settled across the whole file before any card was served; read
+            # this card's share off rather than take a turn in a queue.
+            taken = owned_by_header.get(i, [])
+            if not taken:
+                # Silent success with an empty list is the shape of the
+                # original bug, so a card that ends up holding nothing says
+                # so -- whether it genuinely owns no loads or a match failed.
+                print(f"[PPJ] WARNING: {type_code} card {rec_name!r} "
+                      f"(s={subnet} slot={bus_slot}): no owned loads in the "
+                      f"project file; its list is left empty. Expected names "
+                      f"here means the ownership link or the card's name "
+                      f"needs checking.", file=sys.stderr)
             if type_code == 'PLC-IN7' and do_contacts:
                 dev['contacts'] = [
                     {
@@ -875,160 +868,76 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
                 ]
             continue
 
-        # Determine the scan range for logical objects preceding this header.
-        #
-        # Binary layout insight: in Landmark's PPJ format, the logical-object
-        # records for the Equipment Room RL8, IN7, and AS16 all appear in the
-        # same large "pre-RL8-header" section.  Specifically:
-        #
-        #   [audio-zone LOs] [relay/contact LOs] → RL8 section header → RL8 device record
-        #                                        → IN7 section header → IN7 device record
-        #                                        → AS16 section header → AS16 device record
-        #
-        # Therefore:
-        # - PLC-RL8 (Equipment Room): scan the section ending at the RL8 header
-        # - PLC-IN7: use the same RL8 section (contacts share names with RL8 outputs)
-        # - PLB-AS16: use the same RL8 section (zones are embedded there)
-        # - PLC-RL8 (other instances, e.g. Garage RL8): scan their own section
-        #   (between the previous device's record end and their section header)
-        #
-        # The zone/contact split is handled by downstream filtering (zone_lo vs other_lo).
-
-        if type_code in ('PLC-IN7', 'PLB-AS16'):
-            rl8_positions = [hp for hp, _, tc in headers if tc == 'PLC-RL8']
-            if not rl8_positions:
-                continue
-
-            if type_code == 'PLB-AS16':
-                # Zone names live in the Equipment Room RL8's section, which is
-                # NOT reliably the nearest preceding RL8.  Once the AS16 object
-                # sorts after a second RL8 -- adding a single keypad object was
-                # enough -- nearest-preceding selects that second section, which
-                # holds no zone names, and every zone is silently dropped.
-                # So identify the section by what it contains, not by position.
-                #
-                # "Contains a zone name" is too weak a test on its own.  'Zone'
-                # is overloaded across PHAST -- MLC dimmer channels carry a
-                # zone_id -- and a relay channel named "Pool Zone" or "HVAC
-                # Zone 1" is entirely plausible.  Taking the FIRST section with
-                # any match would adopt such a section wholesale and hand the
-                # AS16 the wrong zone list: a worse failure than the empty list
-                # this replaced, and just as silent.  So score every section
-                # and take the strongest, which a lone decoy name cannot win.
-                scored = []
-                for rl8_pos in rl8_positions:
-                    candidate = _ppj_rl8_section_lo_names(data, headers, rl8_pos)
-                    hits = sum(1 for n in candidate if _is_zone_name(n))
-                    if hits:
-                        scored.append((hits, candidate))
-                scored.sort(key=lambda s: s[0], reverse=True)
-                if len(scored) > 1:
-                    print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: "
-                          f"{len(scored)} RL8 sections contain zone-like names "
-                          f"({', '.join(str(h) for h, _ in scored)} matches); "
-                          f"using the section with the most. Check the result "
-                          f"if a relay channel is named like an audio zone.",
-                          file=sys.stderr)
-                if scored and scored[0][0] == 1:
-                    print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: the chosen "
-                          f"RL8 section contains only ONE zone-like name; that is "
-                          f"weak evidence it is the right section. Verify the "
-                          f"zone list.", file=sys.stderr)
-                lo_names = scored[0][1] if scored else []
-                if not lo_names:
-                    print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: no zone "
-                          f"names in any of {len(rl8_positions)} RL8 section(s); "
-                          f"zones left empty. If this project names zones "
-                          f"differently, _is_zone_name needs to learn that form.",
-                          file=sys.stderr)
-            else:
-                # Contact names are not self-identifying, so the IN7 keeps the
-                # nearest-preceding rule.  It carries the same latent fragility
-                # if an IN7 ever sorts after a second RL8.
-                preceding = [hp for hp in rl8_positions if hp < h_pos]
-                if not preceding:
-                    continue
-                lo_names = _ppj_rl8_section_lo_names(
-                    data, headers, preceding[-1])
-
-        elif type_code == 'PLC-RL8':
-            # For RL8: use the section between the previous device record and this header.
-            if i == 0:
-                sect_start = max(0, h_pos - 60000)
-            else:
-                prev_rec, _, _ = _ppj_find_device_record(data, headers[i - 1][0], 256)
-                # Account for the full previous device record (name + channels can be large)
-                if prev_rec:
-                    # Find the end of the previous device record by reading its channel list
-                    prev_brand_end = prev_rec
-                    for _ in range(3):
-                        sl = struct.unpack_from('<I', data, prev_brand_end)[0]
-                        if sl < 2 or sl > 512:
-                            prev_brand_end = None
-                            break
-                        prev_brand_end += 4 + sl
-                    if prev_brand_end:
-                        try:
-                            pnc = struct.unpack_from('<I', data, prev_brand_end + 8)[0]
-                            if 0 <= pnc <= 64:
-                                prev_brand_end += 12 + pnc * 16
-                        except Exception:
-                            pass
-                    sect_start = (prev_brand_end + 200) if prev_brand_end else (prev_rec + 600)
-                else:
-                    sect_start = max(0, h_pos - 60000)
-            lo_names = _ppj_extract_lo_names(data, sect_start, h_pos)
-        else:
-            lo_names = []
-
-        if not lo_names:
-            # Silent success with an empty list is the shape of the original
-            # bug; say so rather than let a regenerated overlay lose names.
-            if type_code == 'PLC-IN7':
-                print(f"[PPJ] WARNING: IN7 s={subnet} slot={bus_slot}: no logical-object "
-                      f"names in the preceding RL8 section; contacts left empty",
-                      file=sys.stderr)
+        # Only the AS16 reaches here.  Relay channels and contact inputs are
+        # settled above from the ownership link, which every RL8 and IN7 goes
+        # through; the positional scans those two used to need are gone with
+        # it.  Zone names carry no owner object, so the AS16 still has to find
+        # the section holding them.
+        if type_code != 'PLB-AS16':
             continue
 
-        # Split lo_names into zone names and non-zone names.
-        # Landmark audio zone names consistently end in "audio zone" or " zone".
-        zone_lo  = [n for n in lo_names if _is_zone_name(n)]
-        other_lo = [n for n in lo_names if n not in zone_lo]
+        rl8_positions = [hp for hp, _, tc in headers if tc == 'PLC-RL8']
+        if not rl8_positions:
+            continue
 
-        if type_code == 'PLC-IN7' and do_contacts:
-            # IN7 contacts share names with the preceding RL8 relay outputs.
-            # Zone names are excluded — they belong to the AS16.
-            contacts = [
-                {
-                    'index':        idx,
-                    'name':         name,
-                    'device_class': _derive_contact_device_class(name),
-                }
-                for idx, name in enumerate(other_lo, start=1)
-            ]
-            dev['contacts'] = contacts
+        # Zone names live in the Equipment Room RL8's section, which is NOT
+        # reliably the nearest preceding RL8.  Once the AS16 object sorts
+        # after a second RL8 -- adding a single keypad object was enough --
+        # nearest-preceding selects that second section, which holds no zone
+        # names, and every zone is silently dropped.  So identify the section
+        # by what it contains, not by position.
+        #
+        # "Contains a zone name" is too weak a test on its own.  'Zone' is
+        # overloaded across PHAST -- MLC dimmer channels carry a zone_id --
+        # and a relay channel named "Pool Zone" or "HVAC Zone 1" is entirely
+        # plausible.  Taking the FIRST section with any match would adopt such
+        # a section wholesale and hand the AS16 the wrong zone list: a worse
+        # failure than the empty list this replaced, and just as silent.  So
+        # score every section and take the strongest, which a lone decoy name
+        # cannot win.
+        scored = []
+        for rl8_pos in rl8_positions:
+            candidate = _ppj_rl8_section_lo_names(data, headers, rl8_pos)
+            hits = sum(1 for n in candidate if _is_zone_name(n))
+            if hits:
+                scored.append((hits, candidate))
+        scored.sort(key=lambda s: s[0], reverse=True)
+        if len(scored) > 1:
+            print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: "
+                  f"{len(scored)} RL8 sections contain zone-like names "
+                  f"({', '.join(str(h) for h, _ in scored)} matches); "
+                  f"using the section with the most. Check the result "
+                  f"if a relay channel is named like an audio zone.",
+                  file=sys.stderr)
+        if scored and scored[0][0] == 1:
+            print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: the chosen "
+                  f"RL8 section contains only ONE zone-like name; that is "
+                  f"weak evidence it is the right section. Verify the "
+                  f"zone list.", file=sys.stderr)
+        lo_names = scored[0][1] if scored else []
+        if not lo_names:
+            print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: no zone "
+                  f"names in any of {len(rl8_positions)} RL8 section(s); "
+                  f"zones left empty. If this project names zones "
+                  f"differently, _is_zone_name needs to learn that form.",
+                  file=sys.stderr)
+            continue
 
-        elif type_code == 'PLB-AS16' and do_zones:
-            # Filter: keep only names that look like audio-zone names.
-            # Landmark consistently names zones "<Room> audio zone".
-            zones = [
-                {
-                    'index': idx,
-                    'name':  name,
-                    'room':  _zone_room_from_name(name),
-                }
-                for idx, name in enumerate(zone_lo, start=1)
-            ]
-            dev['zones'] = zones
+        if not do_zones:
+            continue
 
-        elif type_code == 'PLC-RL8' and do_channels:
-            # RL8 relay channel names are the non-zone logical objects in the section.
-            channels = [
-                {'index': idx, 'name': name}
-                for idx, name in enumerate(other_lo, start=1)
-            ]
-            dev['channels'] = channels
-
+        # Only the names that read as audio zones are the AS16's; the rest of
+        # the section is the RL8's relay channels, which it is served from the
+        # ownership link instead.
+        dev['zones'] = [
+            {
+                'index': idx,
+                'name':  name,
+                'room':  _zone_room_from_name(name),
+            }
+            for idx, name in enumerate(
+                (n for n in lo_names if _is_zone_name(n)), start=1)
+        ]
 
 # ---------------------------------------------------------------------------
 # Floor and room assignment
