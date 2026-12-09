@@ -484,11 +484,13 @@ What matters is grey that *persists* across several announcement cycles. That is
 a fault; anything shorter is the system working normally.
 
 Keypads are not a special class, which is the easiest way to misread this. They
-run the same ~220 second schedule as loads -- what differs is the tail. A
-keypad's 90th-percentile gap is around 440 seconds, almost exactly two cycles,
-so keypads skip a turn roughly a fifth of the time against 6% for loads. Because
-several skip the same round, they grey together and return together, which
-looks like a separate cycle and is not one.
+run the same ~220 second schedule as loads -- what differs is the tail, and two
+independent measurements show it. A keypad's 90th-percentile gap is around 440
+seconds, almost exactly two cycles. Separately, keypads miss a scheduled
+announcement roughly a fifth of the time, against 6% for loads -- a counted miss
+rate, not something the percentile implies. Because several keypads skip the
+same round, they grey together and return together, which looks like a separate
+cycle and is not one.
 
 Two numbers make a device worth investigating physically: a miss rate far above
 the system baseline, and long multi-cycle gaps. On the installation documented
