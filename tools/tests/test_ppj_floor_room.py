@@ -214,3 +214,25 @@ class TestKnownLimitation:
         P.enrich_ppj_locations(devices, data)
         orphan = {d["name"]: d for d in devices}["Orphan Light"]
         assert orphan["room"] is None
+
+
+class TestTheOriginalLenstrReaderIsNotShadowed:
+    """The floor/room code must not rebind the device-record string reader.
+
+    ``_ppj_read_lenstr`` already existed for device-record and logical-object
+    scanning, with a 2..512 byte length range.  Defining a second function of
+    the same name later in the module rebinds the module global, so those
+    pre-existing callers silently run under the newer function's narrower
+    bounds instead -- a string in the 201..512 range stops parsing, with no
+    error.  These pin the original contract so a future re-shadowing fails
+    loudly here.
+    """
+
+    def test_a_long_string_inside_the_original_range_still_parses(self):
+        text = "Alfa" * 60  # 240 chars: inside 2..512, past the newer 200 cap
+        blob = struct.pack("<I", len(text) + 1) + text.encode() + b"\x00"
+        assert P._ppj_read_lenstr(blob, 0) == (text, len(blob))
+
+    def test_a_failed_read_returns_the_unchanged_position(self):
+        """Callers chain reads on the returned offset, so it must stay an int."""
+        assert P._ppj_read_lenstr(b"\x00" * 8, 2) == (None, 2)
