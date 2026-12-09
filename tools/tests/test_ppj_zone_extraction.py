@@ -96,15 +96,15 @@ def _build_ppj(*, as16_after_second_rl8: bool) -> bytes:
 
 def _enrich(*, as16_after_second_rl8: bool) -> dict[tuple[str, int], dict]:
     devices = [
-        {"name": "Equipment Room Relays", "type_code": "PLC-RL8", "subnet": 1, "node": 24},
-        {"name": "Equipment Room Contacts", "type_code": "PLC-IN7", "subnet": 1, "node": 56},
-        {"name": "Garage Relays", "type_code": "PLC-RL8", "subnet": 1, "node": 136},
-        {"name": "Equipment Room Audio", "type_code": "PLB-AS16", "subnet": 1, "node": 456},
+        {"name": "Equipment Room Relays", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 24},
+        {"name": "Equipment Room Contacts", "type_code": "PLC-IN7", "subnet": 1, "bus_slot": 56},
+        {"name": "Garage Relays", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 136},
+        {"name": "Equipment Room Audio", "type_code": "PLB-AS16", "subnet": 1, "bus_slot": 456},
     ]
     data = _build_ppj(as16_after_second_rl8=as16_after_second_rl8)
     P.enrich_ppj_devices(devices, data, do_contacts=True, do_zones=True,
                          do_channels=True)
-    return {(d["type_code"], d["node"]): d for d in devices}
+    return {(d["type_code"], d["bus_slot"]): d for d in devices}
 
 
 class TestFixtureShape:
@@ -205,15 +205,15 @@ def _enrich_decoy(*, zone_names: list[str] = ZONE_NAMES,
                   include_decoy: bool = True
                   ) -> dict[tuple[str, int], dict]:
     devices = [
-        {"name": "Garage Relays", "type_code": "PLC-RL8", "subnet": 1, "node": 136},
-        {"name": "Equipment Room Relays", "type_code": "PLC-RL8", "subnet": 1, "node": 24},
-        {"name": "Equipment Room Audio", "type_code": "PLB-AS16", "subnet": 1, "node": 456},
+        {"name": "Garage Relays", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 136},
+        {"name": "Equipment Room Relays", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 24},
+        {"name": "Equipment Room Audio", "type_code": "PLB-AS16", "subnet": 1, "bus_slot": 456},
     ]
     data = _build_ppj_with_decoy(zone_names=zone_names,
                                  include_decoy=include_decoy)
     P.enrich_ppj_devices(devices, data, do_contacts=True, do_zones=True,
                          do_channels=True)
-    return {(d["type_code"], d["node"]): d for d in devices}
+    return {(d["type_code"], d["bus_slot"]): d for d in devices}
 
 
 class TestDecoySectionIsNotAdopted:

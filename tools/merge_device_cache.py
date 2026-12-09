@@ -110,18 +110,6 @@ def infer_area(device_name: str) -> str | None:
     return None
 
 
-def build_ppj_lookup(ppj_data: dict) -> dict[tuple[int, int], dict]:
-    """Build a (subnet, node) → ppj_device mapping from example_devices.json."""
-    lookup: dict[tuple[int, int], dict] = {}
-    for dev in ppj_data.get("devices", []):
-        subnet = dev.get("subnet")
-        node = dev.get("node")
-        if subnet is not None and node is not None and (subnet, node) != (0, 0):
-            key = (int(subnet), int(node))
-            lookup[key] = dev
-    return lookup
-
-
 def build_ppj_name_lookup(ppj_data: dict) -> dict[str, dict]:
     """Build a name → ppj_device mapping for MLC load_type resolution.
 
@@ -168,11 +156,11 @@ def build_cache(
     ppj_full_data: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
     """Return (cache_entries, unmapped_device_names)."""
-    ppj_lookup = build_ppj_lookup(ppj_data)
     ppj_name_lookup = build_ppj_name_lookup(ppj_data)
     ppj_subdev_lookup = build_ppj_subdev_lookup(ppj_full_data) if ppj_full_data else {}
     cache: list[dict] = []
     unmapped: list[str] = []
+    collisions: list[tuple[str, int, int]] = []
 
     # ── Phase 1: neuron_id-based devices ──────────────────────────────────
     for dev in neuron_data.get("devices", []):
@@ -215,33 +203,48 @@ def build_cache(
     # They are added directly from the PPJ data so that binary_sensor.py and
     # media_player.py can locate their contacts/zones/channels via lookup_by_node.
     if ppj_full_data:
-        existing_sn: set[tuple[int, int]] = {(e["subnet"], e["node"]) for e in cache}
+        # PHAST-only devices are added as their OWN entries and are never
+        # merged into a neuron device's entry.
+        #
+        # The only address the project file carries for them is a bus slot,
+        # and a slot is not a node address: every device on a hub shares its
+        # slot number, while node addresses are per-device. Testing a slot
+        # against phase 1's wire node addresses is therefore a coincidence
+        # test, and on a real project it fired twice -- two dimmers were given
+        # an IN7's and an RL8's type_code and sub-devices because their node
+        # numbers happened to equal those modules' slot numbers, and the real
+        # modules never made it into the cache at all. The garage-door covers
+        # that depend on those contacts were silently never created.
+        #
+        # The slot IS published as "node" when it collides with nothing. Rack
+        # cards are addressed individually, so for them a slot plausibly is
+        # the node, and the AS16 and RL8 lookups that rely on it have no
+        # evidence against them. Where the slot collides with a wire node,
+        # though, it is provably not this device's address -- two devices
+        # cannot share one -- so "node" is omitted rather than guessed, and
+        # the collision is reported. Writing it anyway would not be harmless:
+        # whichever entry loaded last would own that address, so publishing it
+        # breaks the real device's lookup instead of this one's.
+        wire_nodes = {(e["subnet"], e["node"]) for e in cache if "node" in e}
         for dev in ppj_full_data.get("devices", []):
             tc = dev.get("type_code", "")
             if tc not in _PHAST_ONLY_TYPE_CODES:
                 continue
-            subnet = int(dev.get("subnet", 0))
-            node   = int(dev.get("node", 0))
-            if (subnet, node) in existing_sn:
-                # A neuron-id entry already occupies this (subnet, node).
-                # Update it with the sub-device data instead of adding a duplicate.
-                for e in cache:
-                    if e.get("subnet") == subnet and e.get("node") == node:
-                        e["type_code"] = tc
-                        for key in ("contacts", "zones", "channels"):
-                            if key in dev:
-                                e[key] = dev[key]
-                        break
-                continue
 
+            subnet = int(dev.get("subnet", 0))
+            slot = int(dev.get("bus_slot", 0))
             entry: dict = {
                 "neuron_id": "",   # no Neuron ID for PHAST-only devices
                 "name": dev["name"],
                 "subnet": subnet,
-                "node": node,
+                "bus_slot": slot,
                 "fw_version": "",
                 "type_code": tc,
             }
+            if (subnet, slot) in wire_nodes:
+                collisions.append((dev["name"], subnet, slot))
+            else:
+                entry["node"] = slot
             room = dev.get("room", "")
             if room:
                 entry["area"] = room
@@ -249,7 +252,12 @@ def build_cache(
                 if key in dev:
                     entry[key] = dev[key]
             cache.append(entry)
-            existing_sn.add((subnet, node))
+
+    for nm, sn, sl in collisions:
+        print(f"WARNING: {nm!r} sits on bus slot {sn}/{sl}, which is already a "
+              f"wire node address of another device. Its real node address is "
+              f"not in the project file, so no 'node' was written for it and "
+              f"anything that looks it up by address will not find it.")
 
     return cache, unmapped
 

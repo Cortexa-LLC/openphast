@@ -27,8 +27,8 @@ Sub-device Extraction (--contacts, --zones, --channels flags):
 
     The parser is generic — it works on any Landmark .ppj file, not just example.
 
-Caveat on the 'node' field:
-    The extracted 'subnet'/'node' pair is a bus SLOT, not the PHAST node address
+Caveat on the 'bus_slot' field:
+    The extracted 'subnet'/'bus_slot' pair is a bus SLOT, not the PHAST node address
     the device answers to on the wire. Every extracted value is a multiple of 8,
     and devices sharing a hub slot collapse onto one number - every PLL-MLC
     comes out with that slot's value. Compared against a capture of the same
@@ -531,7 +531,7 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
     if not (do_contacts or do_zones or do_channels):
         return
 
-    # Build lookup: (subnet, node) → device dict for target type codes
+    # Build lookup: (subnet, bus_slot, type_code) → device dict
     target_tc = set()
     if do_contacts:
         target_tc.add('PLC-IN7')
@@ -543,12 +543,20 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
     if not target_tc:
         return
 
-    # Build (subnet, node) → device dict index
-    by_sn: dict[tuple[int, int], dict] = {}
+    # Keyed on (subnet, bus_slot, type_code), not (subnet, bus_slot).  A bus
+    # slot is shared by every device on that hub -- a real project has an IN7,
+    # an IROUT and a BTC all sitting on one -- so a slot-only key keeps just
+    # the last of them and can hand it another device's contacts or zones.
+    # Adding the type code separates the kinds that actually collide.  Two
+    # devices of the SAME target type on one slot would still be ambiguous;
+    # that is not known to occur, and nothing here can distinguish them,
+    # because the project file holds no address to tell them apart.
+    by_sn: dict[tuple, dict] = {}
     for dev in devices:
         if dev.get('type_code') in target_tc:
-            sn = (dev.get('subnet', 0), dev.get('node', 0))
-            by_sn[sn] = dev
+            key = (dev.get('subnet', 0), dev.get('bus_slot', 0),
+                   dev.get('type_code'))
+            by_sn[key] = dev
 
     if not by_sn:
         return
@@ -570,7 +578,7 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         if rec_pos is None or rec_tc != type_code:
             continue
 
-        # Parse subnet + node from the PHAST device record
+        # Parse subnet + bus slot from the PHAST device record
         brand_end = rec_pos
         # skip: name_len+name, type_code_len+type_code, brand_len+brand
         for _ in range(3):
@@ -582,12 +590,12 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         if brand_end is None:
             continue
         try:
-            subnet = struct.unpack_from('<I', data, brand_end)[0]
-            node   = struct.unpack_from('<I', data, brand_end + 4)[0]
+            subnet   = struct.unpack_from('<I', data, brand_end)[0]
+            bus_slot = struct.unpack_from('<I', data, brand_end + 4)[0]
         except Exception:
             continue
 
-        dev = by_sn.get((subnet, node))
+        dev = by_sn.get((subnet, bus_slot, type_code))
         if dev is None:
             continue  # this device is not in the target list
 
@@ -639,20 +647,20 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
                         scored.append((hits, candidate))
                 scored.sort(key=lambda s: s[0], reverse=True)
                 if len(scored) > 1:
-                    print(f"[PPJ] WARNING: AS16 s={subnet} n={node}: "
+                    print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: "
                           f"{len(scored)} RL8 sections contain zone-like names "
                           f"({', '.join(str(h) for h, _ in scored)} matches); "
                           f"using the section with the most. Check the result "
                           f"if a relay channel is named like an audio zone.",
                           file=sys.stderr)
                 if scored and scored[0][0] == 1:
-                    print(f"[PPJ] WARNING: AS16 s={subnet} n={node}: the chosen "
+                    print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: the chosen "
                           f"RL8 section contains only ONE zone-like name; that is "
                           f"weak evidence it is the right section. Verify the "
                           f"zone list.", file=sys.stderr)
                 lo_names = scored[0][1] if scored else []
                 if not lo_names:
-                    print(f"[PPJ] WARNING: AS16 s={subnet} n={node}: no zone "
+                    print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: no zone "
                           f"names in any of {len(rl8_positions)} RL8 section(s); "
                           f"zones left empty. If this project names zones "
                           f"differently, _is_zone_name needs to learn that form.",
@@ -701,7 +709,7 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
             # Silent success with an empty list is the shape of the original
             # bug; say so rather than let a regenerated overlay lose names.
             if type_code == 'PLC-IN7':
-                print(f"[PPJ] WARNING: IN7 s={subnet} n={node}: no logical-object "
+                print(f"[PPJ] WARNING: IN7 s={subnet} slot={bus_slot}: no logical-object "
                       f"names in the preceding RL8 section; contacts left empty",
                       file=sys.stderr)
             continue
@@ -969,7 +977,7 @@ def enrich_ppj_locations(devices: list[dict], data: bytes) -> list[str]:
 
     for device in devices:
         key = (device.get("name"), device.get("type_code"),
-               device.get("subnet"), device.get("node"), device.get("zone"))
+               device.get("subnet"), device.get("bus_slot"), device.get("zone"))
         floor_index, room_index = index.get(key, (None, None))
         # Keep whatever the name-based guess produced, but under its own key:
         # it is evidence, not an answer, and must never stand in silently for
@@ -1028,9 +1036,9 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
         header = _ppj_device_header(data, m.end())
         if header is None:
             continue
-        subnet, node, zone_id, _addr_base = header
+        subnet, bus_slot, zone_id, _addr_base = header
 
-        key = (name, type_code, subnet, node, zone_id)
+        key = (name, type_code, subnet, bus_slot, zone_id)
         if key in seen:
             continue
         seen.add(key)
@@ -1042,7 +1050,7 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
             'type':      DEVICE_TYPE_NAMES.get(type_code, type_code),
             'type_code': type_code,
             'subnet':    subnet,
-            'node':      node,
+            'bus_slot':  bus_slot,
             'zone':      zone_id,
             'room':      room,
         }
@@ -1059,7 +1067,7 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
 
         devices.append(entry)
 
-    devices.sort(key=lambda d: (d['subnet'], d['node'], d['zone'], d['name']))
+    devices.sort(key=lambda d: (d['subnet'], d['bus_slot'], d['zone'], d['name']))
     return devices
 
 
@@ -1385,15 +1393,15 @@ def main():
                     tc = dev.get('type_code', '')
                     if tc == 'PLC-IN7' and do_contacts:
                         n = len(dev.get('contacts', []))
-                        print(f"[PPJ] IN7  s={dev['subnet']} n={dev['node']}: "
+                        print(f"[PPJ] IN7  s={dev['subnet']} slot={dev['bus_slot']}: "
                               f"{n} contacts extracted", file=sys.stderr)
                     elif tc == 'PLB-AS16' and do_zones:
                         n = len(dev.get('zones', []))
-                        print(f"[PPJ] AS16 s={dev['subnet']} n={dev['node']}: "
+                        print(f"[PPJ] AS16 s={dev['subnet']} slot={dev['bus_slot']}: "
                               f"{n} zones extracted", file=sys.stderr)
                     elif tc == 'PLC-RL8' and do_channels:
                         n = len(dev.get('channels', []))
-                        print(f"[PPJ] RL8  s={dev['subnet']} n={dev['node']}: "
+                        print(f"[PPJ] RL8  s={dev['subnet']} slot={dev['bus_slot']}: "
                               f"{n} channels extracted", file=sys.stderr)
 
     if not result:

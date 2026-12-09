@@ -343,7 +343,7 @@ class TestBothScansAgreeOnWhatCountsAsADevice:
         index = P._build_ppj_location_index(data)
         for d in P.parse_ppj_devices(data):
             assert (d["name"], d["type_code"], d["subnet"],
-                    d["node"], d["zone"]) in index
+                    d["bus_slot"], d["zone"]) in index
 
 
 def _single_room_ppj(room_index: int) -> bytes:
