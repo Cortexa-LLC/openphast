@@ -61,6 +61,7 @@ import struct
 import re
 import json
 import argparse
+from collections import Counter
 from pathlib import Path
 
 from _project import project_dir
@@ -486,6 +487,15 @@ _LO_OWNER_PATTERNS = (
 _SUBDEVICE_CAPACITY = {'PLC-RL8': 8, 'PLC-IN7': 7}
 
 
+def _ppj_norm_name(name: str) -> str:
+    """Normalise a device name for joining across sources.
+
+    Runs of whitespace are collapsed and case is dropped, because the project
+    file and the wire data do not always agree on either.
+    """
+    return ' '.join(name.split()).lower()
+
+
 def _ppj_subdevice_owner_type(name: str) -> str | None:
     """Return the card type *name* identifies as an owner, or None."""
     for pattern, type_code in _LO_OWNER_PATTERNS:
@@ -630,6 +640,24 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
                    dev.get('type_code'))
             by_sn[key] = dev
 
+    # Preferred join: the device record carries the card's NAME, which tells
+    # apart two cards of one kind on one slot where the slot cannot.  Keyed
+    # with the type code so a name shared across kinds cannot cross over, and
+    # only for names claimed once -- two cards of one kind sharing a name are
+    # no more separable than two sharing a slot, and the slot key remains the
+    # fallback for them and for any record whose name does not match.
+    name_claims: Counter[tuple[str | None, str]] = Counter(
+        (dev.get('type_code'), _ppj_norm_name(dev.get('name', '')))
+        for dev in devices if dev.get('type_code') in target_tc
+    )
+    by_name: dict[tuple, dict] = {
+        (dev.get('type_code'), _ppj_norm_name(dev.get('name', ''))): dev
+        for dev in devices
+        if dev.get('type_code') in target_tc
+        and name_claims[(dev.get('type_code'),
+                         _ppj_norm_name(dev.get('name', '')))] == 1
+    }
+
     if not by_sn:
         return
 
@@ -714,7 +742,11 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         except Exception:
             continue
 
-        dev = by_sn.get((subnet, bus_slot, type_code))
+        dev = None
+        if rec_name:
+            dev = by_name.get((type_code, _ppj_norm_name(rec_name)))
+        if dev is None:
+            dev = by_sn.get((subnet, bus_slot, type_code))
         if dev is None:
             continue  # this device is not in the target list
 
@@ -1512,7 +1544,6 @@ def main():
                   file=sys.stderr)
 
             # Summary by type
-            from collections import Counter
             by_type = Counter(d['type_code'] for d in devices)
             for tc, count in sorted(by_type.items()):
                 print(f"       {tc:12} × {count}", file=sys.stderr)

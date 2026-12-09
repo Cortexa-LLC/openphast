@@ -163,3 +163,47 @@ class TestARepeatedTypeMarkerDoesNotStealOwnership:
         by_name = _enrich(data)
         names = [c["name"] for c in by_name["Tango Relay Card"]["channels"]]
         assert "Unknown" not in names
+
+
+class TestTwoCardsOnOneSlotAreToldApartByName:
+    """A bus slot is shared by construction, so it cannot identify a card.
+
+    Enrichment keyed the project file's section headers to devices by
+    ``(subnet, bus_slot, type_code)``.  Two cards of one kind on one slot
+    collapse to a single key, so one device dict received BOTH headers'
+    sub-devices and the second header's list overwrote the first's -- leaving
+    one card holding the other's channels and the other holding none.
+
+    The device record carries the card's NAME, and the parser already reads it
+    out of the file before discarding it.  A name tells the two apart where an
+    address cannot, which is the same join the cache merge settled on.
+    """
+
+    def _data(self) -> bytes:
+        return (b"\x00" * 0x9000
+                + _load("Whiskey Door", RELAY) + _load("Xray Burner", RELAY)
+                + _section(M._PPJ_DEV_TYPE_RL8, "PLC-RL8", "Tango Relay Card", 1, 10)
+                + b"\x00" * 64
+                + _load("Yankee Pump", "Victor Relay Controller")
+                + _section(M._PPJ_DEV_TYPE_RL8, "PLC-RL8", "Victor Relay Card", 1, 10)
+                + b"\x00" * 64)
+
+    def _enrich_same_slot(self):
+        devs = [
+            {"name": "Tango Relay Card", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 10},
+            {"name": "Victor Relay Card", "type_code": "PLC-RL8", "subnet": 1, "bus_slot": 10},
+        ]
+        M.enrich_ppj_devices(devs, self._data(), do_zones=False)
+        return {d["name"]: d for d in devs}
+
+    def test_each_card_keeps_its_own_channels(self):
+        by_name = self._enrich_same_slot()
+        assert [c["name"] for c in by_name["Tango Relay Card"]["channels"]] == [
+            "Whiskey Door", "Xray Burner"]
+        assert [c["name"] for c in by_name["Victor Relay Card"]["channels"]] == [
+            "Yankee Pump"]
+
+    def test_neither_card_is_left_empty(self):
+        by_name = self._enrich_same_slot()
+        for name, dev in by_name.items():
+            assert dev.get("channels"), f"{name} was given no channels"
