@@ -23,17 +23,20 @@ import struct
 
 import parse_landmark as P
 
-# Fourteen zones, deliberately avoiding substrings in _LO_SKIP_PATTERNS
-# ('Home ', 'House ', 'Controller', ...) which mark generic placeholders.
+# Fourteen zones named from the phonetic alphabet: unmistakably synthetic, so
+# they cannot be mistaken for -- or collide with -- any real installation's room
+# list.  The names only have to satisfy _is_zone_name and avoid
+# _LO_SKIP_PATTERNS ('Home ', 'House ', 'Controller', ...), which mark generic
+# placeholders.
 ZONE_NAMES = [
-    "Front Yard audio zone", "Back Yard audio zone", "Dining audio zone",
-    "Kitchen audio zone", "Living Room audio zone", "Office audio zone",
-    "Master Bath audio zone", "Master Bed audio zone", "Guest Bed audio zone",
-    "Patio audio zone", "Garage audio zone", "Gym audio zone",
-    "Study audio zone", "Workshop audio zone",
+    "Alpha audio zone", "Bravo audio zone", "Charlie audio zone",
+    "Delta audio zone", "Echo audio zone", "Foxtrot audio zone",
+    "Golf audio zone", "Hotel audio zone", "India audio zone",
+    "Juliet audio zone", "Kilo audio zone", "Lima audio zone",
+    "Mike audio zone", "November audio zone",
 ]
-EQUIPMENT_CHANNELS = ["Wine Rope Light", "Stair Rope Light"]
-GARAGE_CHANNELS = ["Garage Bay Lights", "Garage Side Door Light"]
+EQUIPMENT_CHANNELS = ["Relay One", "Relay Two"]
+GARAGE_CHANNELS = ["Relay Three", "Relay Four"]
 
 
 def _lenstr(text: str) -> bytes:
@@ -134,8 +137,8 @@ class TestAs16Zones:
     def test_zone_room_is_the_name_without_its_suffix(self):
         dev = _enrich(as16_after_second_rl8=True)[("PLB-AS16", 456)]
         rooms = {z["name"]: z["room"] for z in dev["zones"]}
-        assert rooms["Front Yard audio zone"] == "Front Yard"
-        assert rooms["Living Room audio zone"] == "Living Room"
+        assert rooms["Alpha audio zone"] == "Alpha"
+        assert rooms["November audio zone"] == "November"
 
 
 class TestNeighbouringDevicesUnaffected:
@@ -155,3 +158,112 @@ class TestNeighbouringDevicesUnaffected:
             names = [c["name"] for c in dev["contacts"]]
             assert names == EQUIPMENT_CHANNELS
             assert not any("audio zone" in n for n in names)
+
+
+# ---------------------------------------------------------------------------
+# Selecting the right section when more than one looks like a candidate.
+#
+# Identifying the zone section by content rather than position raises the cost
+# of a false positive: "zone" is overloaded across PHAST (MLC dimmer channels
+# carry a zone_id), and a relay channel called "Pool Zone" or "HVAC Zone 1" is
+# entirely plausible.  Adopting such a section wholesale would assign the WRONG
+# zone list to the AS16 -- a worse failure than the empty list this fix was
+# written for, and a silent one.
+# ---------------------------------------------------------------------------
+
+DECOY_CHANNEL = "Pool Zone"
+
+
+def _build_ppj_with_decoy(*, zone_names: list[str] = ZONE_NAMES,
+                          include_decoy: bool = True) -> bytes:
+    """A .ppj whose FIRST RL8 section holds one zone-ish relay channel name.
+
+    The real audio zones sit in the second (Equipment Room) RL8 section, so a
+    rule that takes the first section containing any match picks the decoy.
+    """
+    parts = [b"\x00" * 0x8000]
+
+    # Decoy first: ordinary relay channels, one of which merely reads as a zone.
+    garage = GARAGE_CHANNELS + ([DECOY_CHANNEL] if include_decoy else [])
+    parts += [_logical_object(c) for c in garage]
+    parts.append(_section(P._PPJ_DEV_TYPE_RL8, 8, "Garage Relays",
+                          "PLC-RL8", 1, 136))
+
+    # The real Equipment Room section, further along in the file.
+    parts.append(b"\x00" * 900)
+    parts += [_logical_object(z) for z in zone_names]
+    parts += [_logical_object(c) for c in EQUIPMENT_CHANNELS]
+    parts.append(_section(P._PPJ_DEV_TYPE_RL8, 8, "Equipment Room Relays",
+                          "PLC-RL8", 1, 24))
+    parts.append(_section(P._PPJ_DEV_TYPE_AS16, 16, "Equipment Room Audio",
+                          "PLB-AS16", 1, 456))
+    parts.append(b"\x00" * 64)
+    return b"".join(parts)
+
+
+def _enrich_decoy(*, zone_names: list[str] = ZONE_NAMES,
+                  include_decoy: bool = True
+                  ) -> dict[tuple[str, int], dict]:
+    devices = [
+        {"name": "Garage Relays", "type_code": "PLC-RL8", "subnet": 1, "node": 136},
+        {"name": "Equipment Room Relays", "type_code": "PLC-RL8", "subnet": 1, "node": 24},
+        {"name": "Equipment Room Audio", "type_code": "PLB-AS16", "subnet": 1, "node": 456},
+    ]
+    data = _build_ppj_with_decoy(zone_names=zone_names,
+                                 include_decoy=include_decoy)
+    P.enrich_ppj_devices(devices, data, do_contacts=True, do_zones=True,
+                         do_channels=True)
+    return {(d["type_code"], d["node"]): d for d in devices}
+
+
+class TestDecoySectionIsNotAdopted:
+    """A lone zone-ish relay name must not win over the real zone section."""
+
+    def test_fixture_puts_the_decoy_section_first(self):
+        data = _build_ppj_with_decoy()
+        headers = [tc for _, _, tc in P._ppj_find_section_headers(data)]
+        assert headers == ["PLC-RL8", "PLC-RL8", "PLB-AS16"]
+
+    def test_real_zones_win_over_a_single_decoy_match(self):
+        as16 = _enrich_decoy()[("PLB-AS16", 456)]
+        assert [z["name"] for z in as16["zones"]] == ZONE_NAMES
+
+    def test_the_decoy_name_is_never_offered_as_a_zone(self):
+        as16 = _enrich_decoy()[("PLB-AS16", 456)]
+        assert DECOY_CHANNEL not in [z["name"] for z in as16["zones"]]
+
+    def test_known_limitation_a_zone_like_relay_name_is_read_as_a_zone(self):
+        """Within a section the zone/other split is purely name-based.
+
+        So a relay channel genuinely named "Pool Zone" is dropped from its own
+        RL8's channel list.  Distinguishing it would need more than the name,
+        and this fix is about choosing the right *section*, not re-classifying
+        names inside one.  Pinned so the limitation is visible rather than
+        discovered later in a regenerated overlay.
+        """
+        rl8 = _enrich_decoy()[("PLC-RL8", 136)]
+        assert DECOY_CHANNEL not in [c["name"] for c in rl8["channels"]]
+
+
+class TestEmptyResultIsReported:
+    """Silent success with no zones is the shape this fix exists to remove."""
+
+    def test_a_warning_names_the_device_when_no_section_matches(self, capsys):
+        # Nothing anywhere satisfies _is_zone_name, so no section can match.
+        _enrich_decoy(zone_names=["Hall Sconces", "Porch Lantern"],
+                      include_decoy=False)
+        err = capsys.readouterr().err
+        assert "AS16" in err
+        assert "456" in err
+        assert "zones left empty" in err
+
+    def test_a_warning_fires_when_the_match_rests_on_one_name(self, capsys):
+        # Only the decoy matches, so the section is chosen on a single hit --
+        # exactly the false positive worth flagging rather than adopting mutely.
+        _enrich_decoy(zone_names=["Hall Sconces", "Porch Lantern"])
+        err = capsys.readouterr().err
+        assert "only ONE zone-like name" in err
+
+    def test_no_warning_when_zones_are_found(self, capsys):
+        _enrich_decoy()
+        assert "no zone names" not in capsys.readouterr().err.lower()

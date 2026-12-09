@@ -491,6 +491,24 @@ def _zone_room_from_name(zone_name: str) -> str:
     return zone_name
 
 
+def _ppj_rl8_section_lo_names(data: bytes, headers: list, rl8_header_pos: int
+                              ) -> list[str]:
+    """Logical-object names in the section ending at *rl8_header_pos*.
+
+    IN7 contact names and AS16 zone names are not stored with their own device
+    record -- they sit in the run of logical objects that precedes an RL8
+    section header, so both device types read them from here.
+    """
+    rl8_idx = next((j for j, (hp, _, tc) in enumerate(headers)
+                    if hp == rl8_header_pos), None)
+    if rl8_idx is not None and rl8_idx >= 1:
+        prev_rec, _, _ = _ppj_find_device_record(data, headers[rl8_idx - 1][0], 256)
+        start = (prev_rec + 600) if prev_rec else max(0, rl8_header_pos - 60000)
+    else:
+        start = max(0, rl8_header_pos - 60000)
+    return _ppj_extract_lo_names(data, start, rl8_header_pos)
+
+
 def enrich_ppj_devices(devices: list[dict], data: bytes,
                         do_contacts: bool = True,
                         do_zones: bool = True,
@@ -592,21 +610,6 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         #
         # The zone/contact split is handled by downstream filtering (zone_lo vs other_lo).
 
-        # For IN7 or AS16: the logical objects carrying the contact names and
-        # the zone names sit in the section that ends at an RL8 header.
-        def _rl8_section_lo_names(rl8_header_pos: int) -> list[str]:
-            """Logical-object names in the section ending at *rl8_header_pos*."""
-            rl8_idx = next((j for j, (hp, _, tc) in enumerate(headers)
-                            if hp == rl8_header_pos), None)
-            if rl8_idx is not None and rl8_idx >= 1:
-                prev_rec, _, _ = _ppj_find_device_record(
-                    data, headers[rl8_idx - 1][0], 256)
-                start = ((prev_rec + 600) if prev_rec
-                         else max(0, rl8_header_pos - 60000))
-            else:
-                start = max(0, rl8_header_pos - 60000)
-            return _ppj_extract_lo_names(data, start, rl8_header_pos)
-
         if type_code in ('PLC-IN7', 'PLB-AS16'):
             rl8_positions = [hp for hp, _, tc in headers if tc == 'PLC-RL8']
             if not rl8_positions:
@@ -619,12 +622,41 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
                 # enough -- nearest-preceding selects that second section, which
                 # holds no zone names, and every zone is silently dropped.
                 # So identify the section by what it contains, not by position.
-                lo_names = []
+                #
+                # "Contains a zone name" is too weak a test on its own.  'Zone'
+                # is overloaded across PHAST -- MLC dimmer channels carry a
+                # zone_id -- and a relay channel named "Pool Zone" or "HVAC
+                # Zone 1" is entirely plausible.  Taking the FIRST section with
+                # any match would adopt such a section wholesale and hand the
+                # AS16 the wrong zone list: a worse failure than the empty list
+                # this replaced, and just as silent.  So score every section
+                # and take the strongest, which a lone decoy name cannot win.
+                scored = []
                 for rl8_pos in rl8_positions:
-                    candidate = _rl8_section_lo_names(rl8_pos)
-                    if any(_is_zone_name(n) for n in candidate):
-                        lo_names = candidate
-                        break
+                    candidate = _ppj_rl8_section_lo_names(data, headers, rl8_pos)
+                    hits = sum(1 for n in candidate if _is_zone_name(n))
+                    if hits:
+                        scored.append((hits, candidate))
+                scored.sort(key=lambda s: s[0], reverse=True)
+                if len(scored) > 1:
+                    print(f"[PPJ] WARNING: AS16 s={subnet} n={node}: "
+                          f"{len(scored)} RL8 sections contain zone-like names "
+                          f"({', '.join(str(h) for h, _ in scored)} matches); "
+                          f"using the section with the most. Check the result "
+                          f"if a relay channel is named like an audio zone.",
+                          file=sys.stderr)
+                if scored and scored[0][0] == 1:
+                    print(f"[PPJ] WARNING: AS16 s={subnet} n={node}: the chosen "
+                          f"RL8 section contains only ONE zone-like name; that is "
+                          f"weak evidence it is the right section. Verify the "
+                          f"zone list.", file=sys.stderr)
+                lo_names = scored[0][1] if scored else []
+                if not lo_names:
+                    print(f"[PPJ] WARNING: AS16 s={subnet} n={node}: no zone "
+                          f"names in any of {len(rl8_positions)} RL8 section(s); "
+                          f"zones left empty. If this project names zones "
+                          f"differently, _is_zone_name needs to learn that form.",
+                          file=sys.stderr)
             else:
                 # Contact names are not self-identifying, so the IN7 keeps the
                 # nearest-preceding rule.  It carries the same latent fragility
@@ -632,7 +664,8 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
                 preceding = [hp for hp in rl8_positions if hp < h_pos]
                 if not preceding:
                     continue
-                lo_names = _rl8_section_lo_names(preceding[-1])
+                lo_names = _ppj_rl8_section_lo_names(
+                    data, headers, preceding[-1])
 
         elif type_code == 'PLC-RL8':
             # For RL8: use the section between the previous device record and this header.
@@ -665,6 +698,12 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
             lo_names = []
 
         if not lo_names:
+            # Silent success with an empty list is the shape of the original
+            # bug; say so rather than let a regenerated overlay lose names.
+            if type_code == 'PLC-IN7':
+                print(f"[PPJ] WARNING: IN7 s={subnet} n={node}: no logical-object "
+                      f"names in the preceding RL8 section; contacts left empty",
+                      file=sys.stderr)
             continue
 
         # Split lo_names into zone names and non-zone names.
