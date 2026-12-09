@@ -476,33 +476,45 @@ any conclusion from it.
 
 Landmark marks a device detached after roughly 300 seconds without an
 announcement. Devices announce about every 220 seconds, but with enough spread
-that gaps routinely cross that line, so **grey on its own means nothing**. A
-device greys, announces, and comes straight back. Measured over a 25-minute
-window, keypads sat detached 10-15% of the time and loads almost never.
+that gaps can cross that line, so **grey on its own means nothing**. A device
+greys, announces, and comes straight back.
 
 What matters is grey that *persists* across several announcement cycles. That is
 a fault; anything shorter is the system working normally.
 
 Keypads are not a special class, which is the easiest way to misread this. They
-run the same ~220 second schedule as loads -- what differs is the tail, and two
-independent measurements show it. A keypad's 90th-percentile gap is around 440
-seconds, almost exactly two cycles. Separately, keypads miss a scheduled
-announcement roughly a fifth of the time, against 6% for loads -- a counted miss
-rate, not something the percentile implies. Because several keypads skip the
-same round, they grey together and return together, which looks like a separate
-cycle and is not one.
+run the same ~220 second schedule as loads; what differs is the length of the
+tail, and that varies with the state of the bus. Where it is long, several
+keypads skip the same round, so they grey together and return together, which
+looks like a separate cycle and is not one.
 
-Two numbers make a device worth investigating physically: a miss rate far above
-the system baseline, and long multi-cycle gaps. On the installation documented
-here that picked out two units at 85% and 41% missed announcements against a
-baseline near 12%, one of which also showed a 661-second gap -- three missed
-cycles in succession. Both were confirmed as marginal hardware. A device that
-never announces at all, across a window of several cycles, is a different and
-simpler case: absent or dead.
+A device missing most of its announcements is worth investigating, and so are
+long multi-cycle gaps -- but investigate the bus before the device. On the
+installation documented here two units sat at 85% and 41% missed announcements
+against a system baseline near 12%, one of them with a 661-second gap, and they
+read unambiguously as failing hardware. They were not: both later returned to
+normal rates with nobody having touched them, one of them to zero missed
+announcements across an hour. A unit electrically worst-placed on a marginal bus
+presents exactly as a dying unit, and a per-device rate cannot tell the two
+apart.
 
-Treat the baseline rate with care. If it is derived by comparing observed counts
+A device that never announces at all, across a window of several cycles, is a
+different and simpler case: absent or dead.
+
+Treat any baseline rate with care. If it is derived by comparing observed counts
 against a strict cadence, normal jitter inflates it, so a system-wide figure of
 that kind is softer than a per-device outlier standing well clear of it.
+
+**What is not yet understood.** Episodes still recur on this installation in
+which many devices grey at once and then recover on their own, and for as long
+as a keypad stays grey it has also been unresponsive to its own key presses --
+the grey is a real loss of communication, not a bookkeeping artefact in
+Landmark. Episodes have recurred after both an MCU power cycle and the
+termination of an unterminated card frame, each of which measurably improved the
+announcement statistics for as long as they were observed. So neither is the
+whole story, and a figure measured in one quiet hour is not a baseline for this
+system. Until the cause is known, read a mass greying that clears by itself as
+unexplained -- not as a fault you have fixed, and not as normal behaviour.
 
 ## Verification
 
