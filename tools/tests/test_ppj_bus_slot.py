@@ -85,6 +85,15 @@ class TestEnrichmentIsNotKeyedOnTheSlot:
     """Two devices of one target type on a slot must not displace each other."""
 
     def test_neither_relay_device_is_dropped(self):
+        """Survival only: *which* channels land where is not decidable here.
+
+        Two devices of one type on one slot share the enrichment key, so the
+        project file gives no way to tell their channels apart -- see the
+        comment on the key in ``enrich_ppj_devices``.  The claim under test is
+        the one the old slot-keyed index broke: that neither device is
+        displaced by the other.  An assertion about channel ownership would
+        be asserting a fact the input does not contain.
+        """
         data = _ppj(
             _device("Alpha Relays", "PLC-RL8", 1, 24),
             _device("Bravo Relays", "PLC-RL8", 1, 24),
