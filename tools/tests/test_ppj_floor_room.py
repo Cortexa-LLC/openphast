@@ -56,12 +56,18 @@ def _room(room_index: int, floor_index: int, name: str, tag: int = 0) -> bytes:
 
 
 def _device(name: str, type_code: str, subnet: int, node: int,
-            floor_index: int, room_index: int) -> bytes:
-    """A PHAST device record carrying its floor and room assignment."""
+            floor_index: int, room_index: int, zone: int = 0) -> bytes:
+    """A PHAST device record carrying its floor and room assignment.
+
+    *zone* is the channel within the device, 12 bytes past the address pair --
+    part of a record's identity, because one physical device can carry several
+    independently assigned channels.
+    """
     return (
         _lenstr(name) + _lenstr(type_code) + _lenstr("PHAST")
         + struct.pack("<II", subnet, node)
-        + struct.pack("<6I", 0, 0, 0, 0, 0, 0)
+        + struct.pack("<I", 0) + struct.pack("<I", zone)
+        + struct.pack("<4I", 0, 0, 0, 0)
         + struct.pack("<II", floor_index, room_index)
     )
 
@@ -236,3 +242,68 @@ class TestTheOriginalLenstrReaderIsNotShadowed:
     def test_a_failed_read_returns_the_unchanged_position(self):
         """Callers chain reads on the returned offset, so it must stay an int."""
         assert P._ppj_read_lenstr(b"\x00" * 8, 2) == (None, 2)
+
+
+class TestChannelsOfOneDeviceDoNotShareARoom:
+    """Two channels of one device are two records, and may be in two rooms.
+
+    ``parse_ppj_devices`` treats the zone/channel as part of a device record's
+    identity, so a relay with two generically-named outputs yields two entries
+    that differ only by zone.  The location index has to key on that same
+    identity: without the zone both channels hash to one entry and the second
+    silently inherits the first one's floor and room.
+    """
+
+    @staticmethod
+    def _data() -> bytes:
+        parts = [b"\x00" * 8 + P.PPJ_MAGIC + b"\x00" * 0x8000]
+        parts.append(_floor("Tango"))
+        parts.append(_room(1, 1, "Whiskey", 0))
+        parts.append(_room(2, 1, "Xray", 0))
+        # Same name, type and address; different channel, different room.
+        parts.append(_device("Spare", "PLL-RL8", 1, 21, 1, 1, zone=1))
+        parts.append(_device("Spare", "PLL-RL8", 1, 21, 1, 2, zone=2))
+        parts.append(b"\x00" * 64)
+        return b"".join(parts)
+
+    def test_both_channels_are_parsed_as_separate_devices(self):
+        devices = P.parse_ppj_devices(self._data())
+        spares = [d for d in devices if d["name"] == "Spare"]
+        assert sorted(d["zone"] for d in spares) == [1, 2]
+
+    def test_each_channel_keeps_its_own_room(self):
+        data = self._data()
+        devices = P.parse_ppj_devices(data)
+        P.enrich_ppj_locations(devices, data)
+        by_zone = {d["zone"]: d for d in devices if d["name"] == "Spare"}
+        assert by_zone[1]["room"] == "Whiskey"
+        assert by_zone[2]["room"] == "Xray"
+
+
+class TestFloorBitmapPairsAreTakenAtFaceValue:
+    """A documented limit: any name followed by a .bmp path reads as a floor.
+
+    Floors are found by their floorplan bitmap, and nothing distinguishes a
+    floor's ``name`` + ``path.bmp`` pair from another record of the same shape.
+    Across every Landmark project file available to check -- the vendor's own
+    stock template projects included -- each length-prefixed ``.bmp`` path is
+    a floorplan, so no other record of this shape occurs in practice and no
+    filter is applied for one.  This pins the behaviour so that if such a
+    record ever does turn up the result is a documented limit rather than a
+    surprise: the decoy joins the floor list and shifts the 1-based index of
+    every floor after it.
+    """
+
+    def test_a_non_floor_name_and_bmp_pair_is_adopted(self):
+        parts = [b"\x00" * 8 + P.PPJ_MAGIC + b"\x00" * 0x8000,
+                 _floor("Tango"),
+                 _lenstr("PowerButton") + _lenstr("Icons/power.bmp"),
+                 _floor("Victor"), b"\x00" * 64]
+        assert P.parse_ppj_floors(b"".join(parts)) == [
+            "Tango", "PowerButton", "Victor"]
+
+    def test_an_empty_name_is_never_adopted_as_a_floor(self):
+        """The backward search must not settle for a zero-length record."""
+        parts = [b"\x00" * 8 + P.PPJ_MAGIC + b"\x00" * 0x8000,
+                 _floor("Tango"), b"\x00" * 64]
+        assert "" not in P.parse_ppj_floors(b"".join(parts))

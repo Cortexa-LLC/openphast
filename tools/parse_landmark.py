@@ -813,7 +813,10 @@ def _ppj_lenstr_ending_at(data: bytes, end: int, max_len: int = 200):
     Returns ``(text, start)`` or ``(None, None)``.  Searching backwards from a
     known end is what lets a record be found from a marker in its middle.
     """
-    for start in range(end - 5, max(0, end - max_len - 8) - 1, -1):
+    # end - 6 is the shortest record worth trying: 4 length bytes, one
+    # character, one terminator.  Starting at end - 5 only ever offers a
+    # zero-length string, which is never a name this looks for.
+    for start in range(end - 6, max(0, end - max_len - 8) - 1, -1):
         text, stop = _ppj_read_lenstr_bounded(data, start, max_len)
         if text is not None and stop == end:
             return text, start
@@ -877,6 +880,11 @@ def _build_ppj_location_index(data: bytes) -> dict[tuple, tuple[int, int]]:
     hits read their floor and room fields from bytes that mean something else,
     silently handing devices another room's assignment.  Keying off the device
     pattern keeps this index one-to-one with the parsed device list.
+
+    The key is the same device identity ``parse_ppj_devices`` dedupes on,
+    zone/channel included.  Dropping zone would let two records that share a
+    name, type and address but differ by channel collide here, handing the
+    second channel the first one's room.
     """
     index: dict[tuple, tuple[int, int]] = {}
     for m in _PPJ_DEVICE_RE.finditer(data):
@@ -888,14 +896,16 @@ def _build_ppj_location_index(data: bytes) -> dict[tuple, tuple[int, int]]:
             if not (0 < brand_len < 20):
                 continue
             addr_base = pos + 4 + brand_len
-            subnet = struct.unpack_from('<I', data, addr_base)[0]
-            node   = struct.unpack_from('<I', data, addr_base + 4)[0]
+            subnet  = struct.unpack_from('<I', data, addr_base)[0]
+            node    = struct.unpack_from('<I', data, addr_base + 4)[0]
+            zone_id = struct.unpack_from('<I', data, addr_base + 12)[0]
             floor_index, room_index = struct.unpack_from('<II', data, addr_base + 32)
         except struct.error:
             continue
         if not (0 <= subnet <= 15 and 0 <= node <= 2000):
             continue
-        index.setdefault((name, type_code, subnet, node), (floor_index, room_index))
+        index.setdefault((name, type_code, subnet, node, zone_id),
+                         (floor_index, room_index))
     return index
 
 
@@ -915,7 +925,7 @@ def enrich_ppj_locations(devices: list[dict], data: bytes) -> list[str]:
 
     for device in devices:
         key = (device.get("name"), device.get("type_code"),
-               device.get("subnet"), device.get("node"))
+               device.get("subnet"), device.get("node"), device.get("zone"))
         floor_index, room_index = index.get(key, (None, None))
         # Keep whatever the name-based guess produced, but under its own key:
         # it is evidence, not an answer, and must never stand in silently for
