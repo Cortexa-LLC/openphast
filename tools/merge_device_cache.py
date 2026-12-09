@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from _project import ProjectOverlayError, project_dir, require_project_dir
@@ -129,22 +130,6 @@ def build_ppj_name_lookup(ppj_data: dict) -> dict[str, dict]:
     return lookup
 
 
-def build_ppj_subdev_lookup(ppj_full_data: dict) -> dict[tuple[int, int], dict]:
-    """Build (subnet, node) → ppj_device mapping from the fully-enriched PPJ data.
-
-    This lookup is used to retrieve 'contacts', 'zones', and 'channels' sub-lists
-    that were extracted by ``parse_landmark.py --contacts --zones --channels``.
-    """
-    lookup: dict[tuple[int, int], dict] = {}
-    for dev in ppj_full_data.get("devices", []):
-        subnet = dev.get("subnet")
-        node = dev.get("node")
-        if subnet is not None and node is not None:
-            key = (int(subnet), int(node))
-            lookup[key] = dev
-    return lookup
-
-
 # PHAST-only device type codes that are not in the neuron_ids.json
 # (they don't have Lon/Neuron IDs) but need to appear in the device cache.
 _PHAST_ONLY_TYPE_CODES = {"PLC-IN7", "PLB-AS16", "PLC-RL8"}
@@ -157,10 +142,10 @@ def build_cache(
 ) -> tuple[list[dict], list[str]]:
     """Return (cache_entries, unmapped_device_names)."""
     ppj_name_lookup = build_ppj_name_lookup(ppj_data)
-    ppj_subdev_lookup = build_ppj_subdev_lookup(ppj_full_data) if ppj_full_data else {}
     cache: list[dict] = []
     unmapped: list[str] = []
-    collisions: list[tuple[str, int, int]] = []
+    # (name, subnet, slot, reason) -- reason selects the warning text below.
+    collisions: list[tuple[str, int, int, str]] = []
 
     # ── Phase 1: neuron_id-based devices ──────────────────────────────────
     for dev in neuron_data.get("devices", []):
@@ -226,13 +211,14 @@ def build_cache(
         # that unrelated device.
         #
         # Names are normalised because the two sources disagree on spacing
-        # for at least one module ("16x16" vs "16 x 16").
-        # Two stages, because the sources disagree about spacing in two
-        # different ways: collapsing runs of spaces settles "Equipment  Room",
-        # but one module is written "16x16" in one source and "16 x 16" in the
-        # other, where the spaces are inserted rather than doubled. The
-        # squashed form is only consulted when the collapsed form misses, so
-        # it can relax a match but never override a better one.
+        # for at least one module.
+        # Two stages, because they disagree about spacing in two different
+        # ways: collapsing runs of spaces settles a name typed with a doubled
+        # space, but an AS16's matrix size is written "16x16" in one source
+        # and "16 x 16" in the other, where the spaces are inserted rather
+        # than doubled. The squashed form is only consulted when the
+        # collapsed form misses, so it can relax a match but never override
+        # a better one.
         def _norm(value: str) -> str:
             return " ".join(value.split()).strip().lower()
 
@@ -243,18 +229,40 @@ def build_cache(
         by_squash = {_squash(e["name"]): e for e in cache if e.get("name")}
         wire_nodes = {(e["subnet"], e["node"]) for e in cache if "node" in e}
 
-        for dev in ppj_full_data.get("devices", []):
-            tc = dev.get("type_code", "")
-            if tc not in _PHAST_ONLY_TYPE_CODES:
-                continue
+        def _match(dev: dict) -> dict | None:
+            return (by_name.get(_norm(dev["name"]))
+                    or by_squash.get(_squash(dev["name"])))
+
+        phast_only = [d for d in ppj_full_data.get("devices", [])
+                      if d.get("type_code", "") in _PHAST_ONLY_TYPE_CODES]
+
+        # Two unmatched modules on one slot make that slot an address for
+        # neither of them -- the usual case, since a slot is shared by
+        # construction. wire_nodes knows only phase 1's addresses, and it is
+        # built before this loop, so on its own it cannot see that second
+        # claim: the first module would be handed the slot as its "node" and
+        # the second would be written with the identical value, which is the
+        # "last one loaded owns the address" clobber in device_names.py's
+        # _BY_NODE that this phase exists to prevent. Counting the claims
+        # up front is what lets both be reported instead of one winning.
+        # Matching is decided here too, and is safe to decide early: both
+        # name indexes are built from phase 1 and this loop never adds to
+        # them, so a device's matched/unmatched status cannot change as the
+        # loop runs.
+        slot_claims: Counter = Counter(
+            (int(d.get("subnet", 0)), int(d.get("bus_slot", 0)))
+            for d in phast_only if _match(d) is None
+        )
+
+        for dev in phast_only:
+            tc = dev["type_code"]
 
             subnet = int(dev.get("subnet", 0))
             slot = int(dev.get("bus_slot", 0))
             sub_data = {k: dev[k] for k in ("contacts", "zones", "channels")
                         if k in dev}
 
-            existing = (by_name.get(_norm(dev["name"]))
-                        or by_squash.get(_squash(dev["name"])))
+            existing = _match(dev)
             if existing is not None:
                 # The real device, with the address the hardware answers to.
                 existing["type_code"] = tc
@@ -264,9 +272,10 @@ def build_cache(
 
             # Not commissioned on the wire, so no real address is known for
             # it anywhere. Publish the slot as "node" only where it collides
-            # with nothing: where it collides it is provably not this
-            # device's address, and writing it would hand this entry an
-            # address the other device answers to.
+            # with nothing -- neither a phase-1 wire address nor another
+            # unmatched module's slot: where it collides it is provably not
+            # this device's address, and writing it would hand this entry an
+            # address that resolves to some other device.
             entry: dict = {
                 "neuron_id": "",
                 "name": dev["name"],
@@ -280,16 +289,24 @@ def build_cache(
                 entry["area"] = room
             entry.update(sub_data)
             if (subnet, slot) in wire_nodes:
-                collisions.append((dev["name"], subnet, slot))
+                collisions.append((dev["name"], subnet, slot, "wire"))
+            elif slot_claims[(subnet, slot)] > 1:
+                collisions.append((dev["name"], subnet, slot, "shared"))
             else:
                 entry["node"] = slot
             cache.append(entry)
 
-    for nm, sn, sl in collisions:
-        print(f"WARNING: {nm!r} sits on bus slot {sn}/{sl}, which is already a "
-              f"wire node address of another device. Its real node address is "
-              f"not in the project file, so no 'node' was written for it and "
-              f"anything that looks it up by address will not find it.")
+    _tail = ("Its real node address is not in the project file, so no 'node' "
+             "was written for it and anything that looks it up by address "
+             "will not find it.")
+    for nm, sn, sl, reason in collisions:
+        if reason == "wire":
+            print(f"WARNING: {nm!r} sits on subnet {sn}, slot {sl}, which is "
+                  f"already the wire node address of another device. {_tail}")
+        else:
+            print(f"WARNING: {nm!r} shares subnet {sn}, slot {sl} with another "
+                  f"module that is also absent from the wire data, so the slot "
+                  f"is an address for neither of them. {_tail}")
 
     return cache, unmapped
 

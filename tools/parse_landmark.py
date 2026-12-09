@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Landmark .ppj/.ppd Project File Parser
-Reverse-engineered format to extract device names, subnet/node addresses, room assignments,
+Reverse-engineered format to extract device names, subnet/bus-slot values, room assignments,
 button→macro mappings, and sub-device metadata (contacts, zones, channels) for HA migration.
 
 Usage:
@@ -282,7 +282,7 @@ def _build_mlc_load_type_index(data: bytes) -> dict[bytes, str]:
 
     Each MLC device appears twice in the PPJ binary:
       - First occurrence: device record with type_code (e.g. PLL-MLC) and
-        address info (subnet/node/zone).
+        address info (subnet/bus slot/zone).
       - Second occurrence: config block with load_type encoded at offset +12
         from the byte after the name's null terminator.
 
@@ -901,8 +901,13 @@ def _ppj_device_header(data: bytes, pos: int
     """Read the address fields of the device record whose brand begins at *pos*.
 
     *pos* is the end of a ``_PPJ_DEVICE_RE`` match, i.e. the brand string's
-    length prefix.  Returns ``(subnet, node, zone_id, addr_base)``, or ``None``
-    if the record fails the brand-length or address sanity checks.
+    length prefix.  Returns ``(subnet, bus_slot, zone_id, addr_base)``, or
+    ``None`` if the record fails the brand-length or address sanity checks.
+
+    The second field is the device's *bus slot* -- where it sits on a hub --
+    and not the node address it answers to on the wire, which the file does
+    not contain.  It is named ``bus_slot`` here, and published under that name
+    by ``parse_ppj_devices``, so that no caller can read it as an address.
 
     Shared by ``parse_ppj_devices`` and ``_build_ppj_location_index`` for the
     same reason those two share ``_PPJ_DEVICE_RE``: both scans must agree on
@@ -917,15 +922,15 @@ def _ppj_device_header(data: bytes, pos: int
         if not (0 < brand_len < 20):
             return None
         addr_base = pos + 4 + brand_len
-        subnet  = struct.unpack_from('<I', data, addr_base)[0]
-        node    = struct.unpack_from('<I', data, addr_base + 4)[0]
-        zone_id = struct.unpack_from('<I', data, addr_base + 12)[0]
+        subnet   = struct.unpack_from('<I', data, addr_base)[0]
+        bus_slot = struct.unpack_from('<I', data, addr_base + 4)[0]
+        zone_id  = struct.unpack_from('<I', data, addr_base + 12)[0]
     except struct.error:
         return None
-    # Sanity filter: subnet 0–15, node 0–2000
-    if not (0 <= subnet <= 15 and 0 <= node <= 2000):
+    # Sanity filter: subnet 0–15, bus slot 0–2000
+    if not (0 <= subnet <= 15 and 0 <= bus_slot <= 2000):
         return None
-    return subnet, node, zone_id, addr_base
+    return subnet, bus_slot, zone_id, addr_base
 
 
 def _build_ppj_location_index(data: bytes) -> dict[tuple, tuple[int, int]]:
@@ -951,12 +956,12 @@ def _build_ppj_location_index(data: bytes) -> dict[tuple, tuple[int, int]]:
         header = _ppj_device_header(data, m.end())
         if header is None:
             continue
-        subnet, node, zone_id, addr_base = header
+        subnet, bus_slot, zone_id, addr_base = header
         try:
             floor_index, room_index = struct.unpack_from('<II', data, addr_base + 32)
         except struct.error:
             continue
-        index.setdefault((name, type_code, subnet, node, zone_id),
+        index.setdefault((name, type_code, subnet, bus_slot, zone_id),
                          (floor_index, room_index))
     return index
 
@@ -999,12 +1004,12 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
       [type_len u8 + 3 zeros]  [type_code\0]   ← e.g., PLL-MLC\0
       [brand_len u32]           [brand\0]        ← e.g., PHAST\0
       [subnet u32]
-      [node u32]
+      [bus_slot u32]                             ← hub slot, NOT a node address
       [u32 (reserved)]
       [zone_id u32]                              ← channel/zone within device
       ...
 
-    The device name, type code, subnet, and node are extracted. Room is
+    The device name, type code, subnet, and bus slot are extracted. Room is
     inferred from the device name prefix using KNOWN_ROOMS.
 
     For MLC devices (type_code == 'PLL-MLC'), the load_type field is also
