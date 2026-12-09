@@ -172,7 +172,7 @@ Installed device records appear as a large flat list in the PPJ file (around off
 [type_len u8+3zeros u32] [type_code\0]  — e.g. 0x08000000 "PLL-MLC\0"
 [brand_len u32] [brand\0]              — e.g. "PHAST\0"
 [subnet u32]                           — network subnet (1 in example)
-[node u32]                             — device node address
+[bus_slot u32]                         — hub bus slot, NOT a node address
 [reserved u32]                         — always 0
 [zone_id u32]                          — channel/zone within device
 [additional fields...]
@@ -180,18 +180,19 @@ Installed device records appear as a large flat list in the PPJ file (around off
 
 ### PHAST Network Addressing
 
-> **The extracted `node` is a bus slot, not the device's PHAST node address.**
-> See [Slot values are not node addresses](#slot-values-are-not-node-addresses)
+> **The extracted field is a bus slot, not the device's PHAST node address.**
+> It is published as `bus_slot` for exactly that reason. See
+> [Slot values are not node addresses](#slot-values-are-not-node-addresses)
 > below before using this field for anything.
 
 In the example installation, all devices are on **subnet 1**. The values below correspond to physical card slots in the equipment rack (slot × 8):
 
-| Node | Device | Notes |
+| Bus slot | Device | Notes |
 |------|--------|-------|
 | 8    | PLL-MLC Dimmer Card | 96 output channels (zones 57–152+) |
-| 8    | PLK-DMS Keypads | Shared node; keypads addressed by zone |
-| 8    | PLK-IMS Keypads | Shared node |
-| 8    | PLK-SB1 Single Button | Shared node |
+| 8    | PLK-DMS Keypads | Shared slot; keypads addressed by zone |
+| 8    | PLK-IMS Keypads | Shared slot |
+| 8    | PLK-SB1 Single Button | Shared slot |
 | 24   | PLC-RL8 Relay Card | 2 relay cards |
 | 40   | PLB-HUB Hub | |
 | 56   | PLC-IROUT IR Output, PLB-BTC | |
@@ -203,21 +204,23 @@ In the example installation, all devices are on **subnet 1**. The values below c
 
 #### Slot values are not node addresses
 
-The value this parser extracts as `node`, and the table above, describe a
+The value this parser extracts as `bus_slot`, and the table above, describe a
 device's **position on the bus** -- a hub slot. That is not the node address
-the device answers to on the wire, and the two are easy to conflate because the
-extracted field is published under the name `node`.
+the device answers to on the wire. The two were easy to conflate for as long as
+the field was published under the name `node`, and a caveat here did not stop
+that happening twice in the code; the field is named `bus_slot` so that the
+name itself cannot be read as an address.
 
 This was established by comparing an extraction against a capture of the same
-bus, matching devices by name. The overwhelming majority disagreed on
-`(subnet, node)`; the few agreements were coincidental, since every `PLL-MLC`
-is extracted with its shared slot value and some device does answer there.
+bus, matching devices by name. For the overwhelming majority, the extracted
+`(subnet, bus_slot)` did not match the wire's `(subnet, node)`; the few that
+did were coincidences, since every `PLL-MLC` is extracted with its shared slot
+value and some device does answer there.
 Every extracted value is a multiple of 8, which node addresses on a real bus
 are generally not.
 
 Keypads collapse the same way -- the `PLK-DMS`, `PLK-IMS` and `PLK-SB1` entries
-share a slot, which is what the "shared node" annotations in the table above
-are really recording.
+share a slot, which is what the table's "shared slot" annotations record.
 
 Two consequences:
 
@@ -231,9 +234,12 @@ Two consequences:
   its hardware never changed, and two cards sharing one slot can both be
   extracted with that slot's value while answering at unrelated addresses.
 
-The field keeps the name `node` for compatibility with already generated data.
-Renaming it to `slot` would be clearer and is worth doing, but it is a breaking
-change to the output schema and to any overlay carrying it.
+The field was once published as `node` for compatibility with already
+generated data, with the rename noted here as worth doing but breaking. It has
+since been renamed to `bus_slot`: the caveat above had already failed to stop
+two pieces of code from joining on the value as if it were an address, so the
+schema break was the cheaper of the two costs. Regenerate any overlay's
+`devices.json` / `devices_ppj.json` that still carries the old key.
 
 ### Device Type Code Pattern
 
@@ -289,7 +295,7 @@ python3 tools/parse_landmark.py \
   "type":      "MLC Dimmer",
   "type_code": "PLL-MLC",
   "subnet":    1,
-  "node":      8,
+  "bus_slot":  8,
   "zone":      66,
   "room":      "Dining"
 }
