@@ -145,22 +145,10 @@ Each room record within a floor plan:
 [additional metadata...]                — image refs, layout info
 ```
 
-**Room section IDs (example):**
-
-| room_section_id | Room name |
-|----------------|-----------|
-| 0x90 = 144 | Dining |
-| 0x91 = 145 | Garage |
-| 0x92 = 146 | Kitchen |
-| 0x93 = 147 | Living Room |
-| 0x94 = 148 | Office |
-| 0x95 = 149 | Bonus |
-| 0x96 = 150 | Bedroom 3 |
-| 0x97 = 151 | Hobby Room |
-| 0x98 = 152 | Guest Bed |
-| 0x9B = 155 | Bedroom 4 |
-| 0x9C = 156 | Master Bath |
-| 0x9D = 157 | Master Bed |
+**Room section IDs:** sequential from `0x90`, in the order the rooms appear in
+the project file, with occasional gaps where a room was deleted during design.
+The name follows the header as a length-prefixed string, so the IDs never need
+to be mapped to names by hand.
 
 ### Device Configuration Records
 
