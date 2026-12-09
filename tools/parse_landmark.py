@@ -413,7 +413,7 @@ def _ppj_find_section_headers(data: bytes) -> list[tuple[int, int, str]]:
     sorted by file position.
     """
     results: list[tuple[int, int, str]] = []
-    scan_start = 0x08000   # section headers do not appear in the file header
+    scan_start = _PPJ_SECTION_SCAN_START
     scan_end   = len(data) - 16
 
     for dev_type_id, type_code in (
@@ -458,6 +458,78 @@ def _ppj_extract_lo_names(data: bytes, start: int, end: int) -> list[str]:
                 continue
         pos += 1
     return names
+
+
+# A logical object is written as a name followed by the literal type string
+# 'Unknown'.  Finding that marker and reading backwards is what makes a
+# whole-file sweep cheap: one bounded backward read per hit, rather than
+# attempting a string read at every byte.
+_PPJ_LO_TYPE_MARKER = struct.pack('<I', 8) + b'Unknown\x00'
+
+# Neither section headers nor logical objects appear in the file header, and
+# both sweeps start past it.  One constant, so the two cannot drift apart.
+_PPJ_SECTION_SCAN_START = 0x08000
+
+# How a card announces itself as the owner of the load named just before it.
+# These are the objects the positional parser discarded as noise; they are in
+# fact the only statement of ownership the file makes.
+_LO_OWNER_PATTERNS = (
+    ('Relay Controller', 'PLC-RL8'),
+    ('Contact Switch',   'PLC-IN7'),
+)
+
+# Outputs per card.  A logical controller can drive more loads than one card
+# carries, and Landmark fills a card before continuing onto the next of the
+# same kind -- so the capacity is what separates one card's list from the
+# next's.  Named for the hardware: an RL8 has eight relays, an IN7 seven
+# inputs.
+_SUBDEVICE_CAPACITY = {'PLC-RL8': 8, 'PLC-IN7': 7}
+
+
+def _ppj_subdevice_owner_type(name: str) -> str | None:
+    """Return the card type *name* identifies as an owner, or None."""
+    for pattern, type_code in _LO_OWNER_PATTERNS:
+        if pattern in name:
+            return type_code
+    return None
+
+
+def _ppj_extract_owned_loads(data: bytes, start: int, end: int
+                              ) -> list[tuple[str, tuple[str, ...]]]:
+    """Return ``[(load_name, (owner_object_names, ...))]`` in file order.
+
+    Landmark does not store a card's sub-devices inside the card's record.  It
+    stores each load as a logical object and follows it with one object per
+    card that serves it -- a door watched by a contact card and driven by a
+    relay card is followed by both, a load driven only is followed by one, and
+    a name that is not a load at all is followed by neither.
+
+    Reading that link is what replaced guessing ownership from byte ranges.
+    The guess could not express a load on two cards, could not tell a load from
+    an unrelated name sitting in the same range, and silently dropped loads
+    stored past the last section header.
+    """
+    seq: list[tuple[str, list[str]]] = []
+    pos = data.find(_PPJ_LO_TYPE_MARKER, start, end)
+    while pos != -1:
+        name, _ = _ppj_lenstr_ending_at(data, pos)
+        # Some records carry a second type marker, and reading back from it
+        # recovers the type string itself rather than a name.  Left in, that
+        # phantom entered the list as a load called 'Unknown' and, being the
+        # nearest preceding load, captured the owner object belonging to the
+        # real load before it -- costing that load its card and seating
+        # 'Unknown' in its place.
+        if name and len(name) >= 4 and name != 'Unknown':
+            if _ppj_subdevice_owner_type(name) is not None:
+                # An owner object attaches to the load it follows.  With no
+                # preceding load it owns nothing and is dropped, which is the
+                # right reading of a stray marker.
+                if seq:
+                    seq[-1][1].append(name)
+            else:
+                seq.append((name, []))
+        pos = data.find(_PPJ_LO_TYPE_MARKER, pos + 1, end)
+    return [(name, tuple(owners)) for name, owners in seq]
 
 
 def _derive_contact_device_class(name: str) -> str | None:
@@ -566,6 +638,31 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
     if not headers:
         return
 
+    # Ownership is stated across the whole file, not within any one section, so
+    # it is read once here rather than per header.  Each card type gets its
+    # loads in file order; the header loop below hands them out.
+    owned = _ppj_extract_owned_loads(data, _PPJ_SECTION_SCAN_START,
+                                     headers[-1][0])
+    # Grouped by the OWNER, not merely by card type.  A card serves one
+    # controller, so a project with two independent relay controllers must not
+    # have their loads poured into one list -- the first card would swallow the
+    # second controller's loads up to its capacity and the second card would be
+    # left with whatever remained.  Groups keep first-appearance order, which
+    # is the order the cards themselves appear in.
+    owned_groups: dict[str, list[list[str]]] = {tc: [] for tc in _SUBDEVICE_CAPACITY}
+    group_index: dict[tuple[str, str], list[str]] = {}
+    for name, owners in owned:
+        for owner in owners:
+            tc = _ppj_subdevice_owner_type(owner)
+            if tc is None:
+                continue
+            group = group_index.get((tc, owner))
+            if group is None:
+                group = []
+                group_index[(tc, owner)] = group
+                owned_groups[tc].append(group)
+            group.append(name)
+
     # For each section header, find the device record that follows it, then
     # extract logical-object names from the binary section that precedes it.
     #
@@ -577,6 +674,28 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         rec_pos, rec_name, rec_tc = _ppj_find_device_record(data, h_pos, scan=256)
         if rec_pos is None or rec_tc != type_code:
             continue
+
+        # Take this card's share now, before any check that might skip it.
+        # A card absent from *devices* still occupies its place in the order
+        # and still fills up: charging it its capacity is what keeps the
+        # following card's list correct.
+        taken: list[str] | None = None
+        if type_code in _SUBDEVICE_CAPACITY:
+            groups = owned_groups[type_code]
+            while groups and not groups[0]:
+                groups.pop(0)
+            if groups:
+                cap = _SUBDEVICE_CAPACITY[type_code]
+                taken = groups[0][:cap]
+                del groups[0][:cap]
+                # A card draws from one controller only.  When that
+                # controller's loads run out the card stops there, however
+                # much capacity it has left, and the next card starts the
+                # next controller.
+                if not groups[0]:
+                    groups.pop(0)
+            else:
+                taken = []
 
         # Parse subnet + bus slot from the PHAST device record
         brand_end = rec_pos
@@ -598,6 +717,27 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         dev = by_sn.get((subnet, bus_slot, type_code))
         if dev is None:
             continue  # this device is not in the target list
+
+        if taken is not None:
+            # Relay channels and contact inputs come from the ownership link.
+            # The positional scan below is now only the AS16's, whose zone
+            # names carry no owner object and are identified by their own
+            # naming convention instead.
+            if type_code == 'PLC-IN7' and do_contacts:
+                dev['contacts'] = [
+                    {
+                        'index':        idx,
+                        'name':         name,
+                        'device_class': _derive_contact_device_class(name),
+                    }
+                    for idx, name in enumerate(taken, start=1)
+                ]
+            elif type_code == 'PLC-RL8' and do_channels:
+                dev['channels'] = [
+                    {'index': idx, 'name': name}
+                    for idx, name in enumerate(taken, start=1)
+                ]
+            continue
 
         # Determine the scan range for logical objects preceding this header.
         #

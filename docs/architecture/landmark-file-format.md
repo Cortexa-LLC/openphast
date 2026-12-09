@@ -241,6 +241,80 @@ two pieces of code from joining on the value as if it were an address, so the
 schema break was the cheaper of the two costs. Regenerate any overlay's
 `devices.json` / `devices_ppj.json` that still carries the old key.
 
+### Logical Objects and Card Ownership
+
+A card's sub-devices — an IN7's contact inputs, an RL8's relay channels — are
+**not** stored inside the card's own record. Landmark stores each *load* as a
+logical object, and writes after it one object per card that serves that load:
+
+```
+[lenstr load_name] [lenstr "Unknown"] [24 bytes]      <- the load
+[lenstr owner_name] [lenstr "Unknown"] [24 bytes]     <- a card that serves it
+[lenstr owner_name] [lenstr "Unknown"] [24 bytes]     <- ...and another
+```
+
+The owner object's name identifies the card *kind* by substring:
+`"... Relay Controller"` for an RL8, `"... Contact Switch"` for an IN7. A load
+both sensed and driven carries two owner objects; a load only driven carries
+one; a name with no owner object is not a sub-device of any card.
+
+**This link is the only statement of ownership the file makes.** Recovering it
+from byte ranges instead — giving a card whichever names sit between the
+previous card's record and its own section header — fails in three directions
+at once, and each failure produces a plausible-looking list:
+
+- a load on two cards cannot be expressed, so one card is handed the other's
+  entire list, including loads it does not sense;
+- unrelated names falling inside a card's byte range are adopted as its
+  sub-devices;
+- loads stored past the last section header are dropped, because no range
+  covers them.
+
+#### Capacity and spill
+
+One logical controller can drive more loads than a single card has outputs.
+Landmark fills a card, then continues onto the next card of the same kind, so
+capacity is what separates one card's list from the next's: **8 outputs per
+RL8, 7 inputs per IN7.** A card draws from one controller only — when that
+controller's loads run out the card stops there, however much capacity remains,
+and the next card begins the next controller's loads.
+
+#### Repeated type markers
+
+Some records carry a second `"Unknown"` marker. Reading backwards from it
+recovers the type string rather than a name, so a sweep that keys on the marker
+must discard a recovered name of `"Unknown"`. Left in, it enters the list as a
+load of that name and — being the nearest preceding load — captures the owner
+object belonging to the real load in front of it, costing that load its card.
+
+#### Audio zones are different
+
+AS16 zone names carry **no** owner object. They are identified by Landmark's
+naming convention instead (`"<Room> audio zone"`), which is why the zone lookup
+keeps its own section-scoring rule rather than using the ownership link.
+
+### Commissioning Table
+
+A fixed-stride table lists every commissioned device's **neuron ID** (the
+6-byte LonWorks identifier). Records are **17 bytes**, packed back to back:
+
+```
+offset  size  field
+  0      6    neuron ID
+  6      1    subnet-like byte
+  8      2    sequential object id
+ 12      1    device type id (matches the IDs above)
+```
+
+The table is a useful cross-check on wire-derived data, since it ties a neuron
+ID to a device type independently of any name.
+
+**The runtime node address is not in the `.ppj`.** It appears neither in this
+table nor at any consistent offset elsewhere in the file, which is consistent
+with the node being assigned when the project is downloaded to the controller
+rather than stored in the design file. See *PHAST Network Addressing* above for
+why the address-like field in a device record is a bus slot, not a node.
+
 ### Device Type Code Pattern
 
 All installed device type codes follow the pattern `PL{bus}-{type}`:
