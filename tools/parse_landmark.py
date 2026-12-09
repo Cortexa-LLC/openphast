@@ -93,47 +93,6 @@ DEVICE_TYPE_NAMES = {
 # Generic room-name lexicon used for prefix matching (longest-first).
 # Site-specific room names are merged in from the project overlay:
 # $PANJA_PROJECT_DIR/rooms.json  →  {"rooms": [...], "buttons": [...]}
-KNOWN_ROOMS = [
-    'Breakfast Nook', 'Back Yard', 'Equipment Room',
-    'Front Yard', 'Guest Bed', 'Living Room', 'Master Bath', 'Master Bed',
-    'Family Room', 'Front Patio', 'Guest Bath', 'Master Closet',
-    'Mud Room', 'Powder Room', 'Laundry Room',
-    'Dining', 'Garage', 'Kitchen', 'Office', 'Bonus',
-    'Main', 'Exterior', 'Entry', 'Media', 'Kids',
-    # Additional prefixes inferred from names like "Living Fire Place"
-    'Living', 'Family', 'Master',
-]
-
-def _load_project_rooms() -> None:
-    """Merge site-specific room/button names from the project overlay.
-
-    Optional enrichment, so an unresolved overlay is not fatal here — but it is
-    reported, because silently parsing with only the generic lexicon produced
-    confusingly generic output before.
-    """
-    proj = project_dir()
-    if proj is None:
-        print(
-            'NOTE: no project overlay resolved; using generic room/button names only.\n'
-            '      Select one with: python3 tools/use_project.py <name>',
-            file=sys.stderr,
-        )
-        return
-    rooms_file = proj / 'rooms.json'
-    if not rooms_file.exists():
-        return
-    data = json.loads(rooms_file.read_text(encoding='utf-8'))
-    for room in data.get('rooms', []):
-        if room not in KNOWN_ROOMS:
-            KNOWN_ROOMS.append(room)
-    KNOWN_ROOMS.sort(key=len, reverse=True)
-    KNOWN_BUTTON_NAMES.update(data.get('buttons', []))
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# PPD PARSER — Device Type Catalog
-# ──────────────────────────────────────────────────────────────────────────────
-
 def read_lenstr(data: bytes, offset: int) -> tuple[str, int]:
     """Read a length-prefixed, null-terminated string.
     
@@ -261,22 +220,6 @@ def parse_ppd_device_types(data: bytes) -> list[dict]:
 # ──────────────────────────────────────────────────────────────────────────────
 # PPJ PARSER — Installed Device Instances
 # ──────────────────────────────────────────────────────────────────────────────
-
-def guess_room(device_name: str, known_rooms: list[str] = KNOWN_ROOMS) -> str | None:
-    """Infer room from device name prefix (longest match first)."""
-    name_lower = device_name.lower()
-    for room in sorted(known_rooms, key=len, reverse=True):
-        if name_lower.startswith(room.lower()):
-            return room
-    return None
-
-
-_MLC_LOAD_TYPE_NAMES: dict[int, str] = {
-    6: 'dimmer',    # Incandescent dimmer
-    7: 'switch',    # Switch (relay-like, full on/off only)
-    8: 'mlv_elv',   # Magnetic/Electronic Low Voltage
-}
-
 
 def _build_mlc_load_type_index(data: bytes) -> dict[bytes, str]:
     """Scan the PPJ binary for MLC config blocks and extract load_type values.
@@ -1244,7 +1187,6 @@ def enrich_ppj_locations(devices: list[dict], data: bytes) -> list[str]:
         # Keep whatever the name-based guess produced, but under its own key:
         # it is evidence, not an answer, and must never stand in silently for
         # an assignment the project did not make.
-        device["room_guess"] = device.get("room")
         device["floor"] = (floors[floor_index - 1]
                            if floor_index and 1 <= floor_index <= len(floors)
                            else None)
@@ -1266,8 +1208,9 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
       [zone_id u32]                              ← channel/zone within device
       ...
 
-    The device name, type code, subnet, and bus slot are extracted. Room is
-    inferred from the device name prefix using KNOWN_ROOMS.
+    The device name, type code, subnet, and bus slot are extracted. Room and
+    floor are left unset here and filled in by enrich_ppj_locations, which
+    reads the project's own record of where each device lives.
 
     For MLC devices (type_code == 'PLL-MLC'), the load_type field is also
     extracted from the config block (second name occurrence in the binary):
@@ -1305,7 +1248,7 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
             continue
         seen.add(key)
 
-        room = guess_room(name)
+        room = None
 
         entry: dict = {
             'name':      name,
@@ -1359,8 +1302,34 @@ KNOWN_BUTTON_NAMES: set[str] = {
     'PREV DISC', 'NEXT DISC', 'TRACK FWD', 'TRACK REV',
 }
 
-# Merge site-specific rooms/buttons from the project overlay (if configured).
-_load_project_rooms()
+def _load_project_buttons() -> None:
+    """Merge site-specific button names from the project overlay.
+
+    rooms.json carries two lexicons. The room half fed the name-based room
+    guess and retired with it; the button half is still the only source of
+    site-specific keypad button names, so it is loaded on its own here.
+
+    Optional enrichment, so an unresolved overlay is not fatal -- but it is
+    reported, because parsing with only the generic lexicon produced
+    confusingly generic output before.
+    """
+    proj = project_dir()
+    if proj is None:
+        print(
+            'NOTE: no project overlay resolved; using generic button names only.\n'
+            '      Select one with: python3 tools/use_project.py <name>',
+            file=sys.stderr,
+        )
+        return
+    rooms_file = proj / 'rooms.json'
+    if not rooms_file.exists():
+        return
+    data = json.loads(rooms_file.read_text(encoding='utf-8'))
+    KNOWN_BUTTON_NAMES.update(data.get('buttons', []))
+
+
+_load_project_buttons()
+
 
 # Scene zone semantic definitions — derived from binary analysis
 # Light levels are inferred from button press/hold semantics
@@ -1633,8 +1602,7 @@ def main():
             for tc, count in sorted(by_type.items()):
                 print(f"       {tc:12} × {count}", file=sys.stderr)
 
-            # Floor and room come from the project's own records; the
-            # name-based guess is kept alongside as 'room_guess'.
+            # Floor and room come from the project's own records.
             floors_found = enrich_ppj_locations(devices, data)
             located = sum(1 for d in devices if d.get('room'))
             print(f"[PPJ] Locations: {len(floors_found)} floors, "

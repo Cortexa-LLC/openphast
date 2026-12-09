@@ -178,17 +178,22 @@ class TestDeviceLocations:
         assert d["room"] is None
 
 
-class TestTheGuessIsKeptButDemoted:
+class TestTheRecordWinsOutright:
 
-    def test_the_name_based_guess_is_preserved_under_its_own_key(self):
-        """The guess is evidence, not an answer -- keep it, don't act on it."""
+    def test_a_device_the_file_does_not_place_is_left_unplaced(self):
+        """There is no second source to fall back to, and that is the point.
+
+        This replaces a test that pinned the name-based guess being kept
+        alongside the record under 'room_guess'. The guess is retired: a
+        device the project file places in no room now has no room, rather
+        than one inferred from what its name happens to contain.
+        """
         data = _build_ppj()
         devices = P.parse_ppj_devices(data)
-        for device in devices:
-            device["room"] = "Guessed Room"
         P.enrich_ppj_locations(devices, data)
         by_name = {d["name"]: d for d in devices}
-        assert by_name["Orphan Light"]["room_guess"] == "Guessed Room"
+        assert by_name["Orphan Light"]["room"] is None
+        assert "room_guess" not in by_name["Orphan Light"]
         assert by_name["Yankee Lamp"]["room"] == "Xray"
 
 
