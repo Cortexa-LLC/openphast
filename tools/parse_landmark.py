@@ -746,6 +746,243 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
             dev['channels'] = channels
 
 
+# ---------------------------------------------------------------------------
+# Floor and room assignment
+#
+# Landmark records where every device lives; it does not have to be inferred
+# from the device's name.  Three structures carry it:
+#
+#   floor   a name immediately followed by its floorplan '.bmp' path.  Floors
+#           are numbered by file order, 1-based.
+#   room    three u32 fields -- room index, floor index, tag -- immediately
+#           preceding the room's name.
+#   device  its floor index and room index, 32 and 36 bytes past the end of
+#           the 'PHAST' brand string that follows its type code.
+#
+# 'tag' is the one field here that invites a wrong reading.  It is 2 for some
+# rooms and 0 for others, and treating "tag == 2" as the room marker returns a
+# strict subset of the rooms with no error -- on a real project, only those
+# rooms that have an audio zone.  Every device in the rest then resolves to no
+# room, which reads as a device-side bug and is not one.  Rooms are the
+# records tagged 0 or 2; the decoys are rejected on the other three fields
+# instead.
+# ---------------------------------------------------------------------------
+
+_PPJ_ROOM_TAGS = (0, 2)
+_PPJ_MAX_ROOM_INDEX = 40
+# A room name starts with a letter.  This is what rejects the punctuation
+# fragments ('(', ',') that otherwise satisfy every numeric field.
+_PPJ_ROOM_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 &'./-]*$")
+
+# A device record: printable name, then a 1-byte type length, then the type code.
+_PPJ_DEVICE_RE = re.compile(
+    rb'([\x20-\x7e]{3,60})\x00'      # device name (ASCII printable)
+    rb'([\x01-\x1f])\x00\x00\x00'    # type_len (1 byte) + 3 pad zeros
+    rb'(PL[A-Z]-[A-Z0-9]+)\x00'      # device type code
+)
+
+
+def _ppj_read_lenstr_bounded(data: bytes, pos: int, max_len: int = 200):
+    """Read a length-prefixed ASCII string at *pos*, capped at *max_len*.
+
+    Returns ``(text, end)``, or ``(None, None)`` if *pos* does not begin one.
+
+    Deliberately a separate function from ``_ppj_read_lenstr`` above, not a
+    duplicate of it.  The floor and room scans behind this reader walk the
+    file byte by byte hunting for a record, so they need a caller-set length
+    cap (a floor name and a room name have very different plausible lengths)
+    and a strict null-terminator check to hold the false-positive rate down.
+    ``_ppj_read_lenstr`` is driven from known record offsets instead and keeps
+    its wider 2..512 range.  The two must not be collapsed under one name:
+    that rebinds the module global and silently re-points every
+    device-record caller at whichever definition the module loaded last.
+    """
+    if pos < 0 or pos + 4 > len(data):
+        return None, None
+    length = struct.unpack_from("<I", data, pos)[0]
+    if not (1 <= length <= max_len) or pos + 4 + length > len(data):
+        return None, None
+    raw = data[pos + 4: pos + 4 + length]
+    if not raw.endswith(b"\x00") or not all(0x20 <= c < 0x7f for c in raw[:-1]):
+        return None, None
+    return raw[:-1].decode("ascii"), pos + 4 + length
+
+
+def _ppj_lenstr_ending_at(data: bytes, end: int, max_len: int = 200):
+    """Find the length-prefixed string whose record ends exactly at *end*.
+
+    Returns ``(text, start)`` or ``(None, None)``.  Searching backwards from a
+    known end is what lets a record be found from a marker in its middle.
+    """
+    # Cost: the window is bounded by max_len and does not widen with the
+    # input, so one call is constant-bounded regardless of file size and a
+    # caller running it once per hit is linear in hits, never quadratic in
+    # file length.  This is why no file-size ceiling is stated: there is no
+    # size at which the scan's behaviour changes.
+    # Nearest start wins: the scan returns the first candidate that resolves
+    # to *end*, which is the shortest lenstr ending there.  That is deliberate
+    # -- .ppj records are packed back to back, so the nearest valid start is
+    # the record that actually precedes *end* -- but it does mean a longer
+    # start that also resolves is never considered.
+    # end - 6 is the shortest record worth trying: 4 length bytes, one
+    # character, one terminator.  Starting at end - 5 only ever offers a
+    # zero-length string, which is never a name this looks for.
+    for start in range(end - 6, max(0, end - max_len - 8) - 1, -1):
+        text, stop = _ppj_read_lenstr_bounded(data, start, max_len)
+        if text is not None and stop == end:
+            return text, start
+    return None, None
+
+
+def parse_ppj_floors(data: bytes) -> list[str]:
+    """Return the project's floor names, in file order.
+
+    A floor's index is its 1-based position in this list, which is what device
+    and room records refer to.
+    """
+    # Cost: one regex pass for the floorplan hits, plus a bounded backward
+    # scan per hit.  Hits are floorplan records, so this is linear in file
+    # length.
+    floors: list[str] = []
+    for m in re.finditer(rb"\.[bB][mM][pP]\x00", data):
+        path, path_start = _ppj_lenstr_ending_at(data, m.end(), 140)
+        if path is None:
+            continue
+        name, _ = _ppj_lenstr_ending_at(data, path_start, 60)
+        if name and not name.lower().endswith(".bmp") and name not in floors:
+            floors.append(name)
+    return floors
+
+
+def _ppj_is_room_name(text: str) -> bool:
+    return text == text.strip() and bool(_PPJ_ROOM_NAME_RE.match(text))
+
+
+def parse_ppj_rooms(data: bytes, floor_count: int) -> dict[tuple[int, int], str]:
+    """Map ``(floor_index, room_index)`` to a room name.
+
+    A record qualifies when its tag is 0 or 2, its floor index names a real
+    floor, its room index is in range, and its name reads as a room name.  The
+    first record for a given key wins; later repeats of a room's name are menu
+    labels and navigation entries, not further rooms.
+    """
+    # Cost: a single forward pass doing constant work per position -- a match
+    # advances past the record it read, a non-match advances one byte, so no
+    # byte is examined twice.  Linear in file length and independent of how
+    # many rooms or devices the project holds.
+    rooms: dict[tuple[int, int], str] = {}
+    pos = 12
+    limit = len(data) - 8
+    while pos < limit:
+        text, end = _ppj_read_lenstr_bounded(data, pos, 40)
+        if text is None:
+            pos += 1
+            continue
+        room_index, floor_index, tag = struct.unpack_from("<III", data, pos - 12)
+        if (tag in _PPJ_ROOM_TAGS
+                and 1 <= floor_index <= floor_count
+                and 1 <= room_index <= _PPJ_MAX_ROOM_INDEX
+                and _ppj_is_room_name(text)):
+            rooms.setdefault((floor_index, room_index), text)
+        pos = end
+    return rooms
+
+
+def _ppj_device_header(data: bytes, pos: int
+                       ) -> tuple[int, int, int, int] | None:
+    """Read the address fields of the device record whose brand begins at *pos*.
+
+    *pos* is the end of a ``_PPJ_DEVICE_RE`` match, i.e. the brand string's
+    length prefix.  Returns ``(subnet, node, zone_id, addr_base)``, or ``None``
+    if the record fails the brand-length or address sanity checks.
+
+    Shared by ``parse_ppj_devices`` and ``_build_ppj_location_index`` for the
+    same reason those two share ``_PPJ_DEVICE_RE``: both scans must agree on
+    which matches count as devices.  With these bounds written twice, widening
+    one of them -- a future installation needing a subnet above 15, say --
+    silently desynchronises the device list from the location index, and
+    devices start getting another record's room or no room at all.  One
+    definition is what makes that divergence impossible.
+    """
+    try:
+        brand_len = struct.unpack_from('<I', data, pos)[0]
+        if not (0 < brand_len < 20):
+            return None
+        addr_base = pos + 4 + brand_len
+        subnet  = struct.unpack_from('<I', data, addr_base)[0]
+        node    = struct.unpack_from('<I', data, addr_base + 4)[0]
+        zone_id = struct.unpack_from('<I', data, addr_base + 12)[0]
+    except struct.error:
+        return None
+    # Sanity filter: subnet 0–15, node 0–2000
+    if not (0 <= subnet <= 15 and 0 <= node <= 2000):
+        return None
+    return subnet, node, zone_id, addr_base
+
+
+def _build_ppj_location_index(data: bytes) -> dict[tuple, tuple[int, int]]:
+    """Map a device's identity to its ``(floor_index, room_index)``.
+
+    This deliberately walks the *same* record pattern as ``parse_ppj_devices``
+    rather than scanning for the 'PHAST' brand directly.  A bare brand scan
+    matches many more places than there are devices -- the
+    literal appears in records that are not device records -- and the surplus
+    hits read their floor and room fields from bytes that mean something else,
+    silently handing devices another room's assignment.  Keying off the device
+    pattern keeps this index one-to-one with the parsed device list.
+
+    The key is the same device identity ``parse_ppj_devices`` dedupes on,
+    zone/channel included.  Dropping zone would let two records that share a
+    name, type and address but differ by channel collide here, handing the
+    second channel the first one's room.
+    """
+    index: dict[tuple, tuple[int, int]] = {}
+    for m in _PPJ_DEVICE_RE.finditer(data):
+        name      = m.group(1).decode('latin-1')
+        type_code = m.group(3).decode('latin-1')
+        header = _ppj_device_header(data, m.end())
+        if header is None:
+            continue
+        subnet, node, zone_id, addr_base = header
+        try:
+            floor_index, room_index = struct.unpack_from('<II', data, addr_base + 32)
+        except struct.error:
+            continue
+        index.setdefault((name, type_code, subnet, node, zone_id),
+                         (floor_index, room_index))
+    return index
+
+
+def enrich_ppj_locations(devices: list[dict], data: bytes) -> list[str]:
+    """Set each device's ``floor`` and ``room`` from the project's own records.
+
+    Both are set to ``None`` when the record does not resolve, overwriting any
+    name-derived guess rather than leaving a stale one in place: a guess that
+    silently stands in for the real assignment is the failure this replaces.
+
+    Returns the floor names it resolved, so a caller that wants to report on
+    them need not re-scan the whole file for what was just computed here.
+    """
+    floors = parse_ppj_floors(data)
+    rooms = parse_ppj_rooms(data, len(floors))
+    index = _build_ppj_location_index(data)
+
+    for device in devices:
+        key = (device.get("name"), device.get("type_code"),
+               device.get("subnet"), device.get("node"), device.get("zone"))
+        floor_index, room_index = index.get(key, (None, None))
+        # Keep whatever the name-based guess produced, but under its own key:
+        # it is evidence, not an answer, and must never stand in silently for
+        # an assignment the project did not make.
+        device["room_guess"] = device.get("room")
+        device["floor"] = (floors[floor_index - 1]
+                           if floor_index and 1 <= floor_index <= len(floors)
+                           else None)
+        device["room"] = rooms.get((floor_index, room_index))
+
+    return floors
+
+
 def parse_ppj_devices(data: bytes) -> list[dict]:
     """Extract installed devices from a PPJ project file.
 
@@ -777,37 +1014,21 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
     devices = []
     seen: set[tuple] = set()
 
-    # Match: printable-name \0 type_len_byte \0\0\0 PL?-???...\0
-    pattern = re.compile(
-        rb'([\x20-\x7e]{3,60})\x00'      # device name (ASCII printable)
-        rb'([\x01-\x1f])\x00\x00\x00'    # type_len (1 byte) + 3 pad zeros
-        rb'(PL[A-Z]-[A-Z0-9]+)\x00'      # device type code
-    )
-
-    for m in pattern.finditer(data):
+    # The device-record pattern lives in _PPJ_DEVICE_RE, shared with
+    # _build_ppj_location_index: both scans must walk the exact same
+    # records.  A second copy of the pattern here could drift from its
+    # sibling and hand a device the floor and room of another one.
+    for m in _PPJ_DEVICE_RE.finditer(data):
         name      = m.group(1).decode('latin-1')
         type_code = m.group(3).decode('latin-1')
-        pos       = m.end()
 
-        # Read brand string
-        try:
-            brand_len = struct.unpack_from('<I', data, pos)[0]
-            if not (0 < brand_len < 20):
-                continue
-            brand = data[pos + 4: pos + 4 + brand_len - 1].decode('latin-1', errors='ignore')
-
-            addr_base = pos + 4 + brand_len
-            subnet  = struct.unpack_from('<I', data, addr_base)[0]
-            node    = struct.unpack_from('<I', data, addr_base + 4)[0]
-            _zero   = struct.unpack_from('<I', data, addr_base + 8)[0]
-            zone_id = struct.unpack_from('<I', data, addr_base + 12)[0]
-
-        except struct.error:
+        # Brand length, address fields and their sanity bounds live in
+        # _ppj_device_header, shared with _build_ppj_location_index so both
+        # scans accept exactly the same records.
+        header = _ppj_device_header(data, m.end())
+        if header is None:
             continue
-
-        # Sanity filter: subnet 0–15, node 0–2000
-        if not (0 <= subnet <= 15 and 0 <= node <= 2000):
-            continue
+        subnet, node, zone_id, _addr_base = header
 
         key = (name, type_code, subnet, node, zone_id)
         if key in seen:
@@ -1142,6 +1363,14 @@ def main():
             by_type = Counter(d['type_code'] for d in devices)
             for tc, count in sorted(by_type.items()):
                 print(f"       {tc:12} × {count}", file=sys.stderr)
+
+            # Floor and room come from the project's own records; the
+            # name-based guess is kept alongside as 'room_guess'.
+            floors_found = enrich_ppj_locations(devices, data)
+            located = sum(1 for d in devices if d.get('room'))
+            print(f"[PPJ] Locations: {len(floors_found)} floors, "
+                  f"{located}/{len(devices)} devices placed in a room",
+                  file=sys.stderr)
 
             # Sub-device enrichment (--contacts, --zones, --channels)
             do_contacts = args.contacts
