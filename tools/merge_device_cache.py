@@ -97,9 +97,21 @@ def build_cache(
         # Joined by NAME, as load_type already is. The project file's address
         # field is a bus slot and not a node, so joining these two sources on
         # an address is unsound; see the bus_slot tests.
-        ppj_full_entry = ppj_full_name_lookup.get(name.strip().lower())
-        area: str | None = (ppj_full_entry or {}).get("room") or None
-        floor: str | None = (ppj_full_entry or {}).get("floor") or None
+        #
+        # Read from BOTH project inputs, enriched first. The parser sets room
+        # and floor in its default path, so the mandatory devices.json already
+        # carries them, and the optional devices_ppj.json is that same output
+        # plus contacts/zones/channels. Resolving only from the optional file
+        # would leave every device unplaced for anyone running the documented
+        # default workflow -- parse_landmark.py with no sub-device flags, then
+        # this script -- which is the one thing this join exists to do.
+        ppj_key = name.strip().lower()
+        ppj_entry = ppj_name_lookup.get(ppj_key) or {}
+        ppj_full_entry = ppj_full_name_lookup.get(ppj_key) or {}
+        area: str | None = (ppj_full_entry.get("room")
+                            or ppj_entry.get("room") or None)
+        floor: str | None = (ppj_full_entry.get("floor")
+                             or ppj_entry.get("floor") or None)
 
         if not area:
             # No invented fallback. A device the file places in no room --
@@ -126,8 +138,7 @@ def build_cache(
         # Propagate load_type from PPJ for MLC devices.
         # Only MLC devices have the load_type field in the PPJ data;
         # non-MLC devices will not have it and it is intentionally omitted.
-        ppj_entry = ppj_name_lookup.get(name.strip().lower())
-        if ppj_entry and "load_type" in ppj_entry:
+        if "load_type" in ppj_entry:
             entry["load_type"] = ppj_entry["load_type"]
 
         cache.append(entry)
@@ -259,6 +270,11 @@ def build_cache(
             room = dev.get("room", "")
             if room:
                 entry["area"] = room
+            floor = dev.get("floor", "")
+            if floor:
+                # Recorded for reference, as in phase 1: Home Assistant has no
+                # suggested_floor, so the integration does not consume it.
+                entry["floor"] = floor
             entry.update(sub_data)
             if (subnet, slot) in wire_nodes:
                 collisions.append((dev["name"], subnet, slot, "wire"))

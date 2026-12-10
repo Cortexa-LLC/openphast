@@ -86,3 +86,91 @@ class TestTheGuessingIsGone:
         import parse_landmark as P
         import inspect
         assert "room_guess" not in inspect.getsource(P)
+
+
+class TestTheDefaultWorkflowPlacesDevices:
+    """The documented two-command workflow must place devices on its own.
+
+    ``parse_landmark.py <file>.ppj -o devices.json`` -- no sub-device flags --
+    then ``merge_device_cache.py``. The parser sets room and floor in that
+    default path, so devices.json carries them; devices_ppj.json is the
+    optional extra that adds contacts/zones/channels. Resolving the area from
+    the optional file alone left every device unplaced for exactly this
+    workflow, which is the one these tests pin.
+    """
+
+    _NEURON = {"devices": [
+        {"name": "Whiskey Cans", "subnet": 1, "node": 7,
+         "neuron_id": "0100000000D1", "fw_version": "3.12"},
+    ]}
+    _PPJ = {"devices": [
+        {"name": "Whiskey Cans", "type_code": "PLL-MLC",
+         "room": "Tango", "floor": "Victor"},
+    ]}
+
+    def test_the_area_resolves_without_the_enriched_file(self):
+        """The third argument is not passed at all, as main() does not when
+        devices_ppj.json is absent."""
+        cache, unmapped = M.build_cache(self._NEURON, self._PPJ)
+        assert cache[0]["area"] == "Tango"
+        assert unmapped == []
+
+    def test_the_floor_resolves_without_the_enriched_file(self):
+        cache, _ = M.build_cache(self._NEURON, self._PPJ)
+        assert cache[0]["floor"] == "Victor"
+
+    def test_an_explicitly_absent_enriched_file_is_the_same(self):
+        """main() passes ppj_full_data=None rather than omitting it."""
+        cache, unmapped = M.build_cache(self._NEURON, self._PPJ, None)
+        assert cache[0]["area"] == "Tango"
+        assert cache[0]["floor"] == "Victor"
+        assert unmapped == []
+
+    def test_the_enriched_file_takes_precedence_where_both_place_it(self):
+        """Both files come from one project file, so they normally agree. If
+        they ever disagree, the enriched one is the later extraction."""
+        cache, _ = M.build_cache(self._NEURON, self._PPJ, {"devices": [
+            {"name": "Whiskey Cans", "type_code": "PLL-MLC",
+             "room": "Xray", "floor": "Yankee"},
+        ]})
+        assert cache[0]["area"] == "Xray"
+        assert cache[0]["floor"] == "Yankee"
+
+    def test_the_mandatory_file_fills_a_gap_in_the_enriched_one(self):
+        """A device the enriched file does not place is still placed by the
+        mandatory one, rather than falling through to unmapped."""
+        cache, unmapped = M.build_cache(self._NEURON, self._PPJ, {"devices": [
+            {"name": "Whiskey Cans", "type_code": "PLL-MLC"},
+        ]})
+        assert cache[0]["area"] == "Tango"
+        assert cache[0]["floor"] == "Victor"
+        assert unmapped == []
+
+
+class TestPhastOnlyDevicesCarryTheirFloor:
+    """Phase 2 recorded the room but dropped the floor, so a module's
+    location was half-reported compared with a phase-1 device's."""
+
+    def test_a_phast_only_module_carries_room_and_floor(self):
+        cache, _ = M.build_cache(
+            {"devices": []},
+            {"devices": []},
+            {"devices": [
+                {"name": "Zulu Relay", "type_code": "PLC-RL8",
+                 "subnet": 2, "bus_slot": 4,
+                 "room": "Tango", "floor": "Victor"},
+            ]})
+        by_name = {e["name"]: e for e in cache}
+        assert by_name["Zulu Relay"]["area"] == "Tango"
+        assert by_name["Zulu Relay"]["floor"] == "Victor"
+
+    def test_a_phast_only_module_with_no_floor_omits_the_key(self):
+        cache, _ = M.build_cache(
+            {"devices": []},
+            {"devices": []},
+            {"devices": [
+                {"name": "Zulu Relay", "type_code": "PLC-RL8",
+                 "subnet": 2, "bus_slot": 4, "room": "Tango"},
+            ]})
+        by_name = {e["name"]: e for e in cache}
+        assert "floor" not in by_name["Zulu Relay"]

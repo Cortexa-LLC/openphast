@@ -1169,8 +1169,8 @@ def _build_ppj_location_index(data: bytes) -> dict[tuple, tuple[int, int]]:
 def enrich_ppj_locations(devices: list[dict], data: bytes) -> list[str]:
     """Set each device's ``floor`` and ``room`` from the project's own records.
 
-    Both are set to ``None`` when the record does not resolve, overwriting any
-    name-derived guess rather than leaving a stale one in place: a guess that
+    Both are set to ``None`` when the record does not resolve, leaving the
+    device unplaced rather than inventing a location for it: a value that
     silently stands in for the real assignment is the failure this replaces.
 
     Returns the floor names it resolved, so a caller that wants to report on
@@ -1184,9 +1184,9 @@ def enrich_ppj_locations(devices: list[dict], data: bytes) -> list[str]:
         key = (device.get("name"), device.get("type_code"),
                device.get("subnet"), device.get("bus_slot"), device.get("zone"))
         floor_index, room_index = index.get(key, (None, None))
-        # Keep whatever the name-based guess produced, but under its own key:
-        # it is evidence, not an answer, and must never stand in silently for
-        # an assignment the project did not make.
+        # An unresolved record writes None, so a device the project places
+        # nowhere stays placed nowhere. Nothing stands in for an assignment
+        # the project did not make.
         device["floor"] = (floors[floor_index - 1]
                            if floor_index and 1 <= floor_index <= len(floors)
                            else None)
