@@ -26,7 +26,11 @@ from .const import (
     MSG_TYPE_SUBSCRIBE,
     RECONNECT_INTERVAL_MAX,
     RECONNECT_INTERVAL_MIN,
+    RELAY_DEVICE_TYPES,
+    RL_FUNCTION_GET_STATE,
+    RL_FUNCTION_SET_STATE,
 )
+from .relay_state import RelayStateTracker, with_channel
 from .device_names import lookup_by_node
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,6 +42,12 @@ EventCallback = Callable[[dict[str, Any]], None]
 # Discovery callback receives a synthetic announce-like dict:
 #   {"type": "announce", "device_type": int, "subnet": int, "node_id": int}
 DiscoveryCallback = Callable[[dict[str, Any]], None]
+
+# How long to wait for a relay card to answer a state query, and how often
+# to look while waiting.  A card that has never reported its bit-field
+# cannot be written to safely, so the query is worth a short wait.
+RELAY_STATE_QUERY_TIMEOUT = 1.0
+RELAY_STATE_QUERY_POLL = 0.05
 
 
 class PanjaBridgeCoordinator:
@@ -86,6 +96,18 @@ class PanjaBridgeCoordinator:
         self._reconnect_delay: float = RECONNECT_INTERVAL_MIN
         self._connected = False
         self._stopping = False
+        # Relay cards state their whole bit-field in every report, so the
+        # last one seen is what a read-modify-write must build on.
+        self._relay_state = RelayStateTracker()
+        # One lock per relay card, so two channel changes on the same card
+        # cannot interleave their read and their write.  Never pruned: one
+        # lock per card ever written is bounded by the size of the
+        # installation, and dropping a lock a caller might be waiting on
+        # would cost more than it saves.
+        self._relay_locks: dict[DeviceKey, asyncio.Lock] = {}
+        # Cards already asked for their field, so entities sharing a card
+        # do not each send the same query.
+        self._relay_queried: set[DeviceKey] = set()
 
     # ------------------------------------------------------------------
     # Public API – lifecycle
@@ -164,17 +186,20 @@ class PanjaBridgeCoordinator:
         node_id: int,
         function_code: int,
         data: list[int],
-    ) -> None:
+    ) -> bool:
         """Send a command JSON message to the daemon.
 
-        No-op when readonly mode is enabled in the config entry options.
+        Returns True only if the bytes reached the socket.  No-op returning
+        False when readonly mode is enabled in the config entry options, or
+        when the link to the daemon is down -- a caller that records what it
+        commanded must not record a command the hardware never saw.
         """
         if self._entry.options.get(CONF_READONLY, False):
             _LOGGER.debug(
                 "readonly mode: suppressed command device_type=%d node_id=%d fn=0x%02x",
                 device_type, node_id, function_code,
             )
-            return
+            return False
         msg = {
             "type": "command",
             "device_type": device_type,
@@ -182,7 +207,7 @@ class PanjaBridgeCoordinator:
             "function": function_code,
             "data": data,
         }
-        await self._async_send(msg)
+        return await self._async_send(msg)
 
     async def async_send_reset_device(self, subnet: int, node_id: int) -> None:
         """Send a reset_device command to the daemon for the given subnet/node.
@@ -213,6 +238,120 @@ class PanjaBridgeCoordinator:
         """
         return self._link_states.get((device_type, subnet, node_id), LINK_STATE_UNKNOWN)
 
+    def relay_bits(self, device_type: int, node_id: int) -> int:
+        """Return a relay card's last-known bit-field, or 0 if never reported.
+
+        Callers changing one channel must start from this and flip a single
+        bit: the wire byte is absolute, so anything it omits is switched off.
+        """
+        return self._relay_state.relay_bits_for(device_type, node_id)
+
+    async def async_relay_bits(self, device_type: int, node_id: int) -> int:
+        """Return a relay card's bit-field, querying the card if unknown.
+
+        :meth:`relay_bits` answers 0 for a card that has never reported, and
+        0 is not a safe base for a read-modify-write: Set Relays is absolute,
+        so building a command on 0 switches off every other load on the card.
+        A card with no entity of its own -- a cover's card need not have a
+        switch entity -- may never have reported, so ask it and wait briefly
+        for the answer.
+
+        Falls back to 0 with a warning if the card stays silent: refusing to
+        operate a garage door outright is the worse failure, but it should
+        not happen quietly.
+        """
+        if self._relay_state.known(device_type, node_id):
+            return self._relay_state.relay_bits_for(device_type, node_id)
+
+        if self._entry.options.get(CONF_READONLY, False):
+            # Readonly mode drops every outgoing message, this query
+            # included, so no answer can arrive -- and the Set Relays this
+            # exists to make safe is dropped too, so there is nothing to
+            # make safe.  Waiting would stall each press for nothing.
+            return self._relay_state.relay_bits_for(device_type, node_id)
+
+        await self.async_send_command(
+            device_type, node_id, RL_FUNCTION_GET_STATE, []
+        )
+        for _ in range(int(RELAY_STATE_QUERY_TIMEOUT / RELAY_STATE_QUERY_POLL)):
+            await asyncio.sleep(RELAY_STATE_QUERY_POLL)
+            if self._relay_state.known(device_type, node_id):
+                return self._relay_state.relay_bits_for(device_type, node_id)
+
+        _LOGGER.warning(
+            "panja_bridge: relay card device_type=%s node_id=%s has never "
+            "reported its relay field; building the command from 0, which "
+            "switches off any other load on that card",
+            device_type,
+            node_id,
+        )
+        # Deliberately not noted as 0: that would record a field the card
+        # never reported, and a later write would build on it as though the
+        # card had answered.  The field becomes known either when the card
+        # reports or when a write records what it commanded.
+        return self._relay_state.relay_bits_for(device_type, node_id)
+
+    async def async_request_relay_state(
+        self, device_type: int, node_id: int
+    ) -> None:
+        """Ask a relay card for its field, at most once per card.
+
+        Several entities can share one card -- three garage doors on one
+        RL8 -- and each adds itself to Home Assistant separately, so
+        without this start-up sends one identical query per entity.  One
+        answer populates the field for all of them.
+
+        Skipped entirely for a card that has already reported.  The set is
+        cleared on reconnect, since a query can die with its connection.
+        """
+        key: DeviceKey = (int(device_type), int(node_id))
+        if key in self._relay_queried or self._relay_state.known(
+            device_type, node_id
+        ):
+            return
+        self._relay_queried.add(key)
+        await self.async_send_command(
+            device_type, node_id, RL_FUNCTION_GET_STATE, []
+        )
+
+    async def async_write_relay_channel(
+        self, device_type: int, node_id: int, channel: int, on: bool
+    ) -> int:
+        """Set or clear one relay channel and return the field commanded.
+
+        Set Relays carries one absolute bit-field byte, so changing a
+        single channel means read-modify-write: take the card's field,
+        flip one bit, send the result.  This is the only place that
+        sequence lives, so the cover and switch platforms cannot drift
+        apart on it.
+
+        The whole sequence is held under a per-card lock.  Two coroutines
+        that read the same field before either command is recorded would
+        each compute an absolute byte from it, and the second to reach the
+        wire would clear the first one's bit -- two garage doors on one
+        card, opened by the same scene, is enough to hit that.
+        """
+        key: DeviceKey = (int(device_type), int(node_id))
+        lock = self._relay_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            base = await self.async_relay_bits(device_type, node_id)
+            field = with_channel(base, channel, on)
+            sent = await self.async_send_command(
+                device_type, node_id, RL_FUNCTION_SET_STATE, [field]
+            )
+            if sent:
+                # Record what was commanded: the card's echo can arrive
+                # after the next write has read the field, and a read of
+                # the pre-write value would compute a byte undoing this
+                # one.  A report from the card still overrides this.
+                #
+                # Only when it actually went out.  A command dropped
+                # because the link was down would otherwise be recorded as
+                # the card's state, and every later write would build on a
+                # field the hardware never had.
+                self._relay_state.note(device_type, node_id, field)
+            return field
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -241,6 +380,9 @@ class PanjaBridgeCoordinator:
         # Tell the daemon what devices we care about
         await self._async_send_subscribe()
 
+        # Nothing we think we know about a relay card survives the gap.
+        await self._async_resync_relay_cards()
+
         # Re-emit synthetic announce events for all persisted devices so that
         # platforms which registered their discovery listener before the
         # (re)connect can recreate their entities.
@@ -248,6 +390,26 @@ class PanjaBridgeCoordinator:
 
         # Start background read loop
         self._read_task = self.hass.loop.create_task(self._async_read_loop())
+
+    async def _async_resync_relay_cards(self) -> None:
+        """Forget every tracked relay field and ask the cards again.
+
+        Called on every (re)connect.  While the link was down the bus
+        carried on without us: another controller may have changed a card,
+        and a write of ours may have been dropped on the way out.  Either
+        way the tracked field is a guess, and the next read-modify-write
+        would build an absolute byte on it -- switching off, or back on,
+        whatever else that card carries.
+
+        Asks about the cards we have reason to care about: those that have
+        reported, and those we have written to.  Any card missed here is
+        still asked on demand by :meth:`async_relay_bits` before a write.
+        """
+        cards = set(self._relay_state.cards()) | set(self._relay_locks)
+        self._relay_state.forget_all()
+        self._relay_queried.clear()
+        for device_type, node_id in sorted(cards):
+            await self.async_request_relay_state(device_type, node_id)
 
     async def _async_close(self) -> None:
         """Close the TCP writer if it is open."""
@@ -262,11 +424,16 @@ class PanjaBridgeCoordinator:
                 self._writer = None
                 self._reader = None
 
-    async def _async_send(self, msg: dict[str, Any]) -> None:
-        """Serialise *msg* to newline-delimited JSON and write it."""
+    async def _async_send(self, msg: dict[str, Any]) -> bool:
+        """Serialise *msg* to newline-delimited JSON and write it.
+
+        Returns False if nothing went out -- the link was down, or the
+        write failed part way.  Both were silent before, which let a
+        caller believe a command had reached the hardware.
+        """
         if not self._writer:
             _LOGGER.debug("panja_bridge: send skipped – not connected")
-            return
+            return False
         try:
             line = json.dumps(msg, separators=(",", ":")) + "\n"
             self._writer.write(line.encode())
@@ -274,6 +441,8 @@ class PanjaBridgeCoordinator:
         except OSError as exc:
             _LOGGER.error("panja_bridge: send error – %s", exc)
             await self._handle_disconnect()
+            return False
+        return True
 
     async def _async_send_subscribe(self) -> None:
         """Send a subscribe message listing all registered (device_type, node_id) pairs."""
@@ -349,6 +518,16 @@ class PanjaBridgeCoordinator:
             return
 
         key: DeviceKey = (int(device_type), int(node_id))
+
+        # Track relay fields for every relay card on the bus, not just those
+        # with entities: a cover's card may have no switch entity, and a Set
+        # Relays sent by another controller still restates the full field.
+        if int(device_type) in RELAY_DEVICE_TYPES:
+            if msg.get("function") in (RL_FUNCTION_SET_STATE, RL_FUNCTION_GET_STATE):
+                relay_data = msg.get("data") or []
+                if relay_data:
+                    self._relay_state.note(device_type, node_id, relay_data[0])
+
         for cb in list(self._callbacks.get(key, [])):
             self.hass.loop.call_soon_threadsafe(cb, msg)
 

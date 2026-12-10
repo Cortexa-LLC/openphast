@@ -23,7 +23,12 @@ Contact state:
     1 = contact closed (door closed); 0 = open (door open).
 
 Relay pulse (open/close toggle):
-    RL8 command — RL_FUNCTION_SET_STATE (FC=0x01), data=[channel_index, state].
+    RL8 command — RL_FUNCTION_SET_STATE (FC=0x01), data=[relay_bit_field].
+    The byte is ONE absolute bit-field over the card's relays, not a
+    channel/state pair: bit 0 is relay 1.  Every relay the byte leaves
+    clear is switched off, so pulsing one door is a read-modify-write on
+    the card's current field — a card can carry unrelated loads such
+    as gas fireplace valves alongside the doors.
     ``open_cover`` and ``close_cover`` both send ON then OFF (momentary toggle).
 """
 from __future__ import annotations
@@ -46,9 +51,6 @@ from .const import (
     IN7_FUNCTION_CONTACT_STATE,
     MANUFACTURER,
     MSG_TYPE_EVENT,
-    RELAY_STATE_OFF,
-    RELAY_STATE_ON,
-    RL_FUNCTION_SET_STATE,
 )
 from .coordinator import PanjaBridgeCoordinator
 from .device_names import find_relay_channel_by_name, lookup_by_node, lookup_contacts
@@ -191,9 +193,22 @@ class PanjaGarageDoor(CoverEntity):
     # ------------------------------------------------------------------
 
     async def async_added_to_hass(self) -> None:
-        """Subscribe to IN7 contact-state events."""
+        """Subscribe to IN7 contact events and ask the RL8 for its field.
+
+        The pulse is a read-modify-write over the card's bit-field, and on a
+        card carrying only covers nothing else ever asks for that field: a
+        cover registers for IN7 events, not RL8 ones.  Querying here means
+        the first press already has the real field to build on instead of
+        falling back to 0 and clearing the card's other relays.  The
+        coordinator records the reply centrally (see its ``_async_dispatch``),
+        so this entity needs no RL8 callback of its own, and asks each card
+        only once however many doors share it.
+        """
         self._coordinator.async_register(
             DEVICE_TYPE_IN7, self._in7_node, self._handle_contact_event
+        )
+        await self._coordinator.async_request_relay_state(
+            DEVICE_TYPE_RL8, self._rl8_node
         )
 
     async def async_will_remove_from_hass(self) -> None:
@@ -224,19 +239,22 @@ class PanjaGarageDoor(CoverEntity):
         await self._relay_pulse()
 
     async def _relay_pulse(self) -> None:
-        """Send a momentary ON→OFF pulse to the RL8 relay channel."""
-        await self._coordinator.async_send_command(
-            DEVICE_TYPE_RL8,
-            self._rl8_node,
-            RL_FUNCTION_SET_STATE,
-            [self._relay_channel, RELAY_STATE_ON],
+        """Pulse this door's relay without disturbing the rest of the card.
+
+        Set Relays takes one absolute bit-field byte, so each half of the
+        pulse is a read-modify-write on the card's field, which the
+        coordinator owns and serialises per card.  Sending a bare channel
+        bit would switch off every other load on the card; the two halves
+        are deliberately two separate writes, so the release is built from
+        the field as it stands when the pulse ends rather than from a
+        snapshot taken half a second earlier.
+        """
+        await self._coordinator.async_write_relay_channel(
+            DEVICE_TYPE_RL8, self._rl8_node, self._relay_channel, True
         )
         await asyncio.sleep(_RELAY_PULSE_SECS)
-        await self._coordinator.async_send_command(
-            DEVICE_TYPE_RL8,
-            self._rl8_node,
-            RL_FUNCTION_SET_STATE,
-            [self._relay_channel, RELAY_STATE_OFF],
+        await self._coordinator.async_write_relay_channel(
+            DEVICE_TYPE_RL8, self._rl8_node, self._relay_channel, False
         )
 
     # ------------------------------------------------------------------

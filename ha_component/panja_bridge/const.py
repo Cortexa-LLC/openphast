@@ -114,10 +114,6 @@ APEX6100_ZONE_MAP: dict[int, tuple[str, str]] = {
 RL_FUNCTION_SET_STATE = 0x01
 RL_FUNCTION_GET_STATE = 0x02
 
-# Relay on/off data values
-RELAY_STATE_OFF = 0
-RELAY_STATE_ON = 1
-
 # IMS/DMS keypad function codes
 KEYPAD_FUNCTION_GET_KEY_STATE = 0x02
 
