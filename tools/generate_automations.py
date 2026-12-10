@@ -299,6 +299,51 @@ def generate_light_on_action(entities: list[str], brightness_pct: int) -> str:
     return '\n'.join(blocks)
 
 
+def generate_area_off_action(area: str) -> str:
+    """Turn off an area's lighting in both domains an MLC can land in.
+
+    Home Assistant resolves an area target only to entities in the called
+    service's domain, so ``light.turn_off`` on an area leaves that area's
+    switch-configured loads on. This is the same defect
+    generate_light_off_action() fixes for entity lists, reached by a different
+    route -- the area path is used when the room is resolved at runtime, or
+    when no entities could be resolved for it.
+
+    ``area`` is inserted as written, so a caller may pass a plain slug or a
+    quoted Jinja template.
+    """
+    return (
+        f'- service: light.turn_off\n'
+        f'  target:\n'
+        f'    area_id: {area}\n'
+        f'- service: switch.turn_off\n'
+        f'  target:\n'
+        f'    area_id: {area}'
+    )
+
+
+def generate_area_on_action(area: str, brightness_pct: int) -> str:
+    """Set an area's lighting level, in both domains.
+
+    A switch has no brightness, so the level is interpreted for it exactly as
+    generate_light_on_action() does for a switch entity: above zero is on,
+    zero is off. brightness_pct is passed only to the light call, because a
+    switch service rejects it and a rejected service call fails the whole
+    action.
+    """
+    switch_service = 'switch.turn_on' if brightness_pct > 0 else 'switch.turn_off'
+    return (
+        f'- service: light.turn_on\n'
+        f'  target:\n'
+        f'    area_id: {area}\n'
+        f'  data:\n'
+        f'    brightness_pct: {brightness_pct}\n'
+        f'- service: {switch_service}\n'
+        f'  target:\n'
+        f'    area_id: {area}'
+    )
+
+
 def generate_automation(
     automation_id: str,
     alias: str,
@@ -379,15 +424,17 @@ def build_house_all_off(room_lighting_map: dict) -> str:
 
 def build_room_off(room_lighting_map: dict, audio_map: dict) -> str:
     """macro_id=161 — Turn off current room's devices."""
-    # Room-off uses a template that resolves the current room from MQTT payload
-    action = dedent("""\
-        - service: light.turn_off
-          target:
-            area_id: "{{ trigger.payload }}"
-        - service: media_player.turn_off
-          target:
-            area_id: "{{ trigger.payload }}"
-    """).rstrip()
+    # Room-off resolves the room at runtime from the MQTT payload, so it
+    # cannot use an entity list and must target the area instead. That makes
+    # it domain-specific: see generate_area_off_action for why one call per
+    # domain is required.
+    area = '"{{ trigger.payload }}"'
+    action = (
+        generate_area_off_action(area)
+        + f'\n- service: media_player.turn_off\n'
+          f'  target:\n'
+          f'    area_id: {area}'
+    )
 
     return generate_automation(
         automation_id='landmark_room_off',
@@ -466,22 +513,12 @@ def build_room_lighting_scene(
             if entities:
                 action = generate_light_on_action(entities, level_pct)
             else:
-                action = (
-                    f'- service: light.turn_on\n'
-                    f'  target:\n'
-                    f'    area_id: {slug}\n'
-                    f'  data:\n'
-                    f'    brightness_pct: {level_pct}'
-                )
+                action = generate_area_on_action(slug, level_pct)
         elif action_type in ('room_off', 'all_off'):
             if entities:
                 action = generate_light_off_action(entities)
             else:
-                action = (
-                    f'- service: light.turn_off\n'
-                    f'  target:\n'
-                    f'    area_id: {slug}'
-                )
+                action = generate_area_off_action(slug)
         else:
             continue   # Skip non-lighting scenes in this pass
 
