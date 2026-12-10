@@ -151,21 +151,15 @@ Scene zones extracted from button records across all keypads:
 
 ### Room Lighting
 
-| Button       | Short Press (Scene)    | Hold (Scene)          |
-|-------------|----------------------|----------------------|
-| Dining      | 145 — Dim 30%        | 151 — Full 100%      |
-| Kitchen     | 147 — Dim 30%        | 153 — Full 100%      |
-| Living Room | 154 — Full 100%      | 146 — Dim 30%        |
-| Master Bed  | 148 — Dim 30%        | 154 — Full 100%      |
-| Master Bath | 155 — Low 10%        | 147 — Dim 30%        |
-| Garage      | 152 — Medium 60%     | 144 — Full 100%      |
-| Office      | 156 — Dim 30%        | 155 — Low 10%        |
-| Bonus       | 150 — Dim 30%        | —                    |
-| Bedroom 3    | 151 — Full 100%      | 149 — Medium 50%     |
-| Hobby Room  | 144 — Full 100%      | 150 — Dim 30%        |
-| Guest Bed   | 153 — Full 100%      | 145 — Dim 30%        |
-| Bedroom 4     | 146 — Dim 30%        | 152 — Medium 60%     |
-| Back Yard   | 165 — Full 100%      | 155 — Low 10%        |
+Each room keypad binds two scenes to a button: a short press and a hold.
+Which scene IDs a given room uses is assigned per Landmark project, so the
+real mapping is per-installation and is not reproduced here -- read it from
+your own project file. The shape is:
+
+| Button        | Short Press (Scene) | Hold (Scene)         |
+|---------------|---------------------|----------------------|
+| a room keypad | nnn -- Dim 30%      | nnn -- Full 100%     |
+| another       | nnn -- Full 100%    | nnn -- Dim 30%       |
 
 ---
 
