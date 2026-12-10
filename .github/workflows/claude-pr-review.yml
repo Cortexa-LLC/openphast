@@ -65,8 +65,10 @@
 #     revoked token, timeout) is non-blocking — the review job sets
 #     `continue-on-error: true`, so the workflow run still reports success.
 #     The REVIEW VERDICT, however, can participate in branch protection —
-#     via the "Claude verdict" status check (last job below), which fails only
-#     on a request-changes verdict. Merging always remains a human act; never
+#     via the "Claude verdict" status check (last job below), which fails on
+#     a request-changes verdict AND, independently, on any populated
+#     Critical or Major section in the review body (maintainer decision,
+#     2026-12-10: a Major that can merge is not a finding, it is a note). Merging always remains a human act; never
 #     enable GitHub auto-merge on this repo.
 #
 # openphast note — site data: this repo is public and the site overlay is
@@ -483,12 +485,19 @@ jobs:
                  (findings grouped by severity, each with file:line and a
                  concrete fix).
              Choose the verdict from your findings:
-               - any Critical finding                   -> request-changes
-               - any Major finding (no Critical)        -> comment
-               - zero Critical AND zero Major findings  -> approve
-             Approve ONLY on that last condition — a request-changes verdict
-             can block merge via a required status check, so the verdict must
-             mean exactly what it says. Output nothing after the review body.
+               - any Critical OR Major finding   -> request-changes
+               - only Minor findings             -> comment
+               - no findings at all              -> approve
+             A Major finding blocks: it maps to request-changes, not comment.
+             That changed on 2026-12-10 by maintainer decision — a Major is
+             defined as something that should be fixed, and a gate that lets
+             it merge is not a gate. Do not soften a genuine Major to Minor to
+             avoid blocking; report the severity you actually believe and let
+             the gate do its job. Equally, do not inflate a Minor to Major:
+             the cost of a wrong call is now a blocked merge either way.
+             Approve ONLY when there are no findings — a request-changes
+             verdict can block merge via a required status check, so the
+             verdict must mean exactly what it says. Output nothing after the review body.
              Put all findings in that single review body, grouped by severity,
              each with file:line and a concrete fix. Do not post additional
              comments or extra reviews.
@@ -799,15 +808,69 @@ jobs:
               query($owner: String!, $name: String!, $number: Int!) {
                 repository(owner: $owner, name: $name) {
                   pullRequest(number: $number) {
-                    reviews(last: 50) { nodes { state commit { oid } } }
+                    reviews(last: 50) { nodes { state body commit { oid } } }
                   }
                 }
               }' \
             --jq '[.data.repository.pullRequest.reviews.nodes[]
-                   | select(.commit.oid == env.HEAD_SHA)] | last | .state // "NONE"')
+                   | select(.commit.oid == env.HEAD_SHA)] | last | @json')
+          [ -n "$STATE" ] || STATE='{}'
+          printf '%s' "$STATE" | jq -r '.body // ""' > /tmp/review-body.md
+          STATE=$(printf '%s' "$STATE" | jq -r '.state // "NONE"')
           echo "latest review state on $HEAD_SHA: $STATE"
           if [ "$STATE" = "CHANGES_REQUESTED" ]; then
             echo "::error title=Reviewer requested changes::the automated review on $HEAD_SHA requested changes — address the findings or push a fix to trigger a fresh review."
             exit 1
           fi
+
+      - name: Fail on Critical or Major findings
+        run: |
+          # A second, mechanical reading of the review body, independent of the
+          # verdict line. The prompt maps Critical/Major to request-changes,
+          # but that mapping is model output: this step re-derives the same
+          # answer from the body's own severity sections, so a mis-mapped
+          # verdict cannot let a Major merge.
+          #
+          # A section counts as populated only if it contains a LIST ITEM.
+          # Every review body carries all the severity headings, including
+          # when they hold "(none)" prose -- an approved review has a full
+          # "Major Issues (should fix)" heading above the word none. Keying on
+          # the heading alone would block every PR. Verified against six real
+          # review bodies (two request-changes, one approved, three comment):
+          # 6/6 correct, including the approved body whose "Positive
+          # Observations" section is full of bullets.
+          if [ ! -s /tmp/review-body.md ]; then
+            echo "no review body for this head — nothing to scan"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import re, sys, pathlib
+
+          body = pathlib.Path('/tmp/review-body.md').read_text(encoding='utf-8')
+
+          SECTION = re.compile(
+              r'^\s{0,3}#{1,4}\s*(?P<name>[^\n]*?)\s*$(?P<body>.*?)'
+              r'(?=^\s{0,3}#{1,4}\s|\Z)',
+              re.MULTILINE | re.DOTALL)
+          BLOCKING = re.compile(r'\b(critical|major)\b', re.IGNORECASE)
+          ITEM = re.compile(r'^\s{0,3}[-*+]\s+\S', re.MULTILINE)
+
+          hits = []
+          for m in SECTION.finditer(body):
+              name = m.group('name')
+              if BLOCKING.search(name) and ITEM.search(m.group('body')):
+                  count = len(ITEM.findall(m.group('body')))
+                  hits.append((name.strip(), count))
+
+          if not hits:
+              print('no populated Critical or Major sections')
+              sys.exit(0)
+
+          for name, count in hits:
+              print(f'::error title=Blocking findings::{name}: {count} finding(s)')
+          total = sum(c for _, c in hits)
+          print(f'{total} Critical/Major finding(s) across {len(hits)} section(s).')
+          print('Address them, or push a fix to trigger a fresh review.')
+          sys.exit(1)
+          PY
           echo "no blocking verdict — gate passes"
