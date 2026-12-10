@@ -41,6 +41,31 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # data can never overwrite the bundled example_device_cache.json.
 HA_CACHE_PATH = REPO_ROOT / "ha_component" / "panja_bridge" / "device_cache.json"
 
+# Fields the project-to-cache join reads off a project record.  Two records
+# sharing a name are interchangeable exactly when they agree on these.
+PROJECT_JOIN_FIELDS = ("room", "floor", "load_type")
+
+
+def _join_signature(dev: dict) -> tuple:
+    return tuple(dev.get(f) for f in PROJECT_JOIN_FIELDS)
+
+
+def ambiguous_project_names(ppj_data: dict) -> dict[str, list[dict]]:
+    """Name key → the records under it, for names the join cannot resolve.
+
+    Only names held by two or more records that DISAGREE on
+    ``PROJECT_JOIN_FIELDS`` are returned.  Duplicates that agree are left out:
+    which one wins cannot change the result, so reporting them would be noise.
+    """
+    by_name: dict[str, list[dict]] = {}
+    for dev in ppj_data.get("devices", []):
+        name = dev.get("name", "")
+        if name:
+            by_name.setdefault(name.strip().lower(), []).append(dev)
+    return {key: records for key, records in by_name.items()
+            if len({_join_signature(d) for d in records}) > 1}
+
+
 def build_ppj_name_lookup(ppj_data: dict) -> dict[str, dict]:
     """Build a name → ppj_device mapping for MLC load_type resolution.
 
@@ -51,12 +76,22 @@ def build_ppj_name_lookup(ppj_data: dict) -> dict[str, dict]:
     Name matching is case-insensitive and strips surrounding whitespace to
     handle minor naming inconsistencies between the neuron_ids list and the
     PPJ binary (e.g. trailing spaces in some PPJ device names).
+
+    A name held by two or more records that disagree on the joined fields is
+    OMITTED. A dict would otherwise keep whichever was read last and attach
+    its area, floor or load_type to the device with nothing recording that a
+    choice was made -- and load_type decides whether Home Assistant creates a
+    light or a switch entity. Callers report the omissions via
+    ``ambiguous_project_names``.
     """
+    ambiguous = ambiguous_project_names(ppj_data)
     lookup: dict[str, dict] = {}
     for dev in ppj_data.get("devices", []):
         name = dev.get("name", "")
         if name:
-            lookup[name.strip().lower()] = dev
+            key = name.strip().lower()
+            if key not in ambiguous:
+                lookup[key] = dev
     return lookup
 
 
@@ -73,6 +108,13 @@ def build_cache(
     """Return (cache_entries, unmapped_device_names)."""
     ppj_name_lookup = build_ppj_name_lookup(ppj_data)
     ppj_full_name_lookup = build_ppj_name_lookup(ppj_full_data or {})
+    # Names dropped from either lookup because the project disagrees with
+    # itself about them. Merged by key so a name ambiguous in both inputs is
+    # reported once.
+    ambiguous_names: dict[str, list[dict]] = {
+        **ambiguous_project_names(ppj_data),
+        **ambiguous_project_names(ppj_full_data or {}),
+    }
     cache: list[dict] = []
     unmapped: list[str] = []
     # (name, subnet, slot, reason) -- reason selects the warning text below.
@@ -295,6 +337,23 @@ def build_cache(
               f"inputs says which is right, so neither was applied and this "
               f"device has no type_code or sub-devices. Rename the records "
               f"so each matches one device, or remove the stale one.")
+
+    for key, records in sorted(ambiguous_names.items()):
+        shown = records[0].get("name", key)
+        clashes = []
+        for field in PROJECT_JOIN_FIELDS:
+            values = {d.get(field) for d in records}
+            if len(values) > 1:
+                clashes.append(
+                    f"{field}=" + "/".join(
+                        repr(v) for v in sorted(values, key=lambda x: (x is None, str(x)))
+                    )
+                )
+        print(f"WARNING: {shown!r} names {len(records)} project records that "
+              f"disagree ({'; '.join(clashes)}). Nothing in the inputs says "
+              f"which applies, so none was: this device has no area, floor or "
+              f"load_type from the project. Rename the records so each matches "
+              f"one device, or remove the stale one.")
 
     for nm, sn, sl, reason in collisions:
         if reason == "wire":
