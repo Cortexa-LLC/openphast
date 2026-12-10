@@ -23,12 +23,11 @@ Usage:
 from __future__ import annotations
 
 import json
-import re
 import sys
 from collections import Counter
 from pathlib import Path
 
-from _project import ProjectOverlayError, project_dir, require_project_dir
+from _project import ProjectOverlayError, require_project_dir
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -41,75 +40,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Site caches are written to device_cache.json (gitignored) so real project
 # data can never overwrite the bundled example_device_cache.json.
 HA_CACHE_PATH = REPO_ROOT / "ha_component" / "panja_bridge" / "device_cache.json"
-
-# ---------------------------------------------------------------------------
-# Area prefix table  (order matters: longer / more specific entries first)
-# Maps a name prefix (case-insensitive) to a canonical HA area name.
-# The first matching prefix wins.
-# ---------------------------------------------------------------------------
-AREA_PREFIX_TABLE: list[tuple[str, str]] = [
-    # Multi-word prefixes must come before single-word ones.
-    # Site-specific entries are prepended from the project overlay:
-    # $PANJA_PROJECT_DIR/areas.json  →  {"area_prefixes": [["prefix","Area"], ...]}
-    ("Back Yard",           "Back Yard"),
-    ("Breakfast Nook",      "Breakfast Nook"),
-    ("Equipment Room",      "Equipment Room"),
-    ("Family Room",         "Family Room"),
-    ("Front Patio",         "Front Patio"),
-    ("Front Porch",         "Front Porch"),
-    ("Garage Entry",        "Garage"),
-    ("Guest Bath",          "Guest Bath"),
-    ("Guest Bed",           "Guest Bedroom"),
-    ("Kids",                "Kids Room"),
-    ("Kitchen",             "Kitchen"),
-    ("Laundry",             "Laundry Room"),
-    ("Living Room",         "Living Room"),
-    ("Living",              "Living Room"),
-    ("Master Bath",         "Master Bath"),
-    ("Master Bed",          "Master Bedroom"),
-    ("Master Closet",       "Master Closet"),
-    ("Master",              "Master Bedroom"),
-    ("Media",               "Media Room"),
-    ("Mud Room",            "Mud Room"),
-    ("Office",              "Office"),
-    ("Powder Room",         "Powder Room"),
-    # Single-word room prefixes
-    ("Bonus",               "Bonus Room"),
-    ("Dining",              "Dining Room"),
-    ("Entry",               "Entry"),
-    ("Family",              "Family Room"),
-    ("Garage",              "Garage"),
-]
-
-
-def _load_project_areas() -> None:
-    """Prepend site-specific area prefixes from the project overlay.
-
-    Tolerant by design: areas.json is optional, and this runs at import time.
-    main() is where a missing overlay becomes an error.
-    """
-    proj = project_dir()
-    if proj is None:
-        return
-    areas_file = proj / "areas.json"
-    if not areas_file.exists():
-        return
-    data = json.loads(areas_file.read_text(encoding="utf-8"))
-    extra = [tuple(pair) for pair in data.get("area_prefixes", [])]
-    AREA_PREFIX_TABLE[:0] = extra
-
-
-_load_project_areas()
-
-
-def infer_area(device_name: str) -> str | None:
-    """Return area name from device name prefix, or None if not recognised."""
-    name_lower = device_name.lower()
-    for prefix, area in AREA_PREFIX_TABLE:
-        if name_lower.startswith(prefix.lower()):
-            return area
-    return None
-
 
 def build_ppj_name_lookup(ppj_data: dict) -> dict[str, dict]:
     """Build a name → ppj_device mapping for MLC load_type resolution.
@@ -142,6 +72,7 @@ def build_cache(
 ) -> tuple[list[dict], list[str]]:
     """Return (cache_entries, unmapped_device_names)."""
     ppj_name_lookup = build_ppj_name_lookup(ppj_data)
+    ppj_full_name_lookup = build_ppj_name_lookup(ppj_full_data or {})
     cache: list[dict] = []
     unmapped: list[str] = []
     # (name, subnet, slot, reason) -- reason selects the warning text below.
@@ -156,13 +87,36 @@ def build_cache(
         neuron_id: str = dev["neuron_id"]
         fw_version: str = dev.get("fw", dev.get("fw_version", ""))
 
-        # Infer area from device name prefix (authoritative).
-        # PPJ room data is NOT used: PPJ node addresses are unreliable due to
-        # parser limitations, causing false collisions (e.g. IROUT card at
-        # node=72 overriding Entry KP at node=72).
-        area: str | None = infer_area(name)
+        # The area is the room the project file records for this device, not
+        # a guess from its name. A name describes what a fixture does, and
+        # a fixture named for what it lights is routinely assigned to a quite
+        # different room: the stair light named for the stairs belongs to the
+        # landing. The file knows that difference and a name cannot.
+        #
+        # Joined by NAME, as load_type already is. The project file's address
+        # field is a bus slot and not a node, so joining these two sources on
+        # an address is unsound; see the bus_slot tests.
+        #
+        # Read from BOTH project inputs, enriched first. The parser sets room
+        # and floor in its default path, so the mandatory devices.json already
+        # carries them, and the optional devices_ppj.json is that same output
+        # plus contacts/zones/channels. Resolving only from the optional file
+        # would leave every device unplaced for anyone running the documented
+        # default workflow -- parse_landmark.py with no sub-device flags, then
+        # this script -- which is the one thing this join exists to do.
+        ppj_key = name.strip().lower()
+        ppj_entry = ppj_name_lookup.get(ppj_key) or {}
+        ppj_full_entry = ppj_full_name_lookup.get(ppj_key) or {}
+        area: str | None = (ppj_full_entry.get("room")
+                            or ppj_entry.get("room") or None)
+        floor: str | None = (ppj_full_entry.get("floor")
+                             or ppj_entry.get("floor") or None)
 
         if not area:
+            # No invented fallback. A device the file places in no room --
+            # equipment-rack hardware, mostly -- gets no area, because an
+            # area nobody recorded is a guess, and a wrong guess in Home
+            # Assistant is harder to notice than a missing one.
             unmapped.append(name)
 
         entry: dict = {
@@ -174,12 +128,16 @@ def build_cache(
         }
         if area:
             entry["area"] = area
+        if floor:
+            # Home Assistant assigns floors in its own UI -- DeviceInfo has no
+            # suggested_floor -- so this is recorded for reference, not
+            # consumed by the integration.
+            entry["floor"] = floor
 
         # Propagate load_type from PPJ for MLC devices.
         # Only MLC devices have the load_type field in the PPJ data;
         # non-MLC devices will not have it and it is intentionally omitted.
-        ppj_entry = ppj_name_lookup.get(name.strip().lower())
-        if ppj_entry and "load_type" in ppj_entry:
+        if "load_type" in ppj_entry:
             entry["load_type"] = ppj_entry["load_type"]
 
         cache.append(entry)
@@ -311,6 +269,11 @@ def build_cache(
             room = dev.get("room", "")
             if room:
                 entry["area"] = room
+            floor = dev.get("floor", "")
+            if floor:
+                # Recorded for reference, as in phase 1: Home Assistant has no
+                # suggested_floor, so the integration does not consume it.
+                entry["floor"] = floor
             entry.update(sub_data)
             if (subnet, slot) in wire_nodes:
                 collisions.append((dev["name"], subnet, slot, "wire"))

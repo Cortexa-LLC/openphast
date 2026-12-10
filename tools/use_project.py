@@ -53,7 +53,6 @@ REQUIRED_FILES = ("device_cache.json",)
 OPTIONAL_FILES = (
     "apex_zones.json",
     "rooms.json",
-    "areas.json",
     "automation_config.json",
 )
 

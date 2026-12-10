@@ -73,8 +73,7 @@ An overlay can provide any of:
 |---|---|---|
 | `device_cache.json` | HA component | device names, areas, contacts/zones/channels |
 | `apex_zones.json` | `binary_sensor` | security-panel zone map `{"3": ["HallMotion", "motion"]}` |
-| `rooms.json` | `tools/parse_landmark.py` | site room and keypad-button lexicons |
-| `areas.json` | `tools/merge_device_cache.py` | device-name-prefix → HA area table |
+| `rooms.json` | `tools/parse_landmark.py` | site keypad-button lexicon |
 | `automation_config.json` | `tools/generate_automations.py` | room light scopes, audio entities |
 | `env` (or legacy `deploy.env`) | `tools/use_project.py` | deploy host/user, capture iface/MAC |
 

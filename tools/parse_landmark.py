@@ -90,49 +90,6 @@ DEVICE_TYPE_NAMES = {
     'PLR-IR1':  'IR Receiver',
 }
 
-# Generic room-name lexicon used for prefix matching (longest-first).
-# Site-specific room names are merged in from the project overlay:
-# $PANJA_PROJECT_DIR/rooms.json  →  {"rooms": [...], "buttons": [...]}
-KNOWN_ROOMS = [
-    'Breakfast Nook', 'Back Yard', 'Equipment Room',
-    'Front Yard', 'Guest Bed', 'Living Room', 'Master Bath', 'Master Bed',
-    'Family Room', 'Front Patio', 'Guest Bath', 'Master Closet',
-    'Mud Room', 'Powder Room', 'Laundry Room',
-    'Dining', 'Garage', 'Kitchen', 'Office', 'Bonus',
-    'Main', 'Exterior', 'Entry', 'Media', 'Kids',
-    # Additional prefixes inferred from names like "Living Fire Place"
-    'Living', 'Family', 'Master',
-]
-
-def _load_project_rooms() -> None:
-    """Merge site-specific room/button names from the project overlay.
-
-    Optional enrichment, so an unresolved overlay is not fatal here — but it is
-    reported, because silently parsing with only the generic lexicon produced
-    confusingly generic output before.
-    """
-    proj = project_dir()
-    if proj is None:
-        print(
-            'NOTE: no project overlay resolved; using generic room/button names only.\n'
-            '      Select one with: python3 tools/use_project.py <name>',
-            file=sys.stderr,
-        )
-        return
-    rooms_file = proj / 'rooms.json'
-    if not rooms_file.exists():
-        return
-    data = json.loads(rooms_file.read_text(encoding='utf-8'))
-    for room in data.get('rooms', []):
-        if room not in KNOWN_ROOMS:
-            KNOWN_ROOMS.append(room)
-    KNOWN_ROOMS.sort(key=len, reverse=True)
-    KNOWN_BUTTON_NAMES.update(data.get('buttons', []))
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# PPD PARSER — Device Type Catalog
-# ──────────────────────────────────────────────────────────────────────────────
 
 def read_lenstr(data: bytes, offset: int) -> tuple[str, int]:
     """Read a length-prefixed, null-terminated string.
@@ -261,22 +218,6 @@ def parse_ppd_device_types(data: bytes) -> list[dict]:
 # ──────────────────────────────────────────────────────────────────────────────
 # PPJ PARSER — Installed Device Instances
 # ──────────────────────────────────────────────────────────────────────────────
-
-def guess_room(device_name: str, known_rooms: list[str] = KNOWN_ROOMS) -> str | None:
-    """Infer room from device name prefix (longest match first)."""
-    name_lower = device_name.lower()
-    for room in sorted(known_rooms, key=len, reverse=True):
-        if name_lower.startswith(room.lower()):
-            return room
-    return None
-
-
-_MLC_LOAD_TYPE_NAMES: dict[int, str] = {
-    6: 'dimmer',    # Incandescent dimmer
-    7: 'switch',    # Switch (relay-like, full on/off only)
-    8: 'mlv_elv',   # Magnetic/Electronic Low Voltage
-}
-
 
 def _build_mlc_load_type_index(data: bytes) -> dict[bytes, str]:
     """Scan the PPJ binary for MLC config blocks and extract load_type values.
@@ -1226,8 +1167,8 @@ def _build_ppj_location_index(data: bytes) -> dict[tuple, tuple[int, int]]:
 def enrich_ppj_locations(devices: list[dict], data: bytes) -> list[str]:
     """Set each device's ``floor`` and ``room`` from the project's own records.
 
-    Both are set to ``None`` when the record does not resolve, overwriting any
-    name-derived guess rather than leaving a stale one in place: a guess that
+    Both are set to ``None`` when the record does not resolve, leaving the
+    device unplaced rather than inventing a location for it: a value that
     silently stands in for the real assignment is the failure this replaces.
 
     Returns the floor names it resolved, so a caller that wants to report on
@@ -1241,10 +1182,9 @@ def enrich_ppj_locations(devices: list[dict], data: bytes) -> list[str]:
         key = (device.get("name"), device.get("type_code"),
                device.get("subnet"), device.get("bus_slot"), device.get("zone"))
         floor_index, room_index = index.get(key, (None, None))
-        # Keep whatever the name-based guess produced, but under its own key:
-        # it is evidence, not an answer, and must never stand in silently for
-        # an assignment the project did not make.
-        device["room_guess"] = device.get("room")
+        # An unresolved record writes None, so a device the project places
+        # nowhere stays placed nowhere. Nothing stands in for an assignment
+        # the project did not make.
         device["floor"] = (floors[floor_index - 1]
                            if floor_index and 1 <= floor_index <= len(floors)
                            else None)
@@ -1266,8 +1206,9 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
       [zone_id u32]                              ← channel/zone within device
       ...
 
-    The device name, type code, subnet, and bus slot are extracted. Room is
-    inferred from the device name prefix using KNOWN_ROOMS.
+    The device name, type code, subnet, and bus slot are extracted. Room and
+    floor are left unset here and filled in by enrich_ppj_locations, which
+    reads the project's own record of where each device lives.
 
     For MLC devices (type_code == 'PLL-MLC'), the load_type field is also
     extracted from the config block (second name occurrence in the binary):
@@ -1305,7 +1246,7 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
             continue
         seen.add(key)
 
-        room = guess_room(name)
+        room = None
 
         entry: dict = {
             'name':      name,
@@ -1359,52 +1300,86 @@ KNOWN_BUTTON_NAMES: set[str] = {
     'PREV DISC', 'NEXT DISC', 'TRACK FWD', 'TRACK REV',
 }
 
-# Merge site-specific rooms/buttons from the project overlay (if configured).
-_load_project_rooms()
+def _load_project_buttons() -> None:
+    """Merge site-specific button names from the project overlay.
 
-# Scene zone semantic definitions — derived from binary analysis
+    rooms.json carries two lexicons. The room half fed the name-based room
+    guess and retired with it; the button half is still the only source of
+    site-specific keypad button names, so it is loaded on its own here.
+
+    Optional enrichment, so an unresolved overlay is not fatal -- but it is
+    reported, because parsing with only the generic lexicon produced
+    confusingly generic output before.
+    """
+    proj = project_dir()
+    if proj is None:
+        print(
+            'NOTE: no project overlay resolved; using generic button names only.\n'
+            '      Select one with: python3 tools/use_project.py <name>',
+            file=sys.stderr,
+        )
+        return
+    rooms_file = proj / 'rooms.json'
+    if not rooms_file.exists():
+        return
+    data = json.loads(rooms_file.read_text(encoding='utf-8'))
+    KNOWN_BUTTON_NAMES.update(data.get('buttons', []))
+
+
+_load_project_buttons()
+
+
+# Scene zone semantic definitions — derived from binary analysis.
+#
+# A scene ID's MEANING is per-installation: what one site programs as scene 144
+# another programs as something else entirely. Only the entries marked
+# 'confirmed' are believed to be fixed across sites. The names here therefore
+# describe what a scene DOES where that is known generically, and are left as
+# "Scene <id>" where the only name available was one site's own room; site
+# labels belong in a project overlay, never here.
+#
 # Light levels are inferred from button press/hold semantics
 # (confirmed mappings: IDs 142, 143, 161 per task brief)
 SCENE_SEMANTICS: dict[int, dict] = {
-    141: {"name": "Scene 141", "type": "lighting", "action": "room_off",   "level_pct": 0},
+    141: {"name": "Scene 141",       "type": "lighting",  "action": "room_off",              "level_pct": 0},
     142: {"name": "House All Off", "type": "lighting", "action": "all_off", "level_pct": 0,
           "confirmed": True},
     143: {"name": "Intercom Activate", "type": "intercom", "action": "intercom",
           "confirmed": True},
-    144: {"name": "Garage Full",     "type": "lighting", "action": "set_level", "level_pct": 100},
-    145: {"name": "Dining Dim",      "type": "lighting", "action": "set_level", "level_pct": 30},
-    146: {"name": "Living Room Dim", "type": "lighting", "action": "set_level", "level_pct": 30},
-    147: {"name": "Kitchen Dim",     "type": "lighting", "action": "set_level", "level_pct": 30},
-    148: {"name": "Master Bed Dim",  "type": "lighting", "action": "set_level", "level_pct": 30},
-    149: {"name": "Scene 149",       "type": "lighting", "action": "set_level", "level_pct": 50},
-    150: {"name": "Bonus Dim",       "type": "lighting", "action": "set_level", "level_pct": 30},
-    151: {"name": "Dining Full",     "type": "lighting", "action": "set_level", "level_pct": 100},
-    152: {"name": "Garage Scene",    "type": "lighting", "action": "set_level", "level_pct": 60},
-    153: {"name": "Kitchen Full",    "type": "lighting", "action": "set_level", "level_pct": 100},
-    154: {"name": "Living Room Full","type": "lighting", "action": "set_level", "level_pct": 100},
-    155: {"name": "Low Scene",       "type": "lighting", "action": "set_level", "level_pct": 10},
-    156: {"name": "Office Dim",      "type": "lighting", "action": "set_level", "level_pct": 30},
-    157: {"name": "Audio Off",       "type": "audio",    "action": "audio_off"},
-    158: {"name": "Volume Control",  "type": "audio",    "action": "volume"},
-    159: {"name": "Audio Away",      "type": "audio",    "action": "audio_standby"},
-    160: {"name": "Navigate Exit",   "type": "navigation","action": "navigate"},
+    144: {"name": "Scene 144",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    145: {"name": "Scene 145",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    146: {"name": "Scene 146",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    147: {"name": "Scene 147",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    148: {"name": "Scene 148",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    149: {"name": "Scene 149",       "type": "lighting",  "action": "set_level",             "level_pct": 50},
+    150: {"name": "Scene 150",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    151: {"name": "Scene 151",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    152: {"name": "Scene 152",       "type": "lighting",  "action": "set_level",             "level_pct": 60},
+    153: {"name": "Scene 153",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    154: {"name": "Scene 154",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    155: {"name": "Low Scene",       "type": "lighting",  "action": "set_level",             "level_pct": 10},
+    156: {"name": "Scene 156",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
+    157: {"name": "Audio Off",       "type": "audio",     "action": "audio_off"},
+    158: {"name": "Volume Control",  "type": "audio",     "action": "volume"},
+    159: {"name": "Audio Away",      "type": "audio",     "action": "audio_standby"},
+    160: {"name": "Navigate Exit",   "type": "navigation", "action": "navigate"},
     161: {"name": "Room Off",        "type": "lighting", "action": "room_off",   "level_pct": 0,
           "confirmed": True},
-    162: {"name": "CD Music Context","type": "audio",    "action": "audio_source"},
-    163: {"name": "CD List",         "type": "audio",    "action": "audio_nav"},
-    164: {"name": "Audio Setting",   "type": "audio",    "action": "audio_config"},
-    165: {"name": "Full Bright",     "type": "lighting", "action": "set_level",  "level_pct": 100},
-    166: {"name": "Audio Play",      "type": "audio",    "action": "media_play"},
-    167: {"name": "Audio Mute",      "type": "audio",    "action": "media_mute"},
-    168: {"name": "AV Play",         "type": "av",       "action": "media_play"},
-    169: {"name": "Audio Stop",      "type": "audio",    "action": "media_stop"},
-    170: {"name": "Audio Pause",     "type": "audio",    "action": "media_pause"},
-    171: {"name": "Track Forward",   "type": "audio",    "action": "media_next_track"},
-    172: {"name": "Track Reverse",   "type": "audio",    "action": "media_previous_track"},
-    173: {"name": "Next Disc",       "type": "audio",    "action": "media_next_disc"},
-    174: {"name": "Volume Zone",     "type": "audio",    "action": "volume"},
-    180: {"name": "Fireplace Toggle","type": "relay",    "action": "relay_toggle"},
-    181: {"name": "IR TV Control",   "type": "av",       "action": "ir_command"},
+    162: {"name": "CD Music Context", "type": "audio",     "action": "audio_source"},
+    163: {"name": "CD List",         "type": "audio",     "action": "audio_nav"},
+    164: {"name": "Audio Setting",   "type": "audio",     "action": "audio_config"},
+    165: {"name": "Full Bright",     "type": "lighting",  "action": "set_level",             "level_pct": 100},
+    166: {"name": "Audio Play",      "type": "audio",     "action": "media_play"},
+    167: {"name": "Audio Mute",      "type": "audio",     "action": "media_mute"},
+    168: {"name": "AV Play",         "type": "av",        "action": "media_play"},
+    169: {"name": "Audio Stop",      "type": "audio",     "action": "media_stop"},
+    170: {"name": "Audio Pause",     "type": "audio",     "action": "media_pause"},
+    171: {"name": "Track Forward",   "type": "audio",     "action": "media_next_track"},
+    172: {"name": "Track Reverse",   "type": "audio",     "action": "media_previous_track"},
+    173: {"name": "Next Disc",       "type": "audio",     "action": "media_next_disc"},
+    174: {"name": "Volume Zone",     "type": "audio",     "action": "volume"},
+    180: {"name": "Fireplace Toggle", "type": "relay",     "action": "relay_toggle"},
+    181: {"name": "IR TV Control",   "type": "av",        "action": "ir_command"},
 }
 
 
@@ -1633,8 +1608,7 @@ def main():
             for tc, count in sorted(by_type.items()):
                 print(f"       {tc:12} × {count}", file=sys.stderr)
 
-            # Floor and room come from the project's own records; the
-            # name-based guess is kept alongside as 'room_guess'.
+            # Floor and room come from the project's own records.
             floors_found = enrich_ppj_locations(devices, data)
             located = sum(1 for d in devices if d.get('room'))
             print(f"[PPJ] Locations: {len(floors_found)} floors, "
