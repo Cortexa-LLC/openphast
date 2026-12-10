@@ -141,7 +141,7 @@ Each room record within a floor plan:
 [room_section_id u32]                   — sequential room ID (0x90, 0x91, ...)
 [flags u32]
 [zeros u32×2]
-[name_len u32] [room_name\0]            — e.g. "Dining\0"
+[name_len u32] [room_name\0]            — e.g. "Parlour\0"
 [additional metadata...]                — image refs, layout info
 ```
 
@@ -359,7 +359,7 @@ python3 tools/parse_landmark.py \
   "subnet":    1,
   "bus_slot":  8,
   "zone":      66,
-  "room":      "Dining"
+  "room":      "Parlour"
 }
 ```
 

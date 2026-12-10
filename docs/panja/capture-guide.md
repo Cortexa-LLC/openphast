@@ -198,7 +198,7 @@ it. Its inputs are named in the card's `contacts` list.
 
 **Setup:** Trigger one monitored contact, open and closed, while capturing.
 
-**File:** `Landmark/Captures/IN7-GarageDoor.pcapng`
+**File:** `Landmark/Captures/IN7-ContactTest.pcapng`
 
 ---
 
@@ -238,11 +238,11 @@ it. Its inputs are named in the card's `contacts` list.
 
 | Source | What it gave us |
 |--------|----------------|
-| `Devices.pcapng` | Full device map — 104 NeuronIDs, all subnet:node addresses |
+| `Devices.pcapng` | Full device map — a NeuronID and subnet:node address for every device |
 | `IPX Capture.pcapng` | Init sequence confirmed, PACKET_HEADER structure verified |
 | `IPX with Proceed.pcapng` | Proceed AVP and Apex Panel activity identified |
 | `Proceed AVP Capture.pcapng` | Volume byte [5] range 0x1c–0x65 |
-| Landmark Network screenshots (2026-04-17) | All 104 device names, room assignments |
+| Landmark Network screenshots (2026-04-17) | Every device name and room assignment |
 | Landmark Card Cage screenshots (2026-04-17) | RL8 relay labels, IN7 inputs, IROUT IR targets |
 | `MLC-DimBrighten.pcapng` | Level 0-100 decimal confirmed; kLink event path; GoToLevel FC=0x03 payload |
 | `RL8-RelayToggle.pcapng` | Full 8-relay bitmask; FC=0x03 wrapper bytes confirmed |
@@ -263,6 +263,6 @@ Landmark/Captures/AS16-SourceChange.pcapng
 Landmark/Captures/DMS-MenuNav.pcapng
 Landmark/Captures/SB1-FireplaceButton.pcapng
 Landmark/Captures/ProceedAVP-VolCalibration.pcapng
-Landmark/Captures/IN7-GarageDoor.pcapng
+Landmark/Captures/IN7-ContactTest.pcapng
 Landmark/Captures/ColdStart-FullInit.pcapng
 ```
