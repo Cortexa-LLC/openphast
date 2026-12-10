@@ -43,6 +43,12 @@ EventCallback = Callable[[dict[str, Any]], None]
 #   {"type": "announce", "device_type": int, "subnet": int, "node_id": int}
 DiscoveryCallback = Callable[[dict[str, Any]], None]
 
+# How long to wait for a relay card to answer a state query, and how often
+# to look while waiting.  A card that has never reported its bit-field
+# cannot be written to safely, so the query is worth a short wait.
+RELAY_STATE_QUERY_TIMEOUT = 1.0
+RELAY_STATE_QUERY_POLL = 0.05
+
 
 class PanjaBridgeCoordinator:
     """Manages a persistent TCP connection to the panja-bridge daemon.
@@ -226,6 +232,40 @@ class PanjaBridgeCoordinator:
         Callers changing one channel must start from this and flip a single
         bit: the wire byte is absolute, so anything it omits is switched off.
         """
+        return self._relay_state.relay_bits_for(device_type, node_id)
+
+    async def async_relay_bits(self, device_type: int, node_id: int) -> int:
+        """Return a relay card's bit-field, querying the card if unknown.
+
+        :meth:`relay_bits` answers 0 for a card that has never reported, and
+        0 is not a safe base for a read-modify-write: Set Relays is absolute,
+        so building a command on 0 switches off every other load on the card.
+        A card with no entity of its own -- a cover's card need not have a
+        switch entity -- may never have reported, so ask it and wait briefly
+        for the answer.
+
+        Falls back to 0 with a warning if the card stays silent: refusing to
+        operate a garage door outright is the worse failure, but it should
+        not happen quietly.
+        """
+        if self._relay_state.known(device_type, node_id):
+            return self._relay_state.relay_bits_for(device_type, node_id)
+
+        await self.async_send_command(
+            device_type, node_id, RL_FUNCTION_GET_STATE, []
+        )
+        for _ in range(int(RELAY_STATE_QUERY_TIMEOUT / RELAY_STATE_QUERY_POLL)):
+            await asyncio.sleep(RELAY_STATE_QUERY_POLL)
+            if self._relay_state.known(device_type, node_id):
+                return self._relay_state.relay_bits_for(device_type, node_id)
+
+        _LOGGER.warning(
+            "panja_bridge: relay card device_type=%s node_id=%s has never "
+            "reported its relay field; building the command from 0, which "
+            "switches off any other load on that card",
+            device_type,
+            node_id,
+        )
         return self._relay_state.relay_bits_for(device_type, node_id)
 
     # ------------------------------------------------------------------

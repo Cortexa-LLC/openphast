@@ -12,6 +12,7 @@ from panja_bridge.const import (
     DEVICE_TYPE_RL8,
     IN7_FUNCTION_CONTACT_STATE,
     MSG_TYPE_EVENT,
+    RL_FUNCTION_GET_STATE,
     RL_FUNCTION_SET_STATE,
 )
 
@@ -29,6 +30,7 @@ def make_coordinator(send_calls: list | None = None,
     """
     coord = MagicMock()
     coord.relay_bits = MagicMock(return_value=relay_bits)
+    coord.async_relay_bits = AsyncMock(return_value=relay_bits)
     _calls = send_calls if send_calls is not None else []
     coord.async_register = MagicMock()
     coord.async_unregister = MagicMock()
@@ -560,3 +562,45 @@ async def test_a_higher_channel_addresses_its_own_relay_only():
 
     assert calls[0][3] == [0x04]
     assert calls[0][3] != [0x03]
+
+
+@pytest.mark.asyncio
+async def test_garage_door_asks_the_relay_card_for_its_field_on_add():
+    """A cover-only card is never otherwise asked for its bit-field.
+
+    A cover registers for IN7 contact events, not RL8 ones, so on a card
+    with no switch entity nothing would ever report the field the pulse is
+    built from -- and the first press would compute its payload from 0 and
+    clear every other relay on the card.
+    """
+    calls: list = []
+    coord = make_coordinator(calls)
+    door = make_garage_door(coord=coord, rl8_node=9, relay_channel=1)
+    door.hass = MagicMock()
+
+    await door.async_added_to_hass()
+
+    assert calls == [(DEVICE_TYPE_RL8, 9, RL_FUNCTION_GET_STATE, [])]
+
+
+@pytest.mark.asyncio
+async def test_release_is_built_from_the_field_as_it_stands():
+    """The release must not revert a change made during the pulse.
+
+    The relay is held for half a second.  If another controller switches a
+    different load on the card in that window, releasing from the pre-pulse
+    snapshot would undo it -- the same "disturbs another load" failure the
+    read-modify-write exists to prevent, just moved into a race window.
+    """
+    calls: list = []
+    coord = make_coordinator(calls, relay_bits=0x38)  # relays 4, 5, 6 on
+    # Relay 7 is energised by something else while the door relay is held.
+    coord.relay_bits = MagicMock(return_value=0x78)
+    door = make_garage_door(coord=coord, rl8_node=9, relay_channel=1)
+    door.hass = MagicMock()
+
+    with patch("panja_bridge.cover.asyncio.sleep", new_callable=AsyncMock):
+        await door.async_open_cover()
+
+    assert calls[0][3] == [0x39], "pulse built on the field at press time"
+    assert calls[1][3] == [0x78], "release keeps the mid-pulse change"

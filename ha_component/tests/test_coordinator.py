@@ -11,8 +11,11 @@ from panja_bridge.coordinator import PanjaBridgeCoordinator
 from panja_bridge.const import (
     DEVICE_TYPE_RL6,
     DEVICE_TYPE_IMS,
+    KEYPAD_FUNCTION_GET_KEY_STATE,
     MSG_TYPE_EVENT,
     MSG_TYPE_SUBSCRIBE,
+    RL_FUNCTION_GET_STATE,
+    RL_FUNCTION_SET_STATE,
 )
 
 
@@ -378,3 +381,195 @@ async def test_get_link_state_updated_after_announce():
 
     assert coord.get_link_state(DEVICE_TYPE_IMS, 2, 7) == LINK_STATE_NORMAL_READY
 
+
+# ---------------------------------------------------------------------------
+# Relay bit-field tracking
+# ---------------------------------------------------------------------------
+#
+# Every relay report states the card's whole field, so the coordinator records
+# it for each card on the bus whether or not that card has an entity: a cover's
+# card need not have a switch entity, and a single-channel change has to be a
+# read-modify-write over the real field.
+
+
+def _relay_event_line(function: int, bits: int, node_id: int = 1) -> bytes:
+    """Return one relay-state event as the daemon would send it."""
+    return (json.dumps({
+        "type": MSG_TYPE_EVENT,
+        "device_type": DEVICE_TYPE_RL6,
+        "node_id": node_id,
+        "function": function,
+        "data": [bits],
+    }) + "\n").encode()
+
+
+async def _feed(lines: list[bytes]) -> PanjaBridgeCoordinator:
+    """Run the coordinator over *lines* and return it for inspection."""
+    coord = PanjaBridgeCoordinator(
+        make_mock_hass(asyncio.get_event_loop()), _make_entry(), "localhost", 4196
+    )
+
+    with patch(
+        "asyncio.open_connection",
+        return_value=(MockStreamReader(lines), MockStreamWriter()),
+    ):
+        await coord.async_start()
+        await asyncio.sleep(0.05)
+        await coord.async_stop()
+    return coord
+
+
+def _record_sends(coord: PanjaBridgeCoordinator) -> list[tuple]:
+    """Swap the coordinator's command sender for a recorder."""
+    sent: list[tuple] = []
+
+    async def _send(device_type, node_id, function_code, data):
+        sent.append((device_type, node_id, function_code, data))
+
+    coord.async_send_command = _send
+    return sent
+
+
+class _DelayedRelayReader:
+    """Deliver one line after *delay*, then block until cancelled.
+
+    Lets a test exercise a card answering a state query while the coordinator
+    waits for it.  MockStreamReader signals EOF immediately, which tears the
+    connection down before a query can go out.
+    """
+
+    def __init__(self, line: bytes, delay: float) -> None:
+        self._line = line
+        self._delay = delay
+        self._delivered = False
+
+    async def readline(self) -> bytes:
+        if self._delivered:
+            await asyncio.sleep(3600)   # cancelled by async_stop
+            return b""
+        await asyncio.sleep(self._delay)
+        self._delivered = True
+        return self._line
+
+
+@pytest.mark.asyncio
+async def test_relay_field_is_zero_for_a_card_that_never_reported():
+    coord = PanjaBridgeCoordinator(
+        make_mock_hass(asyncio.get_event_loop()), _make_entry(), "localhost", 4196
+    )
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0
+
+
+@pytest.mark.asyncio
+async def test_relay_state_reply_updates_the_tracked_field():
+    """A card's answer to Get Settings is the field a write must build on."""
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x38)])
+
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x38
+
+
+@pytest.mark.asyncio
+async def test_set_relays_seen_on_the_bus_updates_the_tracked_field():
+    """A Set Relays from another controller also states the whole field."""
+    coord = await _feed([_relay_event_line(RL_FUNCTION_SET_STATE, 0x05)])
+
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x05
+
+
+@pytest.mark.asyncio
+async def test_the_latest_relay_report_wins():
+    coord = await _feed([
+        _relay_event_line(RL_FUNCTION_GET_STATE, 0x38),
+        _relay_event_line(RL_FUNCTION_SET_STATE, 0x39),
+    ])
+
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x39
+
+
+@pytest.mark.asyncio
+async def test_each_relay_card_is_tracked_separately():
+    coord = await _feed([
+        _relay_event_line(RL_FUNCTION_GET_STATE, 0x38, node_id=1),
+        _relay_event_line(RL_FUNCTION_GET_STATE, 0x01, node_id=2),
+    ])
+
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x38
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 2) == 0x01
+
+
+@pytest.mark.asyncio
+async def test_a_non_relay_device_does_not_populate_the_relay_field():
+    """Only relay cards report relay fields, and function codes overlap.
+
+    A keypad's Get Key State is 0x02, the same code as the relay card's Get
+    Settings, so the device type has to be part of the test.
+    """
+    keypad_line = (json.dumps({
+        "type": MSG_TYPE_EVENT,
+        "device_type": DEVICE_TYPE_IMS,
+        "node_id": 1,
+        "function": KEYPAD_FUNCTION_GET_KEY_STATE,
+        "data": [0x38],
+    }) + "\n").encode()
+
+    coord = await _feed([keypad_line])
+
+    assert coord.relay_bits(DEVICE_TYPE_IMS, 1) == 0
+
+
+@pytest.mark.asyncio
+async def test_async_relay_bits_answers_a_known_card_without_asking():
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x38)])
+    sent = _record_sends(coord)
+
+    bits = await coord.async_relay_bits(DEVICE_TYPE_RL6, 1)
+
+    assert bits == 0x38
+    assert sent == [], "a card that has reported needs no query"
+
+
+@pytest.mark.asyncio
+async def test_async_relay_bits_queries_a_card_that_never_reported():
+    """0 is not a safe base for a read-modify-write, so ask rather than assume.
+
+    Starting from 0 sends a byte that clears every relay the command does not
+    set, which on a shared card means unrelated loads going dark.
+    """
+    coord = PanjaBridgeCoordinator(
+        make_mock_hass(asyncio.get_event_loop()), _make_entry(), "localhost", 4196
+    )
+    sent = _record_sends(coord)
+
+    with patch("panja_bridge.coordinator.RELAY_STATE_QUERY_TIMEOUT", 0.02), \
+         patch("panja_bridge.coordinator.RELAY_STATE_QUERY_POLL", 0.01):
+        bits = await coord.async_relay_bits(DEVICE_TYPE_RL6, 4)
+
+    assert sent == [(DEVICE_TYPE_RL6, 4, RL_FUNCTION_GET_STATE, [])]
+    # Falls back to 0 only after asking, and logs a warning when it does.
+    assert bits == 0
+
+
+@pytest.mark.asyncio
+async def test_async_relay_bits_uses_a_reply_that_arrives_while_waiting():
+    """The point of the query: the real field is known by the time it returns."""
+    reader = _DelayedRelayReader(
+        _relay_event_line(RL_FUNCTION_GET_STATE, 0x38), delay=0.02
+    )
+    writer = MockStreamWriter()
+    coord = PanjaBridgeCoordinator(
+        make_mock_hass(asyncio.get_event_loop()), _make_entry(), "localhost", 4196
+    )
+
+    with patch("asyncio.open_connection", return_value=(reader, writer)):
+        await coord.async_start()
+        with patch("panja_bridge.coordinator.RELAY_STATE_QUERY_POLL", 0.01):
+            bits = await coord.async_relay_bits(DEVICE_TYPE_RL6, 1)
+        await coord.async_stop()
+
+    assert bits == 0x38, "a pulse must build on the field the card reported"
+    queries = [
+        m for m in (json.loads(w.decode().rstrip("\n")) for w in writer.written)
+        if m.get("function") == RL_FUNCTION_GET_STATE
+    ]
+    assert len(queries) == 1
+    assert queries[0]["node_id"] == 1

@@ -353,7 +353,9 @@ class PanjaRelaySwitch(SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Close relay 1, leaving the card's other relays as they are."""
-        base = self._coordinator.relay_bits(self._device_type, self._node_id)
+        base = await self._coordinator.async_relay_bits(
+            self._device_type, self._node_id
+        )
         await self._coordinator.async_send_command(
             self._device_type,
             self._node_id,
@@ -367,7 +369,9 @@ class PanjaRelaySwitch(SwitchEntity):
         Sending a bare 0 here would drop every relay on the card, which on a
         shared card means unrelated loads going dark.
         """
-        base = self._coordinator.relay_bits(self._device_type, self._node_id)
+        base = await self._coordinator.async_relay_bits(
+            self._device_type, self._node_id
+        )
         await self._coordinator.async_send_command(
             self._device_type,
             self._node_id,

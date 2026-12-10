@@ -8,18 +8,25 @@ import pytest
 from panja_bridge.switch import PanjaRelaySwitch
 from panja_bridge.const import (
     DEVICE_TYPE_RL6,
+    RL_FUNCTION_GET_STATE,
     RL_FUNCTION_SET_STATE,
-    RELAY_STATE_ON,
-    RELAY_STATE_OFF,
     MSG_TYPE_EVENT,
 )
 
 
-def make_coordinator(send_calls: list) -> MagicMock:
-    """Return a mock coordinator that tracks send_command calls."""
+def make_coordinator(send_calls: list, relay_bits: int = 0) -> MagicMock:
+    """Return a mock coordinator that tracks send_command calls.
+
+    *relay_bits* is the card's current relay bit-field.  A relay write is a
+    read-modify-write over that field, so the mock has to answer with a real
+    int: a bare MagicMock turns the computed payload into a MagicMock and the
+    assertion then compares mocks instead of protocol bytes.
+    """
     coord = MagicMock()
     coord.async_register = MagicMock()
     coord.async_unregister = MagicMock()
+    coord.relay_bits = MagicMock(return_value=relay_bits)
+    coord.async_relay_bits = AsyncMock(return_value=relay_bits)
 
     async def fake_send(dt, nid, fn, data):
         send_calls.append((dt, nid, fn, data))
@@ -49,6 +56,10 @@ async def test_switch_registers_on_add():
     coord.async_register.assert_called_once_with(
         DEVICE_TYPE_RL6, 1, sw._handle_event
     )
+    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_GET_STATE, [])], (
+        "the switch must ask the card for its bit-field, since every write "
+        "it makes is a read-modify-write over that field"
+    )
 
 
 @pytest.mark.asyncio
@@ -77,7 +88,7 @@ def test_switch_handles_on_event():
         "device_type": DEVICE_TYPE_RL6,
         "node_id": 1,
         "function": RL_FUNCTION_SET_STATE,
-        "data": [RELAY_STATE_ON],
+        "data": [0x01],   # bit-field: relay 1 energised
     }
     sw._handle_event(msg)
 
@@ -96,7 +107,7 @@ def test_switch_handles_off_event():
         "device_type": DEVICE_TYPE_RL6,
         "node_id": 1,
         "function": RL_FUNCTION_SET_STATE,
-        "data": [RELAY_STATE_OFF],
+        "data": [0x00],   # bit-field: every relay released
     }
     sw._handle_event(msg)
 
@@ -123,7 +134,8 @@ async def test_switch_turn_on_sends_command():
 
     await sw.async_turn_on()
 
-    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [RELAY_STATE_ON])]
+    # Set Relays carries one absolute bit-field byte; relay 1 is bit 0.
+    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [0x01])]
 
 
 @pytest.mark.asyncio
@@ -134,7 +146,60 @@ async def test_switch_turn_off_sends_command():
 
     await sw.async_turn_off()
 
-    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [RELAY_STATE_OFF])]
+    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [0x00])]
+
+
+@pytest.mark.asyncio
+async def test_switch_turn_on_preserves_the_cards_other_relays():
+    """Energising relay 1 must leave the card's other relays as they were.
+
+    The byte is absolute, so a bare 0x01 would release relays 2-8.  On a
+    shared card those are unrelated loads.
+    """
+    sends = []
+    coord = make_coordinator(sends, relay_bits=0x38)  # relays 4, 5, 6 on
+    sw = make_switch(coord)
+
+    await sw.async_turn_on()
+
+    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [0x39])]
+
+
+@pytest.mark.asyncio
+async def test_switch_turn_off_preserves_the_cards_other_relays():
+    """Releasing relay 1 must not drop the card's other relays.
+
+    A bare 0x00 here would switch off all eight.
+    """
+    sends = []
+    coord = make_coordinator(sends, relay_bits=0x39)  # relays 1, 4, 5, 6 on
+    sw = make_switch(coord)
+
+    await sw.async_turn_off()
+
+    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [0x38])]
+
+
+def test_switch_ignores_another_relay_on_the_same_card():
+    """Relay 1's entity reads relay 1's bit, not "any bit set".
+
+    Reading the field as a boolean made the switch report on whenever an
+    unrelated load on the same card was energised.
+    """
+    sends = []
+    coord = make_coordinator(sends)
+    sw = make_switch(coord)
+    sw.async_write_ha_state = MagicMock()
+
+    sw._handle_event({
+        "type": MSG_TYPE_EVENT,
+        "device_type": DEVICE_TYPE_RL6,
+        "node_id": 1,
+        "function": RL_FUNCTION_SET_STATE,
+        "data": [0x38],   # relays 4, 5, 6 on; relay 1 off
+    })
+
+    assert sw.is_on is False
 
 
 # ===========================================================================
