@@ -65,8 +65,11 @@
 #     revoked token, timeout) is non-blocking — the review job sets
 #     `continue-on-error: true`, so the workflow run still reports success.
 #     The REVIEW VERDICT, however, can participate in branch protection —
-#     via the "Claude verdict" status check (last job below), which fails only
-#     on a request-changes verdict. Merging always remains a human act; never
+#     via the "Claude verdict" status check (last job below), which fails on
+#     a request-changes verdict AND, independently, on any populated
+#     Critical or Major section in the review body (maintainer decision,
+#     2026-12-10: a Major that can merge is not a finding, it is a note).
+#     Merging always remains a human act; never
 #     enable GitHub auto-merge on this repo.
 #
 # openphast note — site data: this repo is public and the site overlay is
@@ -483,12 +486,31 @@ jobs:
                  (findings grouped by severity, each with file:line and a
                  concrete fix).
              Choose the verdict from your findings:
-               - any Critical finding                   -> request-changes
-               - any Major finding (no Critical)        -> comment
-               - zero Critical AND zero Major findings  -> approve
-             Approve ONLY on that last condition — a request-changes verdict
-             can block merge via a required status check, so the verdict must
-             mean exactly what it says. Output nothing after the review body.
+               - any Critical OR Major finding   -> request-changes
+               - only Minor findings             -> comment
+               - no findings at all              -> approve
+             A Major finding blocks: it maps to request-changes, not comment.
+             That changed on 2026-12-10 by maintainer decision — a Major is
+             defined as something that should be fixed, and a gate that lets
+             it merge is not a gate. Do not soften a genuine Major to Minor to
+             avoid blocking; report the severity you actually believe and let
+             the gate do its job. Equally, do not inflate a Minor to Major:
+             the cost of a wrong call is now a blocked merge either way.
+             A Security Finding whose inline severity is CRITICAL or HIGH is
+             a blocking finding too: echo it as a bullet under Critical
+             Issues (CRITICAL) or Major Issues (HIGH) in addition to the
+             Security Findings section, and pick request-changes. The
+             severity sections are what the merge gate reads, and a
+             vulnerability listed only under Security Findings reads to a
+             heading-based scan like no finding at all. The gate also scans
+             security sections for an unquoted CRITICAL/HIGH severity marker,
+             so a missing echo blocks rather than passing silently -- but
+             write the echo anyway, so the review body says plainly what
+             blocked it. MEDIUM and LOW security findings are advisory and
+             need no echo.
+             Approve ONLY when there are no findings — a request-changes
+             verdict can block merge via a required status check, so the
+             verdict must mean exactly what it says. Output nothing after the review body.
              Put all findings in that single review body, grouped by severity,
              each with file:line and a concrete fix. Do not post additional
              comments or extra reviews.
@@ -799,15 +821,135 @@ jobs:
               query($owner: String!, $name: String!, $number: Int!) {
                 repository(owner: $owner, name: $name) {
                   pullRequest(number: $number) {
-                    reviews(last: 50) { nodes { state commit { oid } } }
+                    reviews(last: 50) { nodes { state body commit { oid } } }
                   }
                 }
               }' \
             --jq '[.data.repository.pullRequest.reviews.nodes[]
-                   | select(.commit.oid == env.HEAD_SHA)] | last | .state // "NONE"')
+                   | select(.commit.oid == env.HEAD_SHA)] | last | @json')
+          [ -n "$STATE" ] || STATE='{}'
+          printf '%s' "$STATE" | jq -r '.body // ""' > /tmp/review-body.md
+          STATE=$(printf '%s' "$STATE" | jq -r '.state // "NONE"')
           echo "latest review state on $HEAD_SHA: $STATE"
           if [ "$STATE" = "CHANGES_REQUESTED" ]; then
             echo "::error title=Reviewer requested changes::the automated review on $HEAD_SHA requested changes — address the findings or push a fix to trigger a fresh review."
             exit 1
           fi
+
+      - name: Fail on Critical or Major findings
+        run: |
+          # A second, mechanical reading of the review body, independent of the
+          # verdict line. The prompt maps Critical/Major to request-changes,
+          # but that mapping is model output: this step re-derives the same
+          # answer from the body's own severity sections, so a mis-mapped
+          # verdict cannot let a Major merge.
+          #
+          # A section counts as populated only if it contains a LIST ITEM.
+          # Every review body carries all the severity headings, including
+          # when they hold "(none)" prose -- an approved review has a full
+          # "Major Issues (should fix)" heading above the word none. Keying on
+          # the heading alone would block every PR.
+          #
+          # Heading names are not the whole story. The review format also has
+          # a "Security Findings" section that carries its severity INLINE
+          # per item ("Severity: CRITICAL/HIGH/MEDIUM/LOW"), under a heading
+          # that contains neither "critical" nor "major". A vulnerability
+          # reported only there was invisible to this gate, which is the one
+          # category a merge gate least wants to miss, so security sections
+          # are scanned for an inline CRITICAL or HIGH marker as well.
+          # CRITICAL and HIGH block; MEDIUM and LOW are advisory. That
+          # mapping is a maintainer decision (2026-12-10), made so the gate
+          # does not depend on the model remembering to echo a security
+          # finding into the Critical/Major sections -- the prompt asks for
+          # that echo, but asking is not enforcing.
+          #
+          # Inline code spans are stripped before the severity scan, so a
+          # review that merely cites the token (this PR's reviews quote
+          # `Severity: CRITICAL` while discussing the gate itself) does not
+          # trigger it. A bare unquoted marker in a security section does.
+          #
+          # The security gap was found by review against the overlay repo's
+          # port of this file and fixed there first; this is that fix carried
+          # back, which is the direction fixes normally travel between these
+          # two copies.
+          #
+          # Verified here by extracting this scanner out of the PARSED YAML --
+          # so what ran is what GitHub hands to bash -- and running it over
+          # thirteen bodies: six real reviews from this repo and the overlay,
+          # plus seven hand-written cases (security-only CRITICAL, HIGH and
+          # MEDIUM with a plain label; a bold label, `**Severity**: CRITICAL`;
+          # an underscore label, `__Severity__: HIGH`; and two approved bodies
+          # that quote the severity tokens in backticks, one plain and one
+          # bolded). 13/13 as intended, and the six real bodies were re-run
+          # against the previous version of this step to confirm the change
+          # regresses none of them.
+          #
+          # Honest coverage note: all six real bodies carry populated Major
+          # sections, so they exercise the heading path and the
+          # no-false-positive-from-MEDIUM path. Every security-only path --
+          # including both emphasis forms -- rests entirely on the
+          # hand-written cases: no real review has yet reported a Critical
+          # only under Security Findings, in any spelling.
+          if [ ! -s /tmp/review-body.md ]; then
+            echo "no review body for this head — nothing to scan"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import re, sys, pathlib
+
+          body = pathlib.Path('/tmp/review-body.md').read_text(encoding='utf-8')
+
+          SECTION = re.compile(
+              r'^\s{0,3}#{1,4}\s*(?P<name>[^\n]*?)\s*$(?P<body>.*?)'
+              r'(?=^\s{0,3}#{1,4}\s|\Z)',
+              re.MULTILINE | re.DOTALL)
+          BLOCKING = re.compile(r'\b(critical|major)\b', re.IGNORECASE)
+          SECURITY = re.compile(r'securit', re.IGNORECASE)
+          # Emphasis markers are allowed on BOTH sides of the colon. Bolding
+          # the label alone (`**Severity**: CRITICAL`) is the more common
+          # Markdown habit than bolding the whole phrase
+          # (`**Severity: CRITICAL**`), and an earlier form of this pattern
+          # matched only the latter: after the literal word it required
+          # whitespace-then-colon, and `\s*` does not consume the closing
+          # `**`, so the label-bolded form silently passed the gate.
+          SEVERITY = re.compile(
+              r'severity[*_]{0,2}\s*[:=]\s*[*_]{0,2}\s*(critical|high)\b',
+              re.IGNORECASE)
+          CODE = re.compile(r'```.*?```|`[^`\n]*`', re.DOTALL)
+          ITEM = re.compile(r'^\s{0,3}[-*+]\s+\S', re.MULTILINE)
+
+          hits = []
+          for m in SECTION.finditer(body):
+              name = m.group('name').strip()
+              section = m.group('body')
+              if not ITEM.search(section):
+                  continue
+              if BLOCKING.search(name):
+                  hits.append((name, len(ITEM.findall(section))))
+                  continue
+              if SECURITY.search(name):
+                  found = SEVERITY.findall(CODE.sub(' ', section))
+                  if found:
+                      labels = '/'.join(sorted({s.upper() for s in found}))
+                      hits.append((f'{name} (Severity: {labels})', len(found)))
+
+          if not hits:
+              print('no populated Critical or Major sections, '
+                    'and no CRITICAL/HIGH security findings')
+              sys.exit(0)
+
+          for name, count in hits:
+              print(f'::error title=Blocking findings::{name}: {count} finding(s)')
+          total = sum(c for _, c in hits)
+          # An upper bound, not a distinct count: the prompt asks for a
+          # CRITICAL/HIGH security finding to be echoed into Critical/Major
+          # *and* left in Security Findings, so an obedient review has it
+          # counted under both headings. That never changes the block/pass
+          # decision; saying so keeps the number from reading as a tally.
+          print(f'{total} blocking finding(s) counted across {len(hits)} '
+                'section(s) -- an upper bound, since a security finding '
+                'echoed into Critical/Major is counted under both.')
+          print('Address them, or push a fix to trigger a fresh review.')
+          sys.exit(1)
+          PY
           echo "no blocking verdict — gate passes"
