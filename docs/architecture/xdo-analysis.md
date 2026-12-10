@@ -59,7 +59,7 @@ Panja [subsystem, discovery]
 **DeviceBase** (all PHAST devices inherit this):
 - `Subnet` (Number) — network subnet address
 - `Node` (Number) — node address on subnet
-- `NeuronID` (Text) — unique 6-byte Neuron chip ID (e.g. "01001C628100")
+- `NeuronID` (Text) — unique 6-byte Neuron chip ID (e.g. "010000000001")
 - `HardwareVersion` (Text)
 - `FirmwareVersion` (Text)
 - `DeviceType` (Number) — PHAST device type code
@@ -204,23 +204,23 @@ The VBScript in `OnChangeAssociate.xdo` initializes device associations by looki
 
 | NeuronID | Device Type | Function |
 |---|---|---|
-| `01001C628100` | AS (Audio Switcher 16×16) | 16-zone audio distribution |
-| `0100194C1F00` | IROUT (IR Output card) | IR blaster: Lexicon, VCR, DVD, TV, SAT, Cable, CD, Cassette |
-| `0100194C2A00` | IROUT (IR Output card) | Second IR blaster bank |
-| `010028C10000` | IRIN (IR Input card) | IR input: Dining, Kitchen zones |
-| `010028C0F600` | IRIN (IR Input card) | IR input: upstairs zones |
-| `01008957EE00` | IRIN (IR Input card) | IR input: additional zones |
-| `010028C0EE00` | IRIN (IR Input card) | IR input: Scrapbook East, East Bedroom |
-| `010027721200` | IRIN (IR Input card) | IR input: Foyer, Library |
-| `010027721800` | IRIN (IR Input card) | IR input: upstairs areas |
-| `01001A666600` | IRIN (IR Input card) | IR input: additional |
-| `010023DB1500` | IRIN (IR Input card) | IR input: additional |
-| `010083EC7500` | IRIN (IR Input card) | IR input: additional |
-| `0100252DE900` | Device with ButtonStateLimiter | button state limiting |
-| `0100249D4D00` | Device with AutoButtonBinding | additional zone |
-| `0100249EF800` | Device with AutoButtonBinding | additional zone |
+| `010000000001` | AS (Audio Switcher 16×16) | 16-zone audio distribution |
+| `010000000002` | IROUT (IR Output card) | IR blaster: receiver, VCR, DVD, TV, satellite, cable, CD, cassette |
+| `010000000003` | IROUT (IR Output card) | Second IR blaster bank |
+| `010000000004` | IRIN (IR Input card) | IR input: two ground-floor zones |
+| `010000000005` | IRIN (IR Input card) | IR input: upstairs zones |
+| `010000000006` | IRIN (IR Input card) | IR input: additional zones |
+| `010000000007` | IRIN (IR Input card) | IR input: two upper-floor zones |
+| `010000000008` | IRIN (IR Input card) | IR input: two further ground-floor zones |
+| `010000000009` | IRIN (IR Input card) | IR input: upstairs areas |
+| `01000000000A` | IRIN (IR Input card) | IR input: additional |
+| `01000000000B` | IRIN (IR Input card) | IR input: additional |
+| `01000000000C` | IRIN (IR Input card) | IR input: additional |
+| `01000000000D` | Device with ButtonStateLimiter | button state limiting |
+| `01000000000E` | Device with AutoButtonBinding | additional zone |
+| `01000000000F` | Device with AutoButtonBinding | additional zone |
 
-### 3.2 AS16 Audio Switcher Zone Map (NeuronID `01001C628100`)
+### 3.2 AS16 Audio Switcher Zone Map (NeuronID `010000000001`)
 
 The 16-zone audio matrix was mapped as follows:
 
@@ -255,7 +255,7 @@ The 16-zone audio matrix was mapped as follows:
 | 6 | Layla24_3 | — |
 | 7 | Layla24_4 | — |
 
-### 3.4 IROUT Zone Map (NeuronID `0100194C1F00`)
+### 3.4 IROUT Zone Map (NeuronID `010000000002`)
 
 | Zone ID | Zone Name | Linked Custom Device |
 |---|---|---|

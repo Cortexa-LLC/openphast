@@ -152,9 +152,9 @@ def lookup_by_neuron_id(neuron_id: str) -> Optional[dict]:
 
     Example::
 
-        entry = lookup_by_neuron_id("010042FC7B00")
-        # -> {"neuron_id": "010042FC7B00", "name": "Dining KP",
-        #     "subnet": 2, "node": 5, "fw_version": "3.12", "area": "Dining Room"}
+        entry = lookup_by_neuron_id("010000000002")
+        # -> {"neuron_id": "010000000002", "name": "Kitchen Keypad",
+        #     "subnet": 2, "node": 5, "fw_version": "3.12", "area": "Kitchen"}
     """
     if not neuron_id:
         return None
@@ -169,7 +169,7 @@ def lookup_by_node(subnet: int, node: int) -> Optional[dict]:
     Example::
 
         entry = lookup_by_node(2, 5)
-        # -> {"neuron_id": "010042FC7B00", "name": "Dining KP", ...}
+        # -> {"neuron_id": "010000000002", "name": "Kitchen Keypad", ...}
     """
     return _BY_NODE.get((int(subnet), int(node)))
 
@@ -237,7 +237,7 @@ def lookup_channels(subnet: int, node: int) -> list[dict] | None:
         channels = lookup_channels(1, 24)
         # -> [
         #     {"index": 1, "name": "Patio Rope Light"},
-        #     {"index": 2, "name": "Front Porch Cans"},
+        #     {"index": 2, "name": "Entry Lights"},
         #    ]
     """
     entry = _BY_NODE.get((int(subnet), int(node)))

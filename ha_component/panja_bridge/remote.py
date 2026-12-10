@@ -28,10 +28,10 @@ The platform registers a discovery listener with the coordinator.  When the
 bridge announces a device with device_type 8 (IROUT) or 24 (TCC) one
 ``PanjaRemote`` entity is created for that device.
 
-Known devices (from Landmark project):
-  IROUT — Exterior cage (CF-1): Kenwood 6 Disk CD changer
-  IROUT — Media cage (CF-2): Optoma HD27 projector
-  TCC   — Family Room PHAST TV node: TV, DVD, Receiver
+Typical devices (the specific set is per-installation):
+  IROUT — one card frame: a CD changer
+  IROUT — another card frame: a projector
+  TCC   — a PHAST TV node: TV, DVD, Receiver
 """
 from __future__ import annotations
 

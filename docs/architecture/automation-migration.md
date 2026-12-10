@@ -98,22 +98,27 @@ Three button→scene mappings were confirmed via direct binary analysis
 
 Scene zones extracted from button records across all keypads:
 
+> Scene IDs are assigned per Landmark project, so only the rows marked
+> Confirmed are fixed across installations. The Inferred rows are listed by
+> ID rather than by name: their names come from one site and do not
+> generalise. Read the names for your own system from its project file.
+
 | Scene ID | Name              | Type     | Action     | Level | Source |
 |---------|-------------------|----------|-----------|-------|--------|
 | 142     | House All Off     | lighting | all_off    | 0%    | ✅ Confirmed |
 | 143     | Intercom Activate | intercom | intercom   | —     | ✅ Confirmed |
-| 144     | Garage Full       | lighting | set_level  | 100%  | Inferred (hold) |
-| 145     | Dining Dim        | lighting | set_level  | 30%   | Inferred (press) |
-| 146     | Living Room Dim   | lighting | set_level  | 30%   | Inferred (hold) |
-| 147     | Kitchen Dim       | lighting | set_level  | 30%   | Inferred (press) |
-| 148     | Master Bed Dim    | lighting | set_level  | 30%   | Inferred (press) |
-| 150     | Bonus Dim         | lighting | set_level  | 30%   | Inferred (press) |
-| 151     | Dining Full       | lighting | set_level  | 100%  | Inferred (hold) |
-| 152     | Garage Scene      | lighting | set_level  | 60%   | Inferred (press) |
-| 153     | Kitchen Full      | lighting | set_level  | 100%  | Inferred (hold) |
-| 154     | Living Room Full  | lighting | set_level  | 100%  | Inferred (press) |
+| 144     | Scene 144         | lighting | set_level  | 100%  | Inferred (hold) |
+| 145     | Scene 145         | lighting | set_level  | 30%   | Inferred (press) |
+| 146     | Scene 146         | lighting | set_level  | 30%   | Inferred (hold) |
+| 147     | Scene 147         | lighting | set_level  | 30%   | Inferred (press) |
+| 148     | Scene 148         | lighting | set_level  | 30%   | Inferred (press) |
+| 150     | Scene 150         | lighting | set_level  | 30%   | Inferred (press) |
+| 151     | Scene 151         | lighting | set_level  | 100%  | Inferred (hold) |
+| 152     | Scene 152         | lighting | set_level  | 60%   | Inferred (press) |
+| 153     | Scene 153         | lighting | set_level  | 100%  | Inferred (hold) |
+| 154     | Scene 154         | lighting | set_level  | 100%  | Inferred (press) |
 | 155     | Low Scene         | lighting | set_level  | 10%   | Inferred |
-| 156     | Office Dim        | lighting | set_level  | 30%   | Inferred (press) |
+| 156     | Scene 156         | lighting | set_level  | 30%   | Inferred (press) |
 | 157     | Audio Off         | audio    | audio_off  | —     | Inferred (button) |
 | 161     | Room Off          | lighting | room_off   | 0%    | ✅ Confirmed |
 | 165     | Full Bright       | lighting | set_level  | 100%  | Inferred (hold) |

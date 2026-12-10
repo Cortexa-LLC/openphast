@@ -31,9 +31,7 @@
 --   panja.hdr.packet_type == 0x08            DEVICE_OFFLINE notifications
 --   panja.hdr.packet_type == 0x10            MCU_LINK_STATE updates
 --   panja.recv.subnet == 1                   Inbound events from subnet 1 devices
---   panja.recv.subnet == 1 and panja.recv.node == 14   Master KP (s=1/n=14)
---   panja.recv.subnet == 1 and panja.recv.node == 72   Entry KP  (s=1/n=72)
---   panja.recv.subnet == 2 and panja.recv.node == 79   Kitchen KP (s=2/n=79)
+--   panja.recv.subnet == 2 and panja.recv.node == 5    A single device (addresses are per-installation)
 --   panja.msg.fc == 0x0a                     Key-press events (IMS/DMS)
 --   panja.msg.fc == 0x0b                     Level-change events (MLC)
 --   panja.msg.fc == 0x01                     Version/announce packets

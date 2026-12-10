@@ -176,7 +176,7 @@ IMS_BUTTON_IDS: list[tuple[int, str, str]] = [
 
 # DMS keypad button IDs (1-based).  The DMS has no physical engravings —
 # buttons select the corresponding LCD menu line.  Labels match the default
-# Kitchen KP display configuration from Landmark; other DMS keypads share
+# DMS display configuration from Landmark; other DMS keypads share
 # the same button IDs, labels vary by programmed menu content.
 # Layout (6 line-select buttons + Bar):
 #   [ Line 1 ] [ Line 2 ] [ Line 3 ]
