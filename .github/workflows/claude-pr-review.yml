@@ -496,6 +496,18 @@ jobs:
              avoid blocking; report the severity you actually believe and let
              the gate do its job. Equally, do not inflate a Minor to Major:
              the cost of a wrong call is now a blocked merge either way.
+             A Security Finding whose inline severity is CRITICAL or HIGH is
+             a blocking finding too: echo it as a bullet under Critical
+             Issues (CRITICAL) or Major Issues (HIGH) in addition to the
+             Security Findings section, and pick request-changes. The
+             severity sections are what the merge gate reads, and a
+             vulnerability listed only under Security Findings reads to a
+             heading-based scan like no finding at all. The gate also scans
+             security sections for an unquoted CRITICAL/HIGH severity marker,
+             so a missing echo blocks rather than passing silently -- but
+             write the echo anyway, so the review body says plainly what
+             blocked it. MEDIUM and LOW security findings are advisory and
+             need no echo.
              Approve ONLY when there are no findings — a request-changes
              verdict can block merge via a required status check, so the
              verdict must mean exactly what it says. Output nothing after the review body.
@@ -836,10 +848,45 @@ jobs:
           # Every review body carries all the severity headings, including
           # when they hold "(none)" prose -- an approved review has a full
           # "Major Issues (should fix)" heading above the word none. Keying on
-          # the heading alone would block every PR. Verified against six real
-          # review bodies (two request-changes, one approved, three comment):
-          # 6/6 correct, including the approved body whose "Positive
-          # Observations" section is full of bullets.
+          # the heading alone would block every PR.
+          #
+          # Heading names are not the whole story. The review format also has
+          # a "Security Findings" section that carries its severity INLINE
+          # per item ("Severity: CRITICAL/HIGH/MEDIUM/LOW"), under a heading
+          # that contains neither "critical" nor "major". A vulnerability
+          # reported only there was invisible to this gate, which is the one
+          # category a merge gate least wants to miss, so security sections
+          # are scanned for an inline CRITICAL or HIGH marker as well.
+          # CRITICAL and HIGH block; MEDIUM and LOW are advisory. That
+          # mapping is a maintainer decision (2026-12-10), made so the gate
+          # does not depend on the model remembering to echo a security
+          # finding into the Critical/Major sections -- the prompt asks for
+          # that echo, but asking is not enforcing.
+          #
+          # Inline code spans are stripped before the severity scan, so a
+          # review that merely cites the token (this PR's reviews quote
+          # `Severity: CRITICAL` while discussing the gate itself) does not
+          # trigger it. A bare unquoted marker in a security section does.
+          #
+          # The security gap was found by review against the overlay repo's
+          # port of this file and fixed there first; this is that fix carried
+          # back, which is the direction fixes normally travel between these
+          # two copies.
+          #
+          # Verified here by extracting this scanner out of the PARSED YAML --
+          # so what ran is what GitHub hands to bash -- and running it over
+          # ten bodies: six real reviews from this repo and the overlay, plus
+          # four hand-written cases (security-only CRITICAL, security-only
+          # HIGH, security-only MEDIUM, and an approved body quoting both
+          # severity tokens in backticks). 10/10 as intended, and the six
+          # real bodies were re-run against the previous version of this step
+          # to confirm the change regresses none of them.
+          #
+          # Honest coverage note: all six real bodies carry populated Major
+          # sections, so they exercise the heading path and the
+          # no-false-positive-from-MEDIUM path. The security-only paths rest
+          # entirely on the hand-written cases -- no real review has yet
+          # reported a Critical only under Security Findings.
           if [ ! -s /tmp/review-body.md ]; then
             echo "no review body for this head — nothing to scan"
             exit 0
@@ -854,17 +901,30 @@ jobs:
               r'(?=^\s{0,3}#{1,4}\s|\Z)',
               re.MULTILINE | re.DOTALL)
           BLOCKING = re.compile(r'\b(critical|major)\b', re.IGNORECASE)
+          SECURITY = re.compile(r'securit', re.IGNORECASE)
+          SEVERITY = re.compile(
+              r'severity\s*[:=]\s*\*{0,2}\s*(critical|high)\b', re.IGNORECASE)
+          CODE = re.compile(r'```.*?```|`[^`\n]*`', re.DOTALL)
           ITEM = re.compile(r'^\s{0,3}[-*+]\s+\S', re.MULTILINE)
 
           hits = []
           for m in SECTION.finditer(body):
-              name = m.group('name')
-              if BLOCKING.search(name) and ITEM.search(m.group('body')):
-                  count = len(ITEM.findall(m.group('body')))
-                  hits.append((name.strip(), count))
+              name = m.group('name').strip()
+              section = m.group('body')
+              if not ITEM.search(section):
+                  continue
+              if BLOCKING.search(name):
+                  hits.append((name, len(ITEM.findall(section))))
+                  continue
+              if SECURITY.search(name):
+                  found = SEVERITY.findall(CODE.sub(' ', section))
+                  if found:
+                      labels = '/'.join(sorted({s.upper() for s in found}))
+                      hits.append((f'{name} (Severity: {labels})', len(found)))
 
           if not hits:
-              print('no populated Critical or Major sections')
+              print('no populated Critical or Major sections, '
+                    'and no CRITICAL/HIGH security findings')
               sys.exit(0)
 
           for name, count in hits:
