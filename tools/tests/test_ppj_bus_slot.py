@@ -283,3 +283,65 @@ class TestAnUnmatchedModuleOnlyGetsTheSlotWhenNothingElseClaimsIt:
         assert out.count("WARNING") == 2
         assert "Charlie Relays" in out
         assert "Delta Relays" in out
+
+
+class TestTwoProjectRecordsClaimingOneDeviceAreRefused:
+    """The name join had the silent half of a guard the slot join has.
+
+    Phase 2 matches a project record to a wire device by name.  When two
+    records matched the SAME device the second simply overwrote the first's
+    type_code and sub-devices and said nothing -- while the slot path, for the
+    same class of collision, publishes for neither and reports both.
+
+    Which record is right is not a question the inputs answer, and the squashed
+    fallback join can over-match, so the honest reading of two claims is that
+    neither is trustworthy.  Counting claims up front keeps that
+    order-independent: the answer cannot depend on which record the parser
+    happened to emit first.
+    """
+
+    def _merge(self):
+        neuron = {"devices": [
+            {"name": "Tango Module", "subnet": 1, "node": 9,
+             "neuron_id": "0100000000C1", "fw_version": "3.12"},
+            {"name": "Victor Module", "subnet": 1, "node": 11,
+             "neuron_id": "0100000000C2", "fw_version": "3.12"},
+        ]}
+        ppj_full = {"devices": [
+            {"name": "Tango Module", "type_code": "PLC-IN7", "subnet": 1,
+             "bus_slot": 16, "contacts": [{"index": 1, "name": "Alpha"}]},
+            # Same device by the whitespace-insensitive join.
+            {"name": "Tango  Module", "type_code": "PLC-RL8", "subnet": 1,
+             "bus_slot": 24, "channels": [{"index": 1, "name": "Bravo"}]},
+            # A single, unambiguous claim: the control.
+            {"name": "Victor Module", "type_code": "PLC-RL8", "subnet": 1,
+             "bus_slot": 32, "channels": [{"index": 1, "name": "Charlie"}]},
+        ]}
+        cache, _ = M.build_cache(neuron, {"devices": []}, ppj_full)
+        return {e["name"]: e for e in cache}
+
+    def test_a_doubly_claimed_device_gets_neither_record(self):
+        by_name = self._merge()
+        entry = by_name["Tango Module"]
+        assert "contacts" not in entry
+        assert "channels" not in entry
+        assert not entry.get("type_code")
+
+    def test_the_doubly_claimed_device_keeps_its_wire_identity(self):
+        """Refusing the project data must not damage what phase 1 established."""
+        by_name = self._merge()
+        entry = by_name["Tango Module"]
+        assert entry["node"] == 9
+        assert entry["neuron_id"] == "0100000000C1"
+
+    def test_a_singly_claimed_device_is_unaffected(self):
+        by_name = self._merge()
+        entry = by_name["Victor Module"]
+        assert entry["type_code"] == "PLC-RL8"
+        assert entry["channels"] == [{"index": 1, "name": "Charlie"}]
+
+    def test_both_claimants_are_reported(self, capsys):
+        self._merge()
+        out = capsys.readouterr().out
+        assert "Tango Module" in out
+        assert "PLC-IN7" in out and "PLC-RL8" in out

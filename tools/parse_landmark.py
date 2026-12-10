@@ -61,6 +61,7 @@ import struct
 import re
 import json
 import argparse
+from collections import Counter
 from pathlib import Path
 
 from _project import project_dir
@@ -413,7 +414,7 @@ def _ppj_find_section_headers(data: bytes) -> list[tuple[int, int, str]]:
     sorted by file position.
     """
     results: list[tuple[int, int, str]] = []
-    scan_start = 0x08000   # section headers do not appear in the file header
+    scan_start = _PPJ_SECTION_SCAN_START
     scan_end   = len(data) - 16
 
     for dev_type_id, type_code in (
@@ -458,6 +459,120 @@ def _ppj_extract_lo_names(data: bytes, start: int, end: int) -> list[str]:
                 continue
         pos += 1
     return names
+
+
+# A logical object is written as a name followed by the literal type string
+# 'Unknown'.  Finding that marker and reading backwards is what makes a
+# whole-file sweep cheap: one bounded backward read per hit, rather than
+# attempting a string read at every byte.
+_PPJ_LO_TYPE_MARKER = struct.pack('<I', 8) + b'Unknown\x00'
+
+# Neither section headers nor logical objects appear in the file header, and
+# both sweeps start past it.  One constant, so the two cannot drift apart.
+_PPJ_SECTION_SCAN_START = 0x08000
+
+# How a card announces itself as the owner of the load named just before it.
+# These are the objects the positional parser discarded as noise; they are in
+# fact the only statement of ownership the file makes.
+_LO_OWNER_PATTERNS = (
+    ('Relay Controller', 'PLC-RL8'),
+    ('Contact Switch',   'PLC-IN7'),
+)
+
+# Outputs per card.  A logical controller can drive more loads than one card
+# carries, and Landmark fills a card before continuing onto the next of the
+# same kind -- so the capacity is what separates one card's list from the
+# next's.  Named for the hardware: an RL8 has eight relays, an IN7 seven
+# inputs.
+_SUBDEVICE_CAPACITY = {'PLC-RL8': 8, 'PLC-IN7': 7}
+
+
+def _ppj_norm_name(name: str) -> str:
+    """Normalise a device name for joining across sources.
+
+    Runs of whitespace are collapsed and case is dropped, because the project
+    file and the wire data do not always agree on either.
+    """
+    return ' '.join(name.split()).lower()
+
+
+def _ppj_subdevice_owner_type(name: str) -> str | None:
+    """Return the card type *name* identifies as an owner, or None."""
+    for pattern, type_code in _LO_OWNER_PATTERNS:
+        if pattern in name:
+            return type_code
+    return None
+
+
+# The fewest stem characters that can identify a card; see
+# _ppj_card_matches_owner.
+_PPJ_MIN_OWNER_STEM = 3
+
+
+def _ppj_owner_stem(owner: str) -> list[str]:
+    """Return the words of an owner object's name that name the *card*.
+
+    An owner object is named "<card> <kind>" -- the kind being the phrase that
+    identified it as an owner at all.  Dropping that phrase leaves the part
+    that says which card, which is what matches the card's own device record.
+
+    Words, not a string, because the match has to respect word boundaries: as
+    a character prefix a shorter stem claims a longer card ('Tang' matches
+    'Tango Relay Card'), and with both cards present the two lists simply swap
+    -- a plausible-looking wrong list, which is what this join exists to stop.
+    """
+    stem = owner
+    for pattern, _type_code in _LO_OWNER_PATTERNS:
+        stem = stem.replace(pattern, ' ')
+    return _ppj_norm_name(stem).split()
+
+
+def _ppj_card_matches_owner(rec_name: str, stem: list[str]) -> bool:
+    """True if *rec_name* is the card an owner with *stem* names."""
+    if not stem or sum(len(word) for word in stem) < _PPJ_MIN_OWNER_STEM:
+        # Too little left to be evidence of anything: it would match cards it
+        # has nothing to do with, and a wrong match is worse than none because
+        # the positional fallback at least warns.
+        return False
+    return _ppj_norm_name(rec_name).split()[:len(stem)] == stem
+
+
+def _ppj_extract_owned_loads(data: bytes, start: int, end: int
+                              ) -> list[tuple[str, tuple[str, ...]]]:
+    """Return ``[(load_name, (owner_object_names, ...))]`` in file order.
+
+    Landmark does not store a card's sub-devices inside the card's record.  It
+    stores each load as a logical object and follows it with one object per
+    card that serves it -- a door watched by a contact card and driven by a
+    relay card is followed by both, a load driven only is followed by one, and
+    a name that is not a load at all is followed by neither.
+
+    Reading that link is what replaced guessing ownership from byte ranges.
+    The guess could not express a load on two cards, could not tell a load from
+    an unrelated name sitting in the same range, and silently dropped loads
+    stored past the last section header.
+    """
+    seq: list[tuple[str, list[str]]] = []
+    pos = data.find(_PPJ_LO_TYPE_MARKER, start, end)
+    while pos != -1:
+        name, _ = _ppj_lenstr_ending_at(data, pos)
+        # Some records carry a second type marker, and reading back from it
+        # recovers the type string itself rather than a name.  Left in, that
+        # phantom entered the list as a load called 'Unknown' and, being the
+        # nearest preceding load, captured the owner object belonging to the
+        # real load before it -- costing that load its card and seating
+        # 'Unknown' in its place.
+        if name and len(name) >= 4 and name != 'Unknown':
+            if _ppj_subdevice_owner_type(name) is not None:
+                # An owner object attaches to the load it follows.  With no
+                # preceding load it owns nothing and is dropped, which is the
+                # right reading of a stray marker.
+                if seq:
+                    seq[-1][1].append(name)
+            else:
+                seq.append((name, []))
+        pos = data.find(_PPJ_LO_TYPE_MARKER, pos + 1, end)
+    return [(name, tuple(owners)) for name, owners in seq]
 
 
 def _derive_contact_device_class(name: str) -> str | None:
@@ -509,6 +624,167 @@ def _ppj_rl8_section_lo_names(data: bytes, headers: list, rl8_header_pos: int
     return _ppj_extract_lo_names(data, start, rl8_header_pos)
 
 
+def _ppj_resolve_subdevice_owners(data: bytes, headers: list,
+                                  warn_for: frozenset[str] = frozenset()
+                                  ) -> dict[int, list[str]]:
+    """Map each capacity-card header index to the load names it owns.
+
+    *warn_for* names the card types whose problems the caller cares about.
+    A regen asking only for audio zones has no use for a complaint about a
+    relay card, and printing one reads as unrelated noise.
+
+    Ownership is recovered in two steps, and the order matters.
+
+    *Grouping.*  Loads are grouped by the OWNER object, not merely by card
+    type.  A card serves one controller, so two independent relay controllers
+    must not have their loads poured into one list: the first card would
+    swallow the second controller's loads up to its capacity and the second
+    would be left with the remainder.
+
+    *Assignment.*  Each group goes to the card its owner object NAMES.  An
+    owner is named "<card> <kind>", so dropping the kind leaves a stem that
+    matches the card's own device record.  Assignment used to be positional --
+    the groups of a type handed to the cards of that type in header order, one
+    apiece -- which silently assumed every card owns at least one load.  An
+    idle card owns none and so produces no group, sliding the queue by one:
+    the idle card absorbed the next controller's entire list and that
+    controller's own card was left empty.  Both halves are silent and both
+    read as plausible, which is the byte-range failure this code replaced,
+    promoted from per-channel to per-controller granularity.
+
+    Spill survives assignment: a controller driving more loads than one card
+    carries fills its own card, then continues onto the following cards of the
+    same type that no owner claims -- which is the order Landmark writes.
+    """
+    owned = _ppj_extract_owned_loads(data, _PPJ_SECTION_SCAN_START,
+                                     headers[-1][0])
+
+    groups: dict[str, list[tuple[str, list[str]]]] = {
+        tc: [] for tc in _SUBDEVICE_CAPACITY}
+    group_index: dict[tuple[str, str], list[str]] = {}
+    for name, owners in owned:
+        for owner in owners:
+            type_code = _ppj_subdevice_owner_type(owner)
+            if type_code is None:
+                continue
+            group = group_index.get((type_code, owner))
+            if group is None:
+                group = []
+                group_index[(type_code, owner)] = group
+                groups[type_code].append((owner, group))
+            group.append(name)
+
+    # The cards of each capacity type, in header order, with the name their
+    # device record carries -- the thing an owner stem is matched against.
+    cards: dict[str, list[tuple[int, str]]] = {tc: [] for tc in _SUBDEVICE_CAPACITY}
+    for idx, (h_pos, _dev_type_id, type_code) in enumerate(headers):
+        if type_code not in _SUBDEVICE_CAPACITY:
+            continue
+        rec_pos, rec_name, rec_tc = _ppj_find_device_record(data, h_pos, scan=256)
+        if rec_pos is None or rec_tc != type_code:
+            continue
+        cards[type_code].append((idx, rec_name or ''))
+
+    resolved: dict[int, list[str]] = {}
+    for type_code, type_groups in groups.items():
+        capacity = _SUBDEVICE_CAPACITY[type_code]
+        type_cards = cards[type_code]
+        warn = type_code in warn_for
+        claimed: dict[int, list[str]] = {}
+
+        # Assign the groups whose stem fits exactly one unclaimed card, and
+        # repeat while that keeps narrowing the rest.  One card's name can be
+        # a word-prefix of another's -- 'Tango' fits both 'Tango Relays' and
+        # 'Tango Lower Relays' -- and taking the first match would pick by
+        # header order, silently, because a match was found and was merely the
+        # wrong one.  The narrower stem settles it: 'Tango Lower' fits one
+        # card only, so claiming it first leaves 'Tango' a single candidate.
+        waiting = list(type_groups)
+        while waiting:
+            deferred: list[tuple[str, list[str]]] = []
+            for owner, group in waiting:
+                stem = _ppj_owner_stem(owner)
+                hits = [idx for idx, rec_name in type_cards
+                        if idx not in claimed
+                        and _ppj_card_matches_owner(rec_name, stem)]
+                if len(hits) == 1:
+                    claimed[hits[0]] = group
+                else:
+                    deferred.append((owner, group))
+            if len(deferred) == len(waiting):
+                # No group narrowed this round, so none ever will.
+                break
+            waiting = deferred
+
+        # Whatever is still waiting cannot be settled from the file, so it
+        # keeps the old positional handout -- the only reading left -- and says
+        # which of the two reasons it is, because an unrecognised naming
+        # convention and a name collision call for different corrections.
+        for owner, group in waiting:
+            stem = _ppj_owner_stem(owner)
+            rival = [rec_name for idx, rec_name in type_cards
+                     if idx not in claimed
+                     and _ppj_card_matches_owner(rec_name, stem)]
+            free = next((idx for idx, _rec_name in type_cards
+                         if idx not in claimed), None)
+            if free is None:
+                if warn:
+                    print(f"[PPJ] WARNING: owner object {owner!r} names "
+                          f"{len(group)} load(s) but no {type_code} card is "
+                          f"left to hold them; they are dropped. Check the "
+                          f"card's name in the project file.", file=sys.stderr)
+                continue
+            if warn and len(rival) > 1:
+                print(f"[PPJ] WARNING: owner object {owner!r} matches more "
+                      f"than one {type_code} card by name "
+                      f"({', '.join(repr(n) for n in rival)}); nothing in the "
+                      f"file says which, so file order decides. Verify the "
+                      f"resulting lists.", file=sys.stderr)
+            elif warn:
+                # Distinguish the two ways a lone candidate can be missing: no
+                # card is named for this owner at all, or one is but another
+                # owner with the same stem reached it first.  They call for
+                # different corrections, so the diagnostic names the cause
+                # rather than blaming the naming in both cases.
+                taken_match = [rec_name for idx, rec_name in type_cards
+                               if idx in claimed
+                               and _ppj_card_matches_owner(rec_name, stem)]
+                if taken_match:
+                    print(f"[PPJ] WARNING: owner object {owner!r} names "
+                          f"{type_code} card(s) "
+                          f"({', '.join(repr(n) for n in taken_match)}) that "
+                          f"another owner with the same stem claimed first; "
+                          f"falling back to file order. Two controllers share "
+                          f"a name prefix -- verify the resulting lists.",
+                          file=sys.stderr)
+                else:
+                    print(f"[PPJ] WARNING: owner object {owner!r} matches no "
+                          f"{type_code} card by name; falling back to file "
+                          f"order. Verify the resulting list.",
+                          file=sys.stderr)
+            claimed[free] = group
+
+        # Serve the cards in header order, carrying a controller's overflow
+        # forward onto the unclaimed cards that follow it.
+        pending: list[str] = []
+        for idx, rec_name in type_cards:
+            if idx in claimed:
+                if pending and warn:
+                    print(f"[PPJ] WARNING: {len(pending)} load(s) overflowed "
+                          f"onto {type_code} card {rec_name!r}, which has an "
+                          f"owner of its own; the overflow is dropped: "
+                          f"{', '.join(pending)}", file=sys.stderr)
+                pending = list(claimed[idx])
+            resolved[idx] = pending[:capacity]
+            pending = pending[capacity:]
+        if pending and warn:
+            print(f"[PPJ] WARNING: {len(pending)} {type_code} load(s) did not "
+                  f"fit on any card and are dropped: {', '.join(pending)}",
+                  file=sys.stderr)
+
+    return resolved
+
+
 def enrich_ppj_devices(devices: list[dict], data: bytes,
                         do_contacts: bool = True,
                         do_zones: bool = True,
@@ -548,15 +824,35 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
     # an IROUT and a BTC all sitting on one -- so a slot-only key keeps just
     # the last of them and can hand it another device's contacts or zones.
     # Adding the type code separates the kinds that actually collide.  Two
-    # devices of the SAME target type on one slot would still be ambiguous;
-    # that is not known to occur, and nothing here can distinguish them,
-    # because the project file holds no address to tell them apart.
+    # devices of the SAME target type on one slot are not separable by address
+    # at all, since the project file holds none that differs -- but the name
+    # join below does separate them, and only two that ALSO share a name are
+    # left ambiguous.  Those fall back to this key and collapse onto one
+    # entry, as they did before.
     by_sn: dict[tuple, dict] = {}
     for dev in devices:
         if dev.get('type_code') in target_tc:
             key = (dev.get('subnet', 0), dev.get('bus_slot', 0),
                    dev.get('type_code'))
             by_sn[key] = dev
+
+    # Preferred join: the device record carries the card's NAME, which tells
+    # apart two cards of one kind on one slot where the slot cannot.  Keyed
+    # with the type code so a name shared across kinds cannot cross over, and
+    # only for names claimed once -- two cards of one kind sharing a name are
+    # no more separable than two sharing a slot, and the slot key remains the
+    # fallback for them and for any record whose name does not match.
+    name_claims: Counter[tuple[str | None, str]] = Counter(
+        (dev.get('type_code'), _ppj_norm_name(dev.get('name', '')))
+        for dev in devices if dev.get('type_code') in target_tc
+    )
+    by_name: dict[tuple, dict] = {
+        (dev.get('type_code'), _ppj_norm_name(dev.get('name', ''))): dev
+        for dev in devices
+        if dev.get('type_code') in target_tc
+        and name_claims[(dev.get('type_code'),
+                         _ppj_norm_name(dev.get('name', '')))] == 1
+    }
 
     if not by_sn:
         return
@@ -566,13 +862,24 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
     if not headers:
         return
 
-    # For each section header, find the device record that follows it, then
-    # extract logical-object names from the binary section that precedes it.
+    # Ownership is stated across the whole file, not within any one section, so
+    # it is resolved once here rather than per header.  The result is final:
+    # the header loop below only reads off what each card was given.
     #
-    # Key design: each header's "section" starts just after the *previous*
-    # section header's device record.  We give a generous 600-byte offset to
-    # skip past the previous device record (name + type_code + PHAST + channel
-    # list), ensuring we start in clean territory.
+    # Scoped to the sub-devices the caller actually asked for: a zones-only
+    # regen has no use for the whole-file scan, nor for a complaint about a
+    # relay card it is not collecting.
+    wanted = frozenset(
+        type_code for type_code, flag in (('PLC-IN7', do_contacts),
+                                          ('PLC-RL8', do_channels)) if flag)
+    owned_by_header = (_ppj_resolve_subdevice_owners(data, headers, wanted)
+                       if wanted else {})
+
+    # For each section header, find the device record that follows it, join it
+    # to the device it describes, and hand the device its sub-devices: the
+    # ownership link's verdict for a relay or contact card, and -- for the
+    # AS16 alone, whose zone names carry no owner object -- the names of the
+    # logical-object section identified below.
     for i, (h_pos, dev_type_id, type_code) in enumerate(headers):
         rec_pos, rec_name, rec_tc = _ppj_find_device_record(data, h_pos, scan=256)
         if rec_pos is None or rec_tc != type_code:
@@ -595,164 +902,114 @@ def enrich_ppj_devices(devices: list[dict], data: bytes,
         except Exception:
             continue
 
-        dev = by_sn.get((subnet, bus_slot, type_code))
+        dev = None
+        if rec_name:
+            dev = by_name.get((type_code, _ppj_norm_name(rec_name)))
+        if dev is None:
+            dev = by_sn.get((subnet, bus_slot, type_code))
         if dev is None:
             continue  # this device is not in the target list
 
-        # Determine the scan range for logical objects preceding this header.
-        #
-        # Binary layout insight: in Landmark's PPJ format, the logical-object
-        # records for the Equipment Room RL8, IN7, and AS16 all appear in the
-        # same large "pre-RL8-header" section.  Specifically:
-        #
-        #   [audio-zone LOs] [relay/contact LOs] → RL8 section header → RL8 device record
-        #                                        → IN7 section header → IN7 device record
-        #                                        → AS16 section header → AS16 device record
-        #
-        # Therefore:
-        # - PLC-RL8 (Equipment Room): scan the section ending at the RL8 header
-        # - PLC-IN7: use the same RL8 section (contacts share names with RL8 outputs)
-        # - PLB-AS16: use the same RL8 section (zones are embedded there)
-        # - PLC-RL8 (other instances, e.g. Garage RL8): scan their own section
-        #   (between the previous device's record end and their section header)
-        #
-        # The zone/contact split is handled by downstream filtering (zone_lo vs other_lo).
-
-        if type_code in ('PLC-IN7', 'PLB-AS16'):
-            rl8_positions = [hp for hp, _, tc in headers if tc == 'PLC-RL8']
-            if not rl8_positions:
-                continue
-
-            if type_code == 'PLB-AS16':
-                # Zone names live in the Equipment Room RL8's section, which is
-                # NOT reliably the nearest preceding RL8.  Once the AS16 object
-                # sorts after a second RL8 -- adding a single keypad object was
-                # enough -- nearest-preceding selects that second section, which
-                # holds no zone names, and every zone is silently dropped.
-                # So identify the section by what it contains, not by position.
-                #
-                # "Contains a zone name" is too weak a test on its own.  'Zone'
-                # is overloaded across PHAST -- MLC dimmer channels carry a
-                # zone_id -- and a relay channel named "Pool Zone" or "HVAC
-                # Zone 1" is entirely plausible.  Taking the FIRST section with
-                # any match would adopt such a section wholesale and hand the
-                # AS16 the wrong zone list: a worse failure than the empty list
-                # this replaced, and just as silent.  So score every section
-                # and take the strongest, which a lone decoy name cannot win.
-                scored = []
-                for rl8_pos in rl8_positions:
-                    candidate = _ppj_rl8_section_lo_names(data, headers, rl8_pos)
-                    hits = sum(1 for n in candidate if _is_zone_name(n))
-                    if hits:
-                        scored.append((hits, candidate))
-                scored.sort(key=lambda s: s[0], reverse=True)
-                if len(scored) > 1:
-                    print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: "
-                          f"{len(scored)} RL8 sections contain zone-like names "
-                          f"({', '.join(str(h) for h, _ in scored)} matches); "
-                          f"using the section with the most. Check the result "
-                          f"if a relay channel is named like an audio zone.",
-                          file=sys.stderr)
-                if scored and scored[0][0] == 1:
-                    print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: the chosen "
-                          f"RL8 section contains only ONE zone-like name; that is "
-                          f"weak evidence it is the right section. Verify the "
-                          f"zone list.", file=sys.stderr)
-                lo_names = scored[0][1] if scored else []
-                if not lo_names:
-                    print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: no zone "
-                          f"names in any of {len(rl8_positions)} RL8 section(s); "
-                          f"zones left empty. If this project names zones "
-                          f"differently, _is_zone_name needs to learn that form.",
-                          file=sys.stderr)
-            else:
-                # Contact names are not self-identifying, so the IN7 keeps the
-                # nearest-preceding rule.  It carries the same latent fragility
-                # if an IN7 ever sorts after a second RL8.
-                preceding = [hp for hp in rl8_positions if hp < h_pos]
-                if not preceding:
-                    continue
-                lo_names = _ppj_rl8_section_lo_names(
-                    data, headers, preceding[-1])
-
-        elif type_code == 'PLC-RL8':
-            # For RL8: use the section between the previous device record and this header.
-            if i == 0:
-                sect_start = max(0, h_pos - 60000)
-            else:
-                prev_rec, _, _ = _ppj_find_device_record(data, headers[i - 1][0], 256)
-                # Account for the full previous device record (name + channels can be large)
-                if prev_rec:
-                    # Find the end of the previous device record by reading its channel list
-                    prev_brand_end = prev_rec
-                    for _ in range(3):
-                        sl = struct.unpack_from('<I', data, prev_brand_end)[0]
-                        if sl < 2 or sl > 512:
-                            prev_brand_end = None
-                            break
-                        prev_brand_end += 4 + sl
-                    if prev_brand_end:
-                        try:
-                            pnc = struct.unpack_from('<I', data, prev_brand_end + 8)[0]
-                            if 0 <= pnc <= 64:
-                                prev_brand_end += 12 + pnc * 16
-                        except Exception:
-                            pass
-                    sect_start = (prev_brand_end + 200) if prev_brand_end else (prev_rec + 600)
-                else:
-                    sect_start = max(0, h_pos - 60000)
-            lo_names = _ppj_extract_lo_names(data, sect_start, h_pos)
-        else:
-            lo_names = []
-
-        if not lo_names:
-            # Silent success with an empty list is the shape of the original
-            # bug; say so rather than let a regenerated overlay lose names.
-            if type_code == 'PLC-IN7':
-                print(f"[PPJ] WARNING: IN7 s={subnet} slot={bus_slot}: no logical-object "
-                      f"names in the preceding RL8 section; contacts left empty",
-                      file=sys.stderr)
+        if type_code in _SUBDEVICE_CAPACITY:
+            # Relay channels and contact inputs come from the ownership link,
+            # settled across the whole file before any card was served; read
+            # this card's share off rather than take a turn in a queue.
+            taken = owned_by_header.get(i, [])
+            if not taken and type_code in wanted:
+                # Silent success with an empty list is the shape of the
+                # original bug, so a card that ends up holding nothing says
+                # so -- whether it genuinely owns no loads or a match failed.
+                print(f"[PPJ] WARNING: {type_code} card {rec_name!r} "
+                      f"(s={subnet} slot={bus_slot}): no owned loads in the "
+                      f"project file; its list is left empty. Expected names "
+                      f"here means the ownership link or the card's name "
+                      f"needs checking.", file=sys.stderr)
+            if type_code == 'PLC-IN7' and do_contacts:
+                dev['contacts'] = [
+                    {
+                        'index':        idx,
+                        'name':         name,
+                        'device_class': _derive_contact_device_class(name),
+                    }
+                    for idx, name in enumerate(taken, start=1)
+                ]
+            elif type_code == 'PLC-RL8' and do_channels:
+                dev['channels'] = [
+                    {'index': idx, 'name': name}
+                    for idx, name in enumerate(taken, start=1)
+                ]
             continue
 
-        # Split lo_names into zone names and non-zone names.
-        # Landmark audio zone names consistently end in "audio zone" or " zone".
-        zone_lo  = [n for n in lo_names if _is_zone_name(n)]
-        other_lo = [n for n in lo_names if n not in zone_lo]
+        # Only the AS16 reaches here.  Relay channels and contact inputs are
+        # settled above from the ownership link, which every RL8 and IN7 goes
+        # through; the positional scans those two used to need are gone with
+        # it.  Zone names carry no owner object, so the AS16 still has to find
+        # the section holding them.
+        if type_code != 'PLB-AS16':
+            continue
 
-        if type_code == 'PLC-IN7' and do_contacts:
-            # IN7 contacts share names with the preceding RL8 relay outputs.
-            # Zone names are excluded — they belong to the AS16.
-            contacts = [
-                {
-                    'index':        idx,
-                    'name':         name,
-                    'device_class': _derive_contact_device_class(name),
-                }
-                for idx, name in enumerate(other_lo, start=1)
-            ]
-            dev['contacts'] = contacts
+        rl8_positions = [hp for hp, _, tc in headers if tc == 'PLC-RL8']
+        if not rl8_positions:
+            continue
 
-        elif type_code == 'PLB-AS16' and do_zones:
-            # Filter: keep only names that look like audio-zone names.
-            # Landmark consistently names zones "<Room> audio zone".
-            zones = [
-                {
-                    'index': idx,
-                    'name':  name,
-                    'room':  _zone_room_from_name(name),
-                }
-                for idx, name in enumerate(zone_lo, start=1)
-            ]
-            dev['zones'] = zones
+        # Zone names live in the Equipment Room RL8's section, which is NOT
+        # reliably the nearest preceding RL8.  Once the AS16 object sorts
+        # after a second RL8 -- adding a single keypad object was enough --
+        # nearest-preceding selects that second section, which holds no zone
+        # names, and every zone is silently dropped.  So identify the section
+        # by what it contains, not by position.
+        #
+        # "Contains a zone name" is too weak a test on its own.  'Zone' is
+        # overloaded across PHAST -- MLC dimmer channels carry a zone_id --
+        # and a relay channel named "Pool Zone" or "HVAC Zone 1" is entirely
+        # plausible.  Taking the FIRST section with any match would adopt such
+        # a section wholesale and hand the AS16 the wrong zone list: a worse
+        # failure than the empty list this replaced, and just as silent.  So
+        # score every section and take the strongest, which a lone decoy name
+        # cannot win.
+        scored = []
+        for rl8_pos in rl8_positions:
+            candidate = _ppj_rl8_section_lo_names(data, headers, rl8_pos)
+            hits = sum(1 for n in candidate if _is_zone_name(n))
+            if hits:
+                scored.append((hits, candidate))
+        scored.sort(key=lambda s: s[0], reverse=True)
+        if len(scored) > 1:
+            print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: "
+                  f"{len(scored)} RL8 sections contain zone-like names "
+                  f"({', '.join(str(h) for h, _ in scored)} matches); "
+                  f"using the section with the most. Check the result "
+                  f"if a relay channel is named like an audio zone.",
+                  file=sys.stderr)
+        if scored and scored[0][0] == 1:
+            print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: the chosen "
+                  f"RL8 section contains only ONE zone-like name; that is "
+                  f"weak evidence it is the right section. Verify the "
+                  f"zone list.", file=sys.stderr)
+        lo_names = scored[0][1] if scored else []
+        if not lo_names:
+            print(f"[PPJ] WARNING: AS16 s={subnet} slot={bus_slot}: no zone "
+                  f"names in any of {len(rl8_positions)} RL8 section(s); "
+                  f"zones left empty. If this project names zones "
+                  f"differently, _is_zone_name needs to learn that form.",
+                  file=sys.stderr)
+            continue
 
-        elif type_code == 'PLC-RL8' and do_channels:
-            # RL8 relay channel names are the non-zone logical objects in the section.
-            channels = [
-                {'index': idx, 'name': name}
-                for idx, name in enumerate(other_lo, start=1)
-            ]
-            dev['channels'] = channels
+        if not do_zones:
+            continue
 
+        # Only the names that read as audio zones are the AS16's; the rest of
+        # the section is the RL8's relay channels, which it is served from the
+        # ownership link instead.
+        dev['zones'] = [
+            {
+                'index': idx,
+                'name':  name,
+                'room':  _zone_room_from_name(name),
+            }
+            for idx, name in enumerate(
+                (n for n in lo_names if _is_zone_name(n)), start=1)
+        ]
 
 # ---------------------------------------------------------------------------
 # Floor and room assignment
@@ -1372,7 +1629,6 @@ def main():
                   file=sys.stderr)
 
             # Summary by type
-            from collections import Counter
             by_type = Counter(d['type_code'] for d in devices)
             for tc, count in sorted(by_type.items()):
                 print(f"       {tc:12} × {count}", file=sys.stderr)

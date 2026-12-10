@@ -38,6 +38,11 @@ ZONE_NAMES = [
 EQUIPMENT_CHANNELS = ["Relay One", "Relay Two"]
 GARAGE_CHANNELS = ["Relay Three", "Relay Four"]
 
+# The objects Landmark writes after a load to name the cards that serve it.
+EQUIPMENT_RELAY_OWNER = "Equipment Room Relay Controller"
+EQUIPMENT_CONTACT_OWNER = "Equipment Room Contact Switch"
+GARAGE_RELAY_OWNER = "Garage Relay Controller"
+
 
 def _lenstr(text: str) -> bytes:
     """A Landmark length-prefixed string: u32 length (including NUL), then ASCII."""
@@ -45,9 +50,18 @@ def _lenstr(text: str) -> bytes:
     return struct.pack("<I", len(raw)) + raw
 
 
-def _logical_object(name: str) -> bytes:
-    """A logical object record: its name followed by the literal type 'Unknown'."""
-    return _lenstr(name) + _lenstr("Unknown")
+def _logical_object(name: str, *owners: str) -> bytes:
+    """A logical object record: its name followed by the literal type 'Unknown'.
+
+    *owners* are the card objects Landmark writes after a load to say which
+    cards serve it.  A fixture that omits them describes a file that cannot
+    occur: with no owner, nothing in the format says the load belongs to any
+    card.
+    """
+    out = _lenstr(name) + _lenstr("Unknown")
+    for owner in owners:
+        out += _lenstr(owner) + _lenstr("Unknown")
+    return out
 
 
 def _section(dev_type_id: int, num_channels: int, name: str,
@@ -74,7 +88,8 @@ def _build_ppj(*, as16_after_second_rl8: bool) -> bytes:
     # The Equipment Room RL8's logical objects: every audio zone name, plus
     # that RL8's own channel names.
     parts += [_logical_object(z) for z in ZONE_NAMES]
-    parts += [_logical_object(c) for c in EQUIPMENT_CHANNELS]
+    parts += [_logical_object(c, EQUIPMENT_RELAY_OWNER, EQUIPMENT_CONTACT_OWNER)
+              for c in EQUIPMENT_CHANNELS]
     parts.append(_section(P._PPJ_DEV_TYPE_RL8, 8, "Equipment Room Relays",
                           "PLC-RL8", 1, 24))
     parts.append(_section(P._PPJ_DEV_TYPE_IN7, 7, "Equipment Room Contacts",
@@ -84,7 +99,7 @@ def _build_ppj(*, as16_after_second_rl8: bool) -> bytes:
 
     # A second RL8 elsewhere in the house, with its own channel names.
     parts.append(b"\x00" * 900)             # clear the 600-byte skip past the IN7 record
-    parts += [_logical_object(c) for c in GARAGE_CHANNELS]
+    parts += [_logical_object(c, GARAGE_RELAY_OWNER) for c in GARAGE_CHANNELS]
     parts.append(_section(P._PPJ_DEV_TYPE_RL8, 8, "Garage Relays",
                           "PLC-RL8", 1, 136))
     if as16_after_second_rl8:
@@ -192,7 +207,8 @@ def _build_ppj_with_decoy(*, zone_names: list[str] = ZONE_NAMES,
     # The real Equipment Room section, further along in the file.
     parts.append(b"\x00" * 900)
     parts += [_logical_object(z) for z in zone_names]
-    parts += [_logical_object(c) for c in EQUIPMENT_CHANNELS]
+    parts += [_logical_object(c, EQUIPMENT_RELAY_OWNER, EQUIPMENT_CONTACT_OWNER)
+              for c in EQUIPMENT_CHANNELS]
     parts.append(_section(P._PPJ_DEV_TYPE_RL8, 8, "Equipment Room Relays",
                           "PLC-RL8", 1, 24))
     parts.append(_section(P._PPJ_DEV_TYPE_AS16, 16, "Equipment Room Audio",
@@ -243,6 +259,20 @@ class TestDecoySectionIsNotAdopted:
         """
         rl8 = _enrich_decoy()[("PLC-RL8", 136)]
         assert DECOY_CHANNEL not in [c["name"] for c in rl8["channels"]]
+
+    def test_the_equipment_card_keeps_the_channels_it_owns(self):
+        """The decoy section sits FIRST, so it is served first.
+
+        Only the Equipment Room channels carry an owner object here, so they
+        are the only group the file offers.  Handing groups out in header order
+        gave that group to the decoy card -- the first RL8 -- and left the card
+        that actually owns it empty, and this class asserted nothing about
+        either card's list, so the swap went unnoticed.
+        """
+        devs = _enrich_decoy()
+        assert [c["name"] for c in devs[("PLC-RL8", 24)]["channels"]] \
+            == EQUIPMENT_CHANNELS
+        assert not devs[("PLC-RL8", 136)]["channels"]
 
 
 class TestEmptyResultIsReported:

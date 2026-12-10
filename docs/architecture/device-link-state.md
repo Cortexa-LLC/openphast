@@ -92,16 +92,16 @@ From Landmark Equipment tab screenshots (CF-1 = Exterior cage, Frame ID=0):
 | Slot | Card type | PHAST type | Devices |
 |------|-----------|-----------|---------|
 | 2 | PHAST MCU | — | Main controller |
-| 6 | IR Output Card | IROUT (8) | Kenwood 6 Disk CD changer |
-| 7 | Contact Switch Card | IN7 (6) | Garage Door 1/2/3, Living Room Gas, Family Room Gas, Master Bed Gas, Garage Niles ×2 |
-| 8 | Relay Card | RL8 (5) | Garage Door 1/2/3 (relays), Living Room/Family Room/Master Bed Gas valves, Garage Niles ×2 |
-| 9 | Garage Relay Card | RL8/RL6 | Garage Niles |
+| 6 | IR Output Card | IROUT (8) | A CD changer |
+| 7 | Contact Switch Card | IN7 (6) | Door-position contacts |
+| 8 | Relay Card | RL8 (5) | Door relays, gas valves, amplifier triggers |
+| 9 | A second relay card | RL8/RL6 | One amplifier trigger |
 
 CF-2 (Media cage, Frame ID=1):
 
 | Slot | Card type | PHAST type | Devices |
 |------|-----------|-----------|---------|
-| 1 | IR Output Card | IROUT (8) | Optoma HD27 projector |
+| 1 | IR Output Card | IROUT (8) | A projector |
 
-Family Room PHAST Television node (separate logical device):
-- IR outputs: Family Room Television, Family Room DVD Player, Family Room Receiver
+A PHAST Television node (separate logical device):
+- IR outputs: an AV rack — television, disc player, receiver

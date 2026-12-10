@@ -146,6 +146,7 @@ def build_cache(
     unmapped: list[str] = []
     # (name, subnet, slot, reason) -- reason selects the warning text below.
     collisions: list[tuple[str, int, int, str]] = []
+    contested_report: list[list[dict]] = []
 
     # ── Phase 1: neuron_id-based devices ──────────────────────────────────
     for dev in neuron_data.get("devices", []):
@@ -249,7 +250,26 @@ def build_cache(
         # name indexes are built from phase 1 and this loop never adds to
         # them, so a device's matched/unmatched status cannot change as the
         # loop runs.
-        slot_claims: Counter = Counter(
+        # Two project records matching ONE wire device is the name join's
+        # version of the shared-slot collision below, and it used to be the
+        # silent half: the second match simply overwrote the first's
+        # type_code and sub-devices. Which record is right is not a question
+        # the inputs answer -- and the squashed fallback join can over-match --
+        # so two claims means neither is trustworthy. Counted up front, like
+        # the slot claims, so the outcome cannot depend on which record the
+        # parser happened to emit first.
+        name_claims: dict[int, list[dict]] = {}
+        for _d in phast_only:
+            _m = _match(_d)
+            if _m is not None:
+                name_claims.setdefault(id(_m), []).append(_d)
+        contested = {
+            entry_id: claims
+            for entry_id, claims in name_claims.items() if len(claims) > 1
+        }
+        contested_report.extend(contested.values())
+
+        slot_claims: Counter[tuple[int, int]] = Counter(
             (int(d.get("subnet", 0)), int(d.get("bus_slot", 0)))
             for d in phast_only if _match(d) is None
         )
@@ -263,6 +283,10 @@ def build_cache(
                         if k in dev}
 
             existing = _match(dev)
+            if existing is not None and id(existing) in contested:
+                # Reported once below, naming every claimant. Phase 1's wire
+                # identity for this device is left exactly as it was.
+                continue
             if existing is not None:
                 # The real device, with the address the hardware answers to.
                 existing["type_code"] = tc
@@ -299,6 +323,16 @@ def build_cache(
     _tail = ("Its real node address is not in the project file, so no 'node' "
              "was written for it and anything that looks it up by address "
              "will not find it.")
+    for claims in contested_report:
+        names = ', '.join(sorted(
+            f"{c.get('type_code', '?')} on subnet {int(c.get('subnet', 0))}, "
+            f"slot {int(c.get('bus_slot', 0))}" for c in claims))
+        print(f"WARNING: {claims[0]['name']!r} is claimed by "
+              f"{len(claims)} project records ({names}). Nothing in the "
+              f"inputs says which is right, so neither was applied and this "
+              f"device has no type_code or sub-devices. Rename the records "
+              f"so each matches one device, or remove the stale one.")
+
     for nm, sn, sl, reason in collisions:
         if reason == "wire":
             print(f"WARNING: {nm!r} sits on subnet {sn}, slot {sl}, which is "
