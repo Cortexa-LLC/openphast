@@ -219,6 +219,17 @@ def parse_ppd_device_types(data: bytes) -> list[dict]:
 # PPJ PARSER — Installed Device Instances
 # ──────────────────────────────────────────────────────────────────────────────
 
+# MLC load_type values as stored in the PPJ's MLC config blocks.  A value
+# outside this map is not a load type, which is how _build_mlc_load_type_index
+# tells a real config block from a coincidental byte pattern -- so this table
+# is load-bearing for the scan, not decoration.
+_MLC_LOAD_TYPE_NAMES: dict[int, str] = {
+    6: 'dimmer',    # Incandescent dimmer
+    7: 'switch',    # Switch (relay-like, full on/off only)
+    8: 'mlv_elv',   # Magnetic/Electronic Low Voltage
+}
+
+
 def _build_mlc_load_type_index(data: bytes) -> dict[bytes, str]:
     """Scan the PPJ binary for MLC config blocks and extract load_type values.
 
