@@ -31,13 +31,12 @@ from .const import (
     MLC_FUNCTION_GOTO_LEVEL,
     MSG_TYPE_EVENT,
     RELAY_DEVICE_TYPES,
-    RELAY_STATE_OFF,
-    RELAY_STATE_ON,
     RL_FUNCTION_GET_STATE,
     RL_FUNCTION_SET_STATE,
 )
 from .coordinator import PanjaBridgeCoordinator
 from .device_names import lookup_by_node, lookup_zones
+from .relay_state import is_channel_on, with_channel
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -271,6 +270,13 @@ class PanjaRelaySwitch(SwitchEntity):
 
     The entity name and unique_id are deterministic, allowing users to rename
     the device and assign it to a room via the HA device registry UI.
+
+    Scope: this entity drives **relay 1** of the card and reports relay 1's
+    state.  One switch cannot express a card whose relays carry unrelated
+    loads, and the wire byte is an absolute bit-field over all of them, so
+    writes here are read-modify-write and leave relays 2-8 untouched.  Cards
+    with named channels are better driven by the entities that know those
+    names, such as the cover platform for garage doors.
     """
 
     _attr_should_poll = False
@@ -346,21 +352,27 @@ class PanjaRelaySwitch(SwitchEntity):
         return self._is_on
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Close the relay."""
+        """Close relay 1, leaving the card's other relays as they are."""
+        base = self._coordinator.relay_bits(self._device_type, self._node_id)
         await self._coordinator.async_send_command(
             self._device_type,
             self._node_id,
             RL_FUNCTION_SET_STATE,
-            [RELAY_STATE_ON],
+            [with_channel(base, 1, True)],
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Open the relay."""
+        """Open relay 1, leaving the card's other relays as they are.
+
+        Sending a bare 0 here would drop every relay on the card, which on a
+        shared card means unrelated loads going dark.
+        """
+        base = self._coordinator.relay_bits(self._device_type, self._node_id)
         await self._coordinator.async_send_command(
             self._device_type,
             self._node_id,
             RL_FUNCTION_SET_STATE,
-            [RELAY_STATE_OFF],
+            [with_channel(base, 1, False)],
         )
 
     # ------------------------------------------------------------------
@@ -369,10 +381,15 @@ class PanjaRelaySwitch(SwitchEntity):
 
     @callback
     def _handle_event(self, msg: dict[str, Any]) -> None:
-        """Handle relay state events."""
+        """Handle relay state events.
+
+        The payload is a bit-field over the whole card, so this entity's
+        state is relay 1's bit -- not "any relay is on", which would read as
+        on whenever an unrelated load on the same card was energised.
+        """
         data: list[int] = msg.get("data", [])
         if data:
-            self._is_on = data[0] > 0
+            self._is_on = is_channel_on(data[0], 1)
             self.async_write_ha_state()
 
 

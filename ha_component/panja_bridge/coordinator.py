@@ -26,7 +26,11 @@ from .const import (
     MSG_TYPE_SUBSCRIBE,
     RECONNECT_INTERVAL_MAX,
     RECONNECT_INTERVAL_MIN,
+    RELAY_DEVICE_TYPES,
+    RL_FUNCTION_GET_STATE,
+    RL_FUNCTION_SET_STATE,
 )
+from .relay_state import RelayStateTracker
 from .device_names import lookup_by_node
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,6 +90,9 @@ class PanjaBridgeCoordinator:
         self._reconnect_delay: float = RECONNECT_INTERVAL_MIN
         self._connected = False
         self._stopping = False
+        # Relay cards state their whole bit-field in every report, so the
+        # last one seen is what a read-modify-write must build on.
+        self._relay_state = RelayStateTracker()
 
     # ------------------------------------------------------------------
     # Public API – lifecycle
@@ -212,6 +219,14 @@ class PanjaBridgeCoordinator:
         Returns LINK_STATE_UNKNOWN if no announce has been seen yet.
         """
         return self._link_states.get((device_type, subnet, node_id), LINK_STATE_UNKNOWN)
+
+    def relay_bits(self, device_type: int, node_id: int) -> int:
+        """Return a relay card's last-known bit-field, or 0 if never reported.
+
+        Callers changing one channel must start from this and flip a single
+        bit: the wire byte is absolute, so anything it omits is switched off.
+        """
+        return self._relay_state.relay_bits_for(device_type, node_id)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -349,6 +364,16 @@ class PanjaBridgeCoordinator:
             return
 
         key: DeviceKey = (int(device_type), int(node_id))
+
+        # Track relay fields for every relay card on the bus, not just those
+        # with entities: a cover's card may have no switch entity, and a Set
+        # Relays sent by another controller still restates the full field.
+        if int(device_type) in RELAY_DEVICE_TYPES:
+            if msg.get("function") in (RL_FUNCTION_SET_STATE, RL_FUNCTION_GET_STATE):
+                relay_data = msg.get("data") or []
+                if relay_data:
+                    self._relay_state.note(device_type, node_id, relay_data[0])
+
         for cb in list(self._callbacks.get(key, [])):
             self.hass.loop.call_soon_threadsafe(cb, msg)
 

@@ -23,7 +23,12 @@ Contact state:
     1 = contact closed (door closed); 0 = open (door open).
 
 Relay pulse (open/close toggle):
-    RL8 command — RL_FUNCTION_SET_STATE (FC=0x01), data=[channel_index, state].
+    RL8 command — RL_FUNCTION_SET_STATE (FC=0x01), data=[relay_bit_field].
+    The byte is ONE absolute bit-field over the card's relays, not a
+    channel/state pair: bit 0 is relay 1.  Every relay the byte leaves
+    clear is switched off, so pulsing one door is a read-modify-write on
+    the card's current field — a card can carry unrelated loads such
+    as gas fireplace valves alongside the doors.
     ``open_cover`` and ``close_cover`` both send ON then OFF (momentary toggle).
 """
 from __future__ import annotations
@@ -46,11 +51,10 @@ from .const import (
     IN7_FUNCTION_CONTACT_STATE,
     MANUFACTURER,
     MSG_TYPE_EVENT,
-    RELAY_STATE_OFF,
-    RELAY_STATE_ON,
     RL_FUNCTION_SET_STATE,
 )
 from .coordinator import PanjaBridgeCoordinator
+from .relay_state import with_channel
 from .device_names import find_relay_channel_by_name, lookup_by_node, lookup_contacts
 
 _LOGGER = logging.getLogger(__name__)
@@ -224,19 +228,26 @@ class PanjaGarageDoor(CoverEntity):
         await self._relay_pulse()
 
     async def _relay_pulse(self) -> None:
-        """Send a momentary ON→OFF pulse to the RL8 relay channel."""
+        """Pulse this door's relay without disturbing the rest of the card.
+
+        Set Relays takes one absolute bit-field byte, so both halves of the
+        pulse are built from the card's current field: energise this channel
+        on top of it, then restore exactly what was there.  Sending a bare
+        channel bit would switch off every other load on the card.
+        """
+        base = self._coordinator.relay_bits(DEVICE_TYPE_RL8, self._rl8_node)
         await self._coordinator.async_send_command(
             DEVICE_TYPE_RL8,
             self._rl8_node,
             RL_FUNCTION_SET_STATE,
-            [self._relay_channel, RELAY_STATE_ON],
+            [with_channel(base, self._relay_channel, True)],
         )
         await asyncio.sleep(_RELAY_PULSE_SECS)
         await self._coordinator.async_send_command(
             DEVICE_TYPE_RL8,
             self._rl8_node,
             RL_FUNCTION_SET_STATE,
-            [self._relay_channel, RELAY_STATE_OFF],
+            [with_channel(base, self._relay_channel, False)],
         )
 
     # ------------------------------------------------------------------

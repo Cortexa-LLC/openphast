@@ -13,8 +13,6 @@ from panja_bridge.const import (
     IN7_FUNCTION_CONTACT_STATE,
     MSG_TYPE_EVENT,
     RL_FUNCTION_SET_STATE,
-    RELAY_STATE_ON,
-    RELAY_STATE_OFF,
 )
 
 
@@ -22,9 +20,15 @@ from panja_bridge.const import (
 # Helpers
 # ---------------------------------------------------------------------------
 
-def make_coordinator(send_calls: list | None = None) -> MagicMock:
-    """Return a mock coordinator that records async_send_command calls."""
+def make_coordinator(send_calls: list | None = None,
+                     relay_bits: int = 0) -> MagicMock:
+    """Return a mock coordinator that records async_send_command calls.
+
+    *relay_bits* is the card's current relay bit-field, which the cover reads
+    before building a pulse so it does not disturb the other relays.
+    """
     coord = MagicMock()
+    coord.relay_bits = MagicMock(return_value=relay_bits)
     _calls = send_calls if send_calls is not None else []
     coord.async_register = MagicMock()
     coord.async_unregister = MagicMock()
@@ -265,8 +269,9 @@ async def test_open_cover_sends_relay_pulse():
     on_call = calls[0]
     off_call = calls[1]
 
-    assert on_call == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [1, RELAY_STATE_ON])
-    assert off_call == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [1, RELAY_STATE_OFF])
+    # Set Relays takes ONE absolute bit-field byte: channel 1 is bit 0.
+    assert on_call == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [0x01])
+    assert off_call == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [0x00])
     mock_sleep.assert_awaited_once_with(0.5)
 
 
@@ -290,8 +295,8 @@ async def test_close_cover_sends_relay_pulse():
     on_call = calls[0]
     off_call = calls[1]
 
-    assert on_call == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [2, RELAY_STATE_ON])
-    assert off_call == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [2, RELAY_STATE_OFF])
+    assert on_call == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [0x02])
+    assert off_call == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [0x00])
     mock_sleep.assert_awaited_once_with(0.5)
 
 
@@ -313,8 +318,10 @@ async def test_relay_channel_3_pulse():
     with patch("panja_bridge.cover.asyncio.sleep", new_callable=AsyncMock):
         await door.async_open_cover()
 
-    assert calls[0] == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [3, RELAY_STATE_ON])
-    assert calls[1] == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [3, RELAY_STATE_OFF])
+    # Channel 3 is bit 2 (0x04).  The old payload [3, ...] read as bit-field
+    # 0x03 on the wire, which pulsed relays 1 and 2 and never touched 3.
+    assert calls[0] == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [0x04])
+    assert calls[1] == (DEVICE_TYPE_RL8, 136, RL_FUNCTION_SET_STATE, [0x00])
 
 
 # ---------------------------------------------------------------------------
@@ -508,3 +515,48 @@ async def test_setup_entry_duplicate_announce_ignored():
     discovery_cb(announce_msg)  # second time — should be ignored
 
     assert len(added_entities) == first_count, "Duplicate announce must not add more entities"
+
+# ---------------------------------------------------------------------------
+# A pulse must not disturb the rest of the card
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_pulsing_a_door_leaves_the_cards_other_relays_alone():
+    """Set Relays is absolute, so a pulse is read-modify-write.
+
+    On a real card the eight relays can carry unrelated loads: three garage
+    doors on 1-3 and gas fireplace valves on 4-6.  Writing a bare channel bit
+    would switch the fireplaces off as a side effect of opening a door.
+    """
+    calls: list = []
+    # Channels 4, 5 and 6 are already energised (0x38).
+    coord = make_coordinator(calls, relay_bits=0x38)
+    door = make_garage_door(coord=coord, relay_channel=1)
+    door.hass = MagicMock()
+
+    with patch("panja_bridge.cover.asyncio.sleep", new_callable=AsyncMock):
+        await door.async_open_cover()
+
+    on_field = calls[0][3][0]
+    off_field = calls[1][3][0]
+
+    assert on_field == 0x39, "door 1 energised on top of the existing field"
+    assert off_field == 0x38, "released back to exactly what was there"
+    for channel_bit in (0x08, 0x10, 0x20):
+        assert on_field & channel_bit, "other load switched off during the pulse"
+        assert off_field & channel_bit, "other load switched off after the pulse"
+
+
+@pytest.mark.asyncio
+async def test_a_higher_channel_addresses_its_own_relay_only():
+    """Channel 3 is bit 2.  The old payload [3, state] read as 0x03 instead,
+    pulsing relays 1 and 2 -- two other doors -- and never relay 3."""
+    calls: list = []
+    door = make_garage_door(coord=make_coordinator(calls), relay_channel=3)
+    door.hass = MagicMock()
+
+    with patch("panja_bridge.cover.asyncio.sleep", new_callable=AsyncMock):
+        await door.async_open_cover()
+
+    assert calls[0][3] == [0x04]
+    assert calls[0][3] != [0x03]
