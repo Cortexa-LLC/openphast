@@ -31,9 +31,9 @@ static std::string ToUpperInternal(std::string s) {
 
 /// Resolve a device type string to PhastDeviceType and wire type.
 /// Returns false if the type is unrecognised.
-static bool ResolveDeviceTypeInternal(const std::string& type_str,
-                                       PhastDeviceType& dev_type,
-                                       uint8_t& wire_type) {
+bool ResolveSimDeviceType(const std::string& type_str,
+                          PhastDeviceType& dev_type,
+                          uint8_t& wire_type) {
     const std::string upper = ToUpperInternal(type_str);
     if (upper == "RL8") {
         dev_type  = PhastDeviceType::kRL6;  // RL8 uses RL6 PhastDeviceType
@@ -41,6 +41,12 @@ static bool ResolveDeviceTypeInternal(const std::string& type_str,
     } else if (upper == "RL6") {
         dev_type  = PhastDeviceType::kRL6;
         wire_type = panja::kWireDeviceType::kRL6;
+    } else if (upper == "IN7") {
+        // No PhastDeviceType exists for the IN7; kIN5 is the nearest input
+        // module and only names the registry class.  The announced wire byte
+        // is kIN7, which is what the component matches on to create covers.
+        dev_type  = PhastDeviceType::kIN5;
+        wire_type = panja::kWireDeviceType::kIN7;
     } else if (upper == "IMS") {
         dev_type  = PhastDeviceType::kIMS;
         wire_type = panja::kWireDeviceType::kIMS;
@@ -137,7 +143,7 @@ bool LoadSimConfigFile(const std::string& path,
 
         PhastDeviceType dev_type  = PhastDeviceType::kIMS;
         uint8_t         wire_type = 0;
-        if (!ResolveDeviceTypeInternal(type_str, dev_type, wire_type)) {
+        if (!ResolveSimDeviceType(type_str, dev_type, wire_type)) {
             return false;
         }
 
