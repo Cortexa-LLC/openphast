@@ -51,11 +51,8 @@ from .const import (
     IN7_FUNCTION_CONTACT_STATE,
     MANUFACTURER,
     MSG_TYPE_EVENT,
-    RL_FUNCTION_GET_STATE,
-    RL_FUNCTION_SET_STATE,
 )
 from .coordinator import PanjaBridgeCoordinator
-from .relay_state import with_channel
 from .device_names import find_relay_channel_by_name, lookup_by_node, lookup_contacts
 
 _LOGGER = logging.getLogger(__name__)
@@ -204,16 +201,14 @@ class PanjaGarageDoor(CoverEntity):
         the first press already has the real field to build on instead of
         falling back to 0 and clearing the card's other relays.  The
         coordinator records the reply centrally (see its ``_async_dispatch``),
-        so this entity needs no RL8 callback of its own.
+        so this entity needs no RL8 callback of its own, and asks each card
+        only once however many doors share it.
         """
         self._coordinator.async_register(
             DEVICE_TYPE_IN7, self._in7_node, self._handle_contact_event
         )
-        await self._coordinator.async_send_command(
-            DEVICE_TYPE_RL8,
-            self._rl8_node,
-            RL_FUNCTION_GET_STATE,
-            [],
+        await self._coordinator.async_request_relay_state(
+            DEVICE_TYPE_RL8, self._rl8_node
         )
 
     async def async_will_remove_from_hass(self) -> None:
@@ -246,32 +241,20 @@ class PanjaGarageDoor(CoverEntity):
     async def _relay_pulse(self) -> None:
         """Pulse this door's relay without disturbing the rest of the card.
 
-        Set Relays takes one absolute bit-field byte, so both halves of the
-        pulse are built from the card's current field: energise this channel
-        on top of it, then clear just this channel from the field as it
-        stands when the pulse ends.  Sending a bare channel bit would switch
-        off every other load on the card.
+        Set Relays takes one absolute bit-field byte, so each half of the
+        pulse is a read-modify-write on the card's field, which the
+        coordinator owns and serialises per card.  Sending a bare channel
+        bit would switch off every other load on the card; the two halves
+        are deliberately two separate writes, so the release is built from
+        the field as it stands when the pulse ends rather than from a
+        snapshot taken half a second earlier.
         """
-        base = await self._coordinator.async_relay_bits(
-            DEVICE_TYPE_RL8, self._rl8_node
-        )
-        await self._coordinator.async_send_command(
-            DEVICE_TYPE_RL8,
-            self._rl8_node,
-            RL_FUNCTION_SET_STATE,
-            [with_channel(base, self._relay_channel, True)],
+        await self._coordinator.async_write_relay_channel(
+            DEVICE_TYPE_RL8, self._rl8_node, self._relay_channel, True
         )
         await asyncio.sleep(_RELAY_PULSE_SECS)
-        # Re-read rather than reuse ``base``: the relay is held for half a
-        # second, and anything that restates the card's field in that window
-        # -- another controller switching a different load -- would be
-        # reverted by releasing from the pre-pulse snapshot.
-        current = self._coordinator.relay_bits(DEVICE_TYPE_RL8, self._rl8_node)
-        await self._coordinator.async_send_command(
-            DEVICE_TYPE_RL8,
-            self._rl8_node,
-            RL_FUNCTION_SET_STATE,
-            [with_channel(current, self._relay_channel, False)],
+        await self._coordinator.async_write_relay_channel(
+            DEVICE_TYPE_RL8, self._rl8_node, self._relay_channel, False
         )
 
     # ------------------------------------------------------------------

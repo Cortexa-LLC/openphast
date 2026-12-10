@@ -424,10 +424,17 @@ async def _feed(lines: list[bytes], entry=None) -> PanjaBridgeCoordinator:
 
 
 def _record_sends(coord: PanjaBridgeCoordinator) -> list[tuple]:
-    """Swap the coordinator's command sender for a recorder."""
+    """Swap the coordinator's command sender for a recorder.
+
+    The recorder yields to the event loop before recording, as the real sender
+    does when it drains the socket.  Without that, two "concurrent" writes in a
+    test would run to completion one after the other and never overlap -- the
+    serialisation tests would pass whether or not anything is serialised.
+    """
     sent: list[tuple] = []
 
     async def _send(device_type, node_id, function_code, data):
+        await asyncio.sleep(0)
         sent.append((device_type, node_id, function_code, data))
 
     coord.async_send_command = _send
@@ -611,3 +618,160 @@ async def test_async_relay_bits_uses_a_reply_that_arrives_while_waiting():
     ]
     assert len(queries) == 1
     assert queries[0]["node_id"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Writing one relay channel
+# ---------------------------------------------------------------------------
+#
+# `async_write_relay_channel` is the only read-modify-write in the component:
+# both the cover and the switch platform go through it, so they cannot drift
+# apart on the wire format or on the locking.
+
+
+def _fields_sent(sent: list[tuple]) -> list[int]:
+    """Return the bit-field byte of each Set Relays in *sent*."""
+    return [
+        data[0] for (_dt, _nid, function, data) in sent
+        if function == RL_FUNCTION_SET_STATE
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_relay_write_addresses_only_its_own_channel():
+    """Channel 3 is bit 2.
+
+    The payload this replaced was `[channel, state]`, which the card read as
+    bit-field 0x03 -- pulsing relays 1 and 2 and never relay 3.
+    """
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x00)])
+    sent = _record_sends(coord)
+
+    field = await coord.async_write_relay_channel(DEVICE_TYPE_RL6, 1, 3, True)
+
+    assert field == 0x04
+    assert _fields_sent(sent) == [0x04]
+
+
+@pytest.mark.asyncio
+async def test_a_relay_write_preserves_the_cards_other_channels():
+    """The byte is absolute, so the write has to carry the rest of the card."""
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x38)])
+    sent = _record_sends(coord)
+
+    await coord.async_write_relay_channel(DEVICE_TYPE_RL6, 1, 1, True)
+    await coord.async_write_relay_channel(DEVICE_TYPE_RL6, 1, 1, False)
+
+    assert _fields_sent(sent) == [0x39, 0x38]
+
+
+@pytest.mark.asyncio
+async def test_a_relay_write_records_the_field_it_commanded():
+    """The card's echo can arrive after the next write has read the field.
+
+    A reader that saw the pre-write value would compute an absolute byte from
+    it and undo this command.
+    """
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x38)])
+    _record_sends(coord)
+
+    await coord.async_write_relay_channel(DEVICE_TYPE_RL6, 1, 1, True)
+
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x39
+
+
+@pytest.mark.asyncio
+async def test_a_suppressed_relay_write_is_not_recorded():
+    """Readonly mode drops the command, so there is no commanded field."""
+    entry = _make_entry()
+    entry.options = {CONF_READONLY: True}
+    coord = await _feed(
+        [_relay_event_line(RL_FUNCTION_GET_STATE, 0x38)], entry=entry
+    )
+
+    field = await coord.async_write_relay_channel(DEVICE_TYPE_RL6, 1, 1, True)
+
+    assert field == 0x39, "the byte it would have sent"
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x38, "the card never saw it"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_writes_to_one_card_do_not_clobber_each_other():
+    """Two doors on one card, opened together, must both end up energised.
+
+    Unserialised, both coroutines read the same field before either command is
+    recorded, each computes an absolute byte from it, and the second to reach
+    the wire clears the first one's bit -- one door silently not opening.
+    """
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x00)])
+    sent = _record_sends(coord)
+
+    await asyncio.gather(
+        coord.async_write_relay_channel(DEVICE_TYPE_RL6, 1, 1, True),
+        coord.async_write_relay_channel(DEVICE_TYPE_RL6, 1, 2, True),
+    )
+
+    fields = _fields_sent(sent)
+    assert len(fields) == 2
+    # Either order is fine; what matters is that the second builds on the first.
+    assert fields in ([0x01, 0x03], [0x02, 0x03]), fields
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x03
+
+
+@pytest.mark.asyncio
+async def test_writes_to_different_cards_are_not_serialised_together():
+    """The lock is per card, so one card's write does not block another's."""
+    coord = await _feed([
+        _relay_event_line(RL_FUNCTION_GET_STATE, 0x00, node_id=1),
+        _relay_event_line(RL_FUNCTION_GET_STATE, 0x00, node_id=2),
+    ])
+    _record_sends(coord)
+
+    await asyncio.gather(
+        coord.async_write_relay_channel(DEVICE_TYPE_RL6, 1, 1, True),
+        coord.async_write_relay_channel(DEVICE_TYPE_RL6, 2, 1, True),
+    )
+
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x01
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 2) == 0x01
+
+
+# ---------------------------------------------------------------------------
+# Asking a card for its field
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_card_is_queried_once_however_many_entities_share_it():
+    """Three doors on one RL8 each add themselves; one answer serves all."""
+    coord = PanjaBridgeCoordinator(
+        make_mock_hass(asyncio.get_event_loop()), _make_entry(), "localhost", 4196
+    )
+    sent = _record_sends(coord)
+
+    for _ in range(3):
+        await coord.async_request_relay_state(DEVICE_TYPE_RL6, 1)
+
+    assert sent == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_GET_STATE, [])]
+
+
+@pytest.mark.asyncio
+async def test_each_card_is_queried_in_its_own_right():
+    coord = PanjaBridgeCoordinator(
+        make_mock_hass(asyncio.get_event_loop()), _make_entry(), "localhost", 4196
+    )
+    sent = _record_sends(coord)
+
+    await coord.async_request_relay_state(DEVICE_TYPE_RL6, 1)
+    await coord.async_request_relay_state(DEVICE_TYPE_RL6, 2)
+
+    assert [nid for (_dt, nid, _fn, _d) in sent] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_card_that_has_already_reported_is_not_queried():
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x38)])
+    sent = _record_sends(coord)
+
+    await coord.async_request_relay_state(DEVICE_TYPE_RL6, 1)
+
+    assert sent == []

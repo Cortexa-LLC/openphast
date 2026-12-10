@@ -64,20 +64,29 @@ class RelayStateTracker:
     """Last-known relay bit-field per (device_type, node_id).
 
     Fed from whatever the card reports -- both its answer to Get Settings and
-    any Set Relays seen on the bus, since either states the full field.  An
-    unknown card reads as 0, which is the safe default: a read-modify-write
-    from 0 energises only the channel asked for.
+    any Set Relays seen on the bus, since either states the full field.
+
+    An unknown card reads as 0, which is an admission of ignorance rather
+    than a safe base to build a command on: the byte is absolute, so a
+    read-modify-write from 0 switches off every other load on the card.
+    :meth:`known` tells "all relays off" apart from "never reported", and a
+    caller about to write needs that distinction -- see the coordinator's
+    ``async_relay_bits``, which asks the card rather than assume.
     """
 
     def __init__(self) -> None:
         self._bits: dict[tuple[int, int], int] = {}
 
     def note(self, device_type: int, node_id: int, bits: int) -> None:
-        """Record the field a card reported."""
+        """Record a card's field: one it reported, or one just commanded."""
         self._bits[(int(device_type), int(node_id))] = int(bits) & RELAY_FIELD_MASK
 
     def relay_bits_for(self, device_type: int, node_id: int) -> int:
-        """Return the last-known field for a card, or 0 if never reported."""
+        """Return the last-known field for a card, or 0 if never reported.
+
+        0 here means either "every relay off" or "no idea"; :meth:`known`
+        separates the two.
+        """
         return self._bits.get((int(device_type), int(node_id)), 0)
 
     def known(self, device_type: int, node_id: int) -> bool:

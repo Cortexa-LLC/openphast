@@ -31,12 +31,10 @@ from .const import (
     MLC_FUNCTION_GOTO_LEVEL,
     MSG_TYPE_EVENT,
     RELAY_DEVICE_TYPES,
-    RL_FUNCTION_GET_STATE,
-    RL_FUNCTION_SET_STATE,
 )
 from .coordinator import PanjaBridgeCoordinator
 from .device_names import lookup_by_node, lookup_zones
-from .relay_state import is_channel_on, with_channel
+from .relay_state import is_channel_on
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -325,15 +323,17 @@ class PanjaRelaySwitch(SwitchEntity):
     # ------------------------------------------------------------------
 
     async def async_added_to_hass(self) -> None:
-        """Register event callback with the coordinator and request state."""
+        """Register event callback with the coordinator and request state.
+
+        Every write to this card is a read-modify-write over its bit-field,
+        so the field has to be known before the first one.  The coordinator
+        asks each card once, however many entities share it.
+        """
         self._coordinator.async_register(
             self._device_type, self._node_id, self._handle_event
         )
-        await self._coordinator.async_send_command(
-            self._device_type,
-            self._node_id,
-            RL_FUNCTION_GET_STATE,
-            [],
+        await self._coordinator.async_request_relay_state(
+            self._device_type, self._node_id
         )
 
     async def async_will_remove_from_hass(self) -> None:
@@ -353,14 +353,8 @@ class PanjaRelaySwitch(SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Close relay 1, leaving the card's other relays as they are."""
-        base = await self._coordinator.async_relay_bits(
-            self._device_type, self._node_id
-        )
-        await self._coordinator.async_send_command(
-            self._device_type,
-            self._node_id,
-            RL_FUNCTION_SET_STATE,
-            [with_channel(base, 1, True)],
+        await self._coordinator.async_write_relay_channel(
+            self._device_type, self._node_id, 1, True
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
@@ -369,14 +363,8 @@ class PanjaRelaySwitch(SwitchEntity):
         Sending a bare 0 here would drop every relay on the card, which on a
         shared card means unrelated loads going dark.
         """
-        base = await self._coordinator.async_relay_bits(
-            self._device_type, self._node_id
-        )
-        await self._coordinator.async_send_command(
-            self._device_type,
-            self._node_id,
-            RL_FUNCTION_SET_STATE,
-            [with_channel(base, 1, False)],
+        await self._coordinator.async_write_relay_channel(
+            self._device_type, self._node_id, 1, False
         )
 
     # ------------------------------------------------------------------

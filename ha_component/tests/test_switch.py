@@ -8,10 +8,10 @@ import pytest
 from panja_bridge.switch import PanjaRelaySwitch
 from panja_bridge.const import (
     DEVICE_TYPE_RL6,
-    RL_FUNCTION_GET_STATE,
     RL_FUNCTION_SET_STATE,
     MSG_TYPE_EVENT,
 )
+from panja_bridge.relay_state import with_channel
 
 
 def make_coordinator(send_calls: list, relay_bits: int = 0) -> MagicMock:
@@ -26,12 +26,19 @@ def make_coordinator(send_calls: list, relay_bits: int = 0) -> MagicMock:
     coord.async_register = MagicMock()
     coord.async_unregister = MagicMock()
     coord.relay_bits = MagicMock(return_value=relay_bits)
-    coord.async_relay_bits = AsyncMock(return_value=relay_bits)
+    coord.async_request_relay_state = AsyncMock()
 
     async def fake_send(dt, nid, fn, data):
         send_calls.append((dt, nid, fn, data))
 
     coord.async_send_command = fake_send
+
+    async def fake_write(dt, nid, channel, on):
+        field = with_channel(coord.relay_bits(dt, nid), channel, on)
+        send_calls.append((dt, nid, RL_FUNCTION_SET_STATE, [field]))
+        return field
+
+    coord.async_write_relay_channel = AsyncMock(side_effect=fake_write)
     return coord
 
 
@@ -56,10 +63,11 @@ async def test_switch_registers_on_add():
     coord.async_register.assert_called_once_with(
         DEVICE_TYPE_RL6, 1, sw._handle_event
     )
-    assert sends == [(DEVICE_TYPE_RL6, 1, RL_FUNCTION_GET_STATE, [])], (
-        "the switch must ask the card for its bit-field, since every write "
-        "it makes is a read-modify-write over that field"
-    )
+    # Every write this switch makes is a read-modify-write over the card's
+    # bit-field, so the field has to be asked for.  The coordinator sends that
+    # query -- once per card, however many entities share it.
+    coord.async_request_relay_state.assert_awaited_once_with(DEVICE_TYPE_RL6, 1)
+    assert sends == [], "the entity itself puts nothing on the wire here"
 
 
 @pytest.mark.asyncio

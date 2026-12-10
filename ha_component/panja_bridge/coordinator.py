@@ -30,7 +30,7 @@ from .const import (
     RL_FUNCTION_GET_STATE,
     RL_FUNCTION_SET_STATE,
 )
-from .relay_state import RelayStateTracker
+from .relay_state import RelayStateTracker, with_channel
 from .device_names import lookup_by_node
 
 _LOGGER = logging.getLogger(__name__)
@@ -99,6 +99,12 @@ class PanjaBridgeCoordinator:
         # Relay cards state their whole bit-field in every report, so the
         # last one seen is what a read-modify-write must build on.
         self._relay_state = RelayStateTracker()
+        # One lock per relay card, so two channel changes on the same card
+        # cannot interleave their read and their write.
+        self._relay_locks: dict[DeviceKey, asyncio.Lock] = {}
+        # Cards already asked for their field, so entities sharing a card
+        # do not each send the same query.
+        self._relay_queried: set[DeviceKey] = set()
 
     # ------------------------------------------------------------------
     # Public API – lifecycle
@@ -274,11 +280,66 @@ class PanjaBridgeCoordinator:
             node_id,
         )
         # Deliberately not noted as 0: that would record a field the card
-        # never reported, and every later write would build on the lie
-        # without ever asking again.  The cost is that an unresponsive
-        # card is re-queried on each attempt, which is the right trade --
-        # it is also how the field gets picked up once the card returns.
+        # never reported, and a later write would build on it as though the
+        # card had answered.  The field becomes known either when the card
+        # reports or when a write records what it commanded.
         return self._relay_state.relay_bits_for(device_type, node_id)
+
+    async def async_request_relay_state(
+        self, device_type: int, node_id: int
+    ) -> None:
+        """Ask a relay card for its field, at most once per card.
+
+        Several entities can share one card -- three garage doors on one
+        RL8 -- and each adds itself to Home Assistant separately, so
+        without this start-up sends one identical query per entity.  One
+        answer populates the field for all of them.
+
+        Skipped entirely for a card that has already reported.  The set is
+        cleared on reconnect, since a query can die with its connection.
+        """
+        key: DeviceKey = (int(device_type), int(node_id))
+        if key in self._relay_queried or self._relay_state.known(
+            device_type, node_id
+        ):
+            return
+        self._relay_queried.add(key)
+        await self.async_send_command(
+            device_type, node_id, RL_FUNCTION_GET_STATE, []
+        )
+
+    async def async_write_relay_channel(
+        self, device_type: int, node_id: int, channel: int, on: bool
+    ) -> int:
+        """Set or clear one relay channel and return the field commanded.
+
+        Set Relays carries one absolute bit-field byte, so changing a
+        single channel means read-modify-write: take the card's field,
+        flip one bit, send the result.  This is the only place that
+        sequence lives, so the cover and switch platforms cannot drift
+        apart on it.
+
+        The whole sequence is held under a per-card lock.  Two coroutines
+        that read the same field before either command is recorded would
+        each compute an absolute byte from it, and the second to reach the
+        wire would clear the first one's bit -- two garage doors on one
+        card, opened by the same scene, is enough to hit that.
+        """
+        key: DeviceKey = (int(device_type), int(node_id))
+        lock = self._relay_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            base = await self.async_relay_bits(device_type, node_id)
+            field = with_channel(base, channel, on)
+            await self.async_send_command(
+                device_type, node_id, RL_FUNCTION_SET_STATE, [field]
+            )
+            if not self._entry.options.get(CONF_READONLY, False):
+                # Record what was commanded: the card's echo can arrive
+                # after the next write has read the field, and a read of
+                # the pre-write value would compute a byte undoing this
+                # one.  A report from the card still overrides this.
+                self._relay_state.note(device_type, node_id, field)
+            return field
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -303,6 +364,8 @@ class PanjaBridgeCoordinator:
 
         self._connected = True
         self._reconnect_delay = RECONNECT_INTERVAL_MIN
+        # A query sent over the previous connection may have died with it.
+        self._relay_queried.clear()
         _LOGGER.info("panja_bridge: connected to %s:%d", self.host, self.port)
 
         # Tell the daemon what devices we care about

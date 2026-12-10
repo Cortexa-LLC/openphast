@@ -12,9 +12,9 @@ from panja_bridge.const import (
     DEVICE_TYPE_RL8,
     IN7_FUNCTION_CONTACT_STATE,
     MSG_TYPE_EVENT,
-    RL_FUNCTION_GET_STATE,
     RL_FUNCTION_SET_STATE,
 )
+from panja_bridge.relay_state import with_channel
 
 
 # ---------------------------------------------------------------------------
@@ -23,22 +23,35 @@ from panja_bridge.const import (
 
 def make_coordinator(send_calls: list | None = None,
                      relay_bits: int = 0) -> MagicMock:
-    """Return a mock coordinator that records async_send_command calls.
+    """Return a mock coordinator that records the commands it is given.
 
-    *relay_bits* is the card's current relay bit-field, which the cover reads
-    before building a pulse so it does not disturb the other relays.
+    *relay_bits* is the card's current relay bit-field.  The fake
+    ``async_write_relay_channel`` performs the real read-modify-write --
+    the actual ``with_channel`` over whatever ``relay_bits`` answers -- so
+    these tests still assert the bit-field byte that reaches the wire.  The
+    locking around that sequence belongs to the coordinator and is tested
+    in ``test_coordinator.py``.
     """
     coord = MagicMock()
     coord.relay_bits = MagicMock(return_value=relay_bits)
-    coord.async_relay_bits = AsyncMock(return_value=relay_bits)
     _calls = send_calls if send_calls is not None else []
     coord.async_register = MagicMock()
     coord.async_unregister = MagicMock()
+    coord.async_request_relay_state = AsyncMock()
 
     async def _send(device_type, node_id, function_code, data):
         _calls.append((device_type, node_id, function_code, data))
 
     coord.async_send_command = AsyncMock(side_effect=_send)
+
+    async def _write(device_type, node_id, channel, on):
+        field = with_channel(
+            coord.relay_bits(device_type, node_id), channel, on
+        )
+        _calls.append((device_type, node_id, RL_FUNCTION_SET_STATE, [field]))
+        return field
+
+    coord.async_write_relay_channel = AsyncMock(side_effect=_write)
     return coord
 
 
@@ -580,7 +593,10 @@ async def test_garage_door_asks_the_relay_card_for_its_field_on_add():
 
     await door.async_added_to_hass()
 
-    assert calls == [(DEVICE_TYPE_RL8, 9, RL_FUNCTION_GET_STATE, [])]
+    coord.async_request_relay_state.assert_awaited_once_with(
+        DEVICE_TYPE_RL8, 9
+    )
+    assert calls == [], "the query is the coordinator's to send, once per card"
 
 
 @pytest.mark.asyncio
@@ -594,8 +610,9 @@ async def test_release_is_built_from_the_field_as_it_stands():
     """
     calls: list = []
     coord = make_coordinator(calls, relay_bits=0x38)  # relays 4, 5, 6 on
-    # Relay 7 is energised by something else while the door relay is held.
-    coord.relay_bits = MagicMock(return_value=0x78)
+    # Relay 7 is energised by something else while the door relay is held,
+    # so the field read for the release differs from the one read to press.
+    coord.relay_bits = MagicMock(side_effect=[0x38, 0x78])
     door = make_garage_door(coord=coord, rl8_node=9, relay_channel=1)
     door.hass = MagicMock()
 
