@@ -100,7 +100,10 @@ class PanjaBridgeCoordinator:
         # last one seen is what a read-modify-write must build on.
         self._relay_state = RelayStateTracker()
         # One lock per relay card, so two channel changes on the same card
-        # cannot interleave their read and their write.
+        # cannot interleave their read and their write.  Never pruned: one
+        # lock per card ever written is bounded by the size of the
+        # installation, and dropping a lock a caller might be waiting on
+        # would cost more than it saves.
         self._relay_locks: dict[DeviceKey, asyncio.Lock] = {}
         # Cards already asked for their field, so entities sharing a card
         # do not each send the same query.
@@ -183,17 +186,20 @@ class PanjaBridgeCoordinator:
         node_id: int,
         function_code: int,
         data: list[int],
-    ) -> None:
+    ) -> bool:
         """Send a command JSON message to the daemon.
 
-        No-op when readonly mode is enabled in the config entry options.
+        Returns True only if the bytes reached the socket.  No-op returning
+        False when readonly mode is enabled in the config entry options, or
+        when the link to the daemon is down -- a caller that records what it
+        commanded must not record a command the hardware never saw.
         """
         if self._entry.options.get(CONF_READONLY, False):
             _LOGGER.debug(
                 "readonly mode: suppressed command device_type=%d node_id=%d fn=0x%02x",
                 device_type, node_id, function_code,
             )
-            return
+            return False
         msg = {
             "type": "command",
             "device_type": device_type,
@@ -201,7 +207,7 @@ class PanjaBridgeCoordinator:
             "function": function_code,
             "data": data,
         }
-        await self._async_send(msg)
+        return await self._async_send(msg)
 
     async def async_send_reset_device(self, subnet: int, node_id: int) -> None:
         """Send a reset_device command to the daemon for the given subnet/node.
@@ -330,14 +336,19 @@ class PanjaBridgeCoordinator:
         async with lock:
             base = await self.async_relay_bits(device_type, node_id)
             field = with_channel(base, channel, on)
-            await self.async_send_command(
+            sent = await self.async_send_command(
                 device_type, node_id, RL_FUNCTION_SET_STATE, [field]
             )
-            if not self._entry.options.get(CONF_READONLY, False):
+            if sent:
                 # Record what was commanded: the card's echo can arrive
                 # after the next write has read the field, and a read of
                 # the pre-write value would compute a byte undoing this
                 # one.  A report from the card still overrides this.
+                #
+                # Only when it actually went out.  A command dropped
+                # because the link was down would otherwise be recorded as
+                # the card's state, and every later write would build on a
+                # field the hardware never had.
                 self._relay_state.note(device_type, node_id, field)
             return field
 
@@ -364,12 +375,13 @@ class PanjaBridgeCoordinator:
 
         self._connected = True
         self._reconnect_delay = RECONNECT_INTERVAL_MIN
-        # A query sent over the previous connection may have died with it.
-        self._relay_queried.clear()
         _LOGGER.info("panja_bridge: connected to %s:%d", self.host, self.port)
 
         # Tell the daemon what devices we care about
         await self._async_send_subscribe()
+
+        # Nothing we think we know about a relay card survives the gap.
+        await self._async_resync_relay_cards()
 
         # Re-emit synthetic announce events for all persisted devices so that
         # platforms which registered their discovery listener before the
@@ -378,6 +390,26 @@ class PanjaBridgeCoordinator:
 
         # Start background read loop
         self._read_task = self.hass.loop.create_task(self._async_read_loop())
+
+    async def _async_resync_relay_cards(self) -> None:
+        """Forget every tracked relay field and ask the cards again.
+
+        Called on every (re)connect.  While the link was down the bus
+        carried on without us: another controller may have changed a card,
+        and a write of ours may have been dropped on the way out.  Either
+        way the tracked field is a guess, and the next read-modify-write
+        would build an absolute byte on it -- switching off, or back on,
+        whatever else that card carries.
+
+        Asks about the cards we have reason to care about: those that have
+        reported, and those we have written to.  Any card missed here is
+        still asked on demand by :meth:`async_relay_bits` before a write.
+        """
+        cards = set(self._relay_state.cards()) | set(self._relay_locks)
+        self._relay_state.forget_all()
+        self._relay_queried.clear()
+        for device_type, node_id in sorted(cards):
+            await self.async_request_relay_state(device_type, node_id)
 
     async def _async_close(self) -> None:
         """Close the TCP writer if it is open."""
@@ -392,11 +424,16 @@ class PanjaBridgeCoordinator:
                 self._writer = None
                 self._reader = None
 
-    async def _async_send(self, msg: dict[str, Any]) -> None:
-        """Serialise *msg* to newline-delimited JSON and write it."""
+    async def _async_send(self, msg: dict[str, Any]) -> bool:
+        """Serialise *msg* to newline-delimited JSON and write it.
+
+        Returns False if nothing went out -- the link was down, or the
+        write failed part way.  Both were silent before, which let a
+        caller believe a command had reached the hardware.
+        """
         if not self._writer:
             _LOGGER.debug("panja_bridge: send skipped – not connected")
-            return
+            return False
         try:
             line = json.dumps(msg, separators=(",", ":")) + "\n"
             self._writer.write(line.encode())
@@ -404,6 +441,8 @@ class PanjaBridgeCoordinator:
         except OSError as exc:
             _LOGGER.error("panja_bridge: send error – %s", exc)
             await self._handle_disconnect()
+            return False
+        return True
 
     async def _async_send_subscribe(self) -> None:
         """Send a subscribe message listing all registered (device_type, node_id) pairs."""

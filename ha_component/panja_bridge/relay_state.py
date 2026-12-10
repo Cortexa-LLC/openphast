@@ -92,3 +92,18 @@ class RelayStateTracker:
     def known(self, device_type: int, node_id: int) -> bool:
         """Return True if this card has ever reported its state."""
         return (int(device_type), int(node_id)) in self._bits
+
+    def cards(self) -> list[tuple[int, int]]:
+        """Return the cards whose field is currently tracked."""
+        return list(self._bits)
+
+    def forget_all(self) -> None:
+        """Drop every tracked field.
+
+        For when the tracker can no longer claim to know anything -- the
+        link to the bus dropped and came back, say.  While it was down the
+        bus carried on without us, so every field is a guess, and a
+        read-modify-write on a guess is how an unrelated load on the card
+        gets switched off.  Forgetting makes the next write ask.
+        """
+        self._bits.clear()

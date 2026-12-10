@@ -430,12 +430,17 @@ def _record_sends(coord: PanjaBridgeCoordinator) -> list[tuple]:
     does when it drains the socket.  Without that, two "concurrent" writes in a
     test would run to completion one after the other and never overlap -- the
     serialisation tests would pass whether or not anything is serialised.
+
+    It returns True, standing in for a command that reached the socket.  The
+    tests for a command that did *not* go out use the real sender instead, so
+    that the drop is genuine rather than declared by the double.
     """
     sent: list[tuple] = []
 
     async def _send(device_type, node_id, function_code, data):
         await asyncio.sleep(0)
         sent.append((device_type, node_id, function_code, data))
+        return True
 
     coord.async_send_command = _send
     return sent
@@ -775,3 +780,123 @@ async def test_a_card_that_has_already_reported_is_not_queried():
     await coord.async_request_relay_state(DEVICE_TYPE_RL6, 1)
 
     assert sent == []
+
+
+# ---------------------------------------------------------------------------
+# A write the hardware never saw
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_relay_write_that_never_went_out_is_not_recorded():
+    """A dropped command must not be remembered as the card's state.
+
+    `_async_send` is silent when the link is down, so the write returns
+    normally having sent nothing.  Recording it would leave the tracker
+    describing a field the hardware never had, and every later write would
+    build its absolute byte on that.
+    """
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x38)])
+    # _feed stops the coordinator, which closes the writer: nothing can go out.
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x38
+
+    field = await coord.async_write_relay_channel(DEVICE_TYPE_RL6, 1, 1, True)
+
+    assert field == 0x39, "the byte it would have sent"
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x38, "still the last report"
+
+
+@pytest.mark.asyncio
+async def test_a_send_reports_whether_it_went_out():
+    """The signal the write path depends on, pinned directly."""
+    loop = asyncio.get_event_loop()
+    hass = make_mock_hass(loop)
+    coord = PanjaBridgeCoordinator(hass, _make_entry(), "localhost", 4196)
+
+    assert await coord.async_send_command(
+        DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [0x01]
+    ) is False, "not connected"
+
+    with patch(
+        "asyncio.open_connection",
+        return_value=(MockStreamReader([]), MockStreamWriter()),
+    ):
+        await coord.async_start()
+        sent = await coord.async_send_command(
+            DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [0x01]
+        )
+        await coord.async_stop()
+
+    assert sent is True
+
+
+@pytest.mark.asyncio
+async def test_a_readonly_send_reports_that_it_did_not_go_out():
+    entry = _make_entry()
+    entry.options = {CONF_READONLY: True}
+    coord = PanjaBridgeCoordinator(
+        make_mock_hass(asyncio.get_event_loop()), entry, "localhost", 4196
+    )
+
+    with patch(
+        "asyncio.open_connection",
+        return_value=(MockStreamReader([]), MockStreamWriter()),
+    ):
+        await coord.async_start()
+        sent = await coord.async_send_command(
+            DEVICE_TYPE_RL6, 1, RL_FUNCTION_SET_STATE, [0x01]
+        )
+        await coord.async_stop()
+
+    assert sent is False
+
+
+# ---------------------------------------------------------------------------
+# Reconnecting invalidates what we thought we knew
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_reconnecting_forgets_the_tracked_fields_and_asks_again():
+    """The bus carried on while the link was down.
+
+    A field remembered across the gap may describe neither what the card
+    holds nor what we commanded, so it is dropped and re-asked rather than
+    used as the base of the next absolute byte.
+    """
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x38)])
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0x38
+
+    writer = MockStreamWriter()
+    with patch(
+        "asyncio.open_connection", return_value=(MockStreamReader([]), writer)
+    ):
+        await coord.async_start()
+        await asyncio.sleep(0.05)
+        await coord.async_stop()
+
+    assert coord.relay_bits(DEVICE_TYPE_RL6, 1) == 0, "no longer claimed as known"
+    queries = [
+        m for m in (json.loads(w.decode().rstrip("\n")) for w in writer.written)
+        if m.get("function") == RL_FUNCTION_GET_STATE
+    ]
+    assert [q["node_id"] for q in queries] == [1], "the card is asked again"
+
+
+@pytest.mark.asyncio
+async def test_a_card_only_written_to_is_also_re_asked():
+    """A cover's card may never have reported, only been written to."""
+    coord = await _feed([_relay_event_line(RL_FUNCTION_GET_STATE, 0x00, node_id=1)])
+    sent = _record_sends(coord)
+    # Node 2 is only ever written to, never reported.
+    await coord.async_write_relay_channel(DEVICE_TYPE_RL6, 2, 1, True)
+    sent.clear()
+
+    with patch(
+        "asyncio.open_connection",
+        return_value=(MockStreamReader([]), MockStreamWriter()),
+    ):
+        await coord.async_start()
+        await asyncio.sleep(0.05)
+        await coord.async_stop()
+
+    asked = [nid for (_dt, nid, fn, _d) in sent if fn == RL_FUNCTION_GET_STATE]
+    assert asked == [1, 2], "the reported card and the written-to card both"
