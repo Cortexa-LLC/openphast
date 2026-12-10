@@ -21,6 +21,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -275,6 +277,68 @@ TEST(SimConfigTest, SubnetAndNodeBoundaryValues) {
     EXPECT_EQ(devices[1].node,   255);
 }
 
+// An IN7 contact module is how the component discovers garage-door covers:
+// cover.py creates them from an IN7 announcement and nothing else. Without a
+// case here the loader rejected the whole topology on the unknown type, so a
+// simulated installation could not contain one at all and the cover platform
+// had no offline path to exercise.
+//
+// IN7 follows the same shape as RL8: there is no PhastDeviceType for it, so the
+// nearest input-module class carries the registry entry while the announced
+// wire byte is the IN7 one. That is the field the component reads.
+TEST(SimConfigTest, HappyPathIn7ContactModule) {
+    const std::string json = R"({
+        "devices": [
+            { "type": "IN7", "subnet": 2, "node": 63 }
+        ]
+    })";
+    const std::string path = WriteTempJson(json);
+
+    std::string iface = "lo";
+    std::vector<SimulatedDevice> devices;
+    ASSERT_TRUE(LoadSimConfigFile(path, iface, devices));
+    ASSERT_EQ(devices.size(), 1u);
+    EXPECT_EQ(devices[0].subnet,   2);
+    EXPECT_EQ(devices[0].node,     63);
+    EXPECT_EQ(devices[0].wireType, panja::kWireDeviceType::kIN7);
+    EXPECT_EQ(devices[0].type,     PhastDeviceType::kIN5);
+}
+
+// The type string must be accepted however it is cased, as every other type is.
+TEST(SimConfigTest, In7TypeStringIsCaseInsensitive) {
+    const std::string json = R"({
+        "devices": [
+            { "type": "in7", "subnet": 2, "node": 63 }
+        ]
+    })";
+    const std::string path = WriteTempJson(json);
+
+    std::string iface = "lo";
+    std::vector<SimulatedDevice> devices;
+    ASSERT_TRUE(LoadSimConfigFile(path, iface, devices));
+    ASSERT_EQ(devices.size(), 1u);
+    EXPECT_EQ(devices[0].wireType, panja::kWireDeviceType::kIN7);
+}
+
+// A relay card and the contact module that triggers it must coexist: that pair
+// is the whole point of simulating a garage door.
+TEST(SimConfigTest, HappyPathIn7AlongsideRelayCard) {
+    const std::string json = R"({
+        "devices": [
+            { "type": "IN7", "subnet": 2, "node": 63 },
+            { "type": "RL8", "subnet": 3, "node": 83 }
+        ]
+    })";
+    const std::string path = WriteTempJson(json);
+
+    std::string iface = "lo";
+    std::vector<SimulatedDevice> devices;
+    ASSERT_TRUE(LoadSimConfigFile(path, iface, devices));
+    ASSERT_EQ(devices.size(), 2u);
+    EXPECT_EQ(devices[0].wireType, panja::kWireDeviceType::kIN7);
+    EXPECT_EQ(devices[1].wireType, panja::kWireDeviceType::kRL8);
+}
+
 TEST(SimConfigTest, ErrorUnknownDeviceType) {
     const std::string json = R"({
         "devices": [
@@ -286,6 +350,90 @@ TEST(SimConfigTest, ErrorUnknownDeviceType) {
     std::string iface;
     std::vector<SimulatedDevice> devices;
     EXPECT_FALSE(LoadSimConfigFile(path, iface, devices));
+}
+
+// ---------------------------------------------------------------------------
+// The device-type resolver itself.
+//
+// panja-sim takes a topology from two places: a JSON config file and the
+// --devices command line. Each used to hold its own copy of this mapping, and
+// the copies had drifted -- the command line silently rejected SB1 and SB2,
+// which a config file accepted. ResolveSimDeviceType is now the single copy
+// that both call, and these tests pin the whole type set so a future addition
+// cannot reach one entry point and not the other.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct TypeMapping {
+    const char*     text;
+    PhastDeviceType dev_type;
+    std::uint8_t    wire_type;
+};
+
+const TypeMapping kAllTypes[] = {
+    { "RL8",  PhastDeviceType::kRL6,       panja::kWireDeviceType::kRL8  },
+    { "RL6",  PhastDeviceType::kRL6,       panja::kWireDeviceType::kRL6  },
+    { "IN7",  PhastDeviceType::kIN5,       panja::kWireDeviceType::kIN7  },
+    { "IMS",  PhastDeviceType::kIMS,       panja::kWireDeviceType::kIMS  },
+    { "AS16", PhastDeviceType::kAS16,      panja::kWireDeviceType::kAS16 },
+    { "AS8",  PhastDeviceType::kAS8,       panja::kWireDeviceType::kAS8  },
+    { "MLC",  PhastDeviceType::kMLCMedium, panja::kWireDeviceType::kMLC  },
+    { "DMS",  PhastDeviceType::kDMS,       panja::kWireDeviceType::kDMS  },
+    { "SB1",  PhastDeviceType::kSB1,       panja::kWireDeviceType::kSB1  },
+    { "SB2",  PhastDeviceType::kSB2,       panja::kWireDeviceType::kSB2  },
+};
+
+}  // namespace
+
+TEST(SimDeviceTypeTest, EveryTypeResolvesToItsWireByte) {
+    for (const auto& m : kAllTypes) {
+        PhastDeviceType dev_type = PhastDeviceType::kInvalid;
+        std::uint8_t    wire_type = 0;
+        EXPECT_TRUE(ResolveSimDeviceType(m.text, dev_type, wire_type))
+            << "type " << m.text << " was rejected";
+        EXPECT_EQ(wire_type, m.wire_type) << "wire byte for " << m.text;
+        EXPECT_EQ(dev_type,  m.dev_type)  << "registry class for " << m.text;
+    }
+}
+
+TEST(SimDeviceTypeTest, TypeNamesAreCaseInsensitive) {
+    for (const auto& m : kAllTypes) {
+        std::string lowered = m.text;
+        std::ranges::transform(lowered, lowered.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        PhastDeviceType dev_type = PhastDeviceType::kInvalid;
+        std::uint8_t    wire_type = 0;
+        EXPECT_TRUE(ResolveSimDeviceType(lowered, dev_type, wire_type))
+            << "lowercase " << lowered << " was rejected";
+        EXPECT_EQ(wire_type, m.wire_type) << "wire byte for " << lowered;
+    }
+}
+
+// The drift this consolidation removed: these two reached the config file but
+// not the command line.
+TEST(SimDeviceTypeTest, KeypadTypesResolveFromTheOneResolver) {
+    PhastDeviceType dev_type = PhastDeviceType::kInvalid;
+    std::uint8_t    wire_type = 0;
+    ASSERT_TRUE(ResolveSimDeviceType("SB1", dev_type, wire_type));
+    EXPECT_EQ(wire_type, panja::kWireDeviceType::kSB1);
+    ASSERT_TRUE(ResolveSimDeviceType("SB2", dev_type, wire_type));
+    EXPECT_EQ(wire_type, panja::kWireDeviceType::kSB2);
+}
+
+TEST(SimDeviceTypeTest, AnUnknownTypeIsRejectedAndLeavesOutputsAlone) {
+    PhastDeviceType dev_type = PhastDeviceType::kInvalid;
+    std::uint8_t    wire_type = 0;
+    EXPECT_FALSE(ResolveSimDeviceType("NOPE", dev_type, wire_type));
+    EXPECT_EQ(dev_type,  PhastDeviceType::kInvalid);
+    EXPECT_EQ(wire_type, 0);
+}
+
+TEST(SimDeviceTypeTest, AnEmptyTypeIsRejected) {
+    PhastDeviceType dev_type = PhastDeviceType::kInvalid;
+    std::uint8_t    wire_type = 0;
+    EXPECT_FALSE(ResolveSimDeviceType("", dev_type, wire_type));
 }
 
 TEST(SimConfigTest, ErrorFileNotFound) {

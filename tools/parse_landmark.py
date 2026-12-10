@@ -130,6 +130,27 @@ def parse_ppd_categories(data: bytes, offset: int) -> tuple[list, int]:
     return categories, offset
 
 
+def _require_file_content(data: object, what: str) -> None:
+    """Refuse anything that is not the file's bytes.
+
+    Every documented invocation of these parsers passes a FILENAME on the
+    command line, so handing the function a path instead of its content is the
+    natural mistake. Caught here it names the problem; left to the first slice
+    it surfaces later as an AttributeError inside the magic-number check,
+    which points at the wrong line and says nothing about what was wanted.
+    """
+    if isinstance(data, str):
+        raise TypeError(
+            f"{what} takes the file's content, not a path: got a str. "
+            f"Pass Path(<file>).read_bytes() instead."
+        )
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError(
+            f"{what} takes the file's content as bytes, not "
+            f"{type(data).__name__}. Pass Path(<file>).read_bytes()."
+        )
+
+
 def parse_ppd_device_types(data: bytes) -> list[dict]:
     """Parse all device type entries from a PPD file.
 
@@ -153,6 +174,7 @@ def parse_ppd_device_types(data: bytes) -> list[dict]:
       [flags2 u32]                       — flags
       [12 bytes]                         — trailing data (often zeros)
     """
+    _require_file_content(data, 'parse_ppd_device_types')
     if data[:4] != PPD_MAGIC:
         raise ValueError(f"Not a valid PPD file (bad magic: {data[:4].hex()})")
 
@@ -1227,6 +1249,7 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
       'switch' → Switch-configured MLC (HA switch entity)
       'mlv_elv' → Magnetic/Electronic Low Voltage dimmer
     """
+    _require_file_content(data, 'parse_ppj_devices')
     if data[8:12] != PPJ_MAGIC:
         raise ValueError(f"Not a valid PPJ file (bad magic at offset 8: {data[8:12].hex()})")
 
@@ -1492,6 +1515,7 @@ def parse_ppj_macros(data: bytes) -> dict:
       - buttons:  list of button records with press/hold scene IDs
       - scenes:   dict of scene_id → semantic definition
     """
+    _require_file_content(data, 'parse_ppj_macros')
     if data[8:12] != PPJ_MAGIC:
         raise ValueError(f"Not a valid PPJ file (bad magic at offset 8: {data[8:12].hex()})")
 

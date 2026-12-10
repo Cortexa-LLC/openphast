@@ -54,45 +54,6 @@ static void OnSignal(int /*signum*/) noexcept { g_stop = 1; }
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-static std::string ToUpper(std::string s) {
-    std::ranges::transform(s, s.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    return s;
-}
-
-/// Resolve a device type string to PhastDeviceType and wire type.
-/// Returns false if the type is unknown.
-static bool ResolveDeviceType(const std::string& type_str,
-                               PhastDeviceType& dev_type,
-                               uint8_t& wire_type) {
-    const std::string upper = ToUpper(type_str);
-    if (upper == "RL8") {
-        dev_type  = PhastDeviceType::kRL6;  // RL8 uses RL6 PhastDeviceType
-        wire_type = kWireDeviceType::kRL8;
-    } else if (upper == "RL6") {
-        dev_type  = PhastDeviceType::kRL6;
-        wire_type = kWireDeviceType::kRL6;
-    } else if (upper == "IMS") {
-        dev_type  = PhastDeviceType::kIMS;
-        wire_type = kWireDeviceType::kIMS;
-    } else if (upper == "AS16") {
-        dev_type  = PhastDeviceType::kAS16;
-        wire_type = kWireDeviceType::kAS16;
-    } else if (upper == "AS8") {
-        dev_type  = PhastDeviceType::kAS8;
-        wire_type = kWireDeviceType::kAS8;
-    } else if (upper == "MLC") {
-        dev_type  = PhastDeviceType::kMLCMedium;
-        wire_type = kWireDeviceType::kMLC;
-    } else if (upper == "DMS") {
-        dev_type  = PhastDeviceType::kDMS;
-        wire_type = kWireDeviceType::kDMS;
-    } else {
-        std::cerr << "panja-sim: unknown device type '" << type_str << "'\n";
-        return false;
-    }
-    return true;
-}
 
 /// Parse subnet and node integers from their string representations.
 /// Returns false if conversion fails or values are out of range [1, 255].
@@ -135,7 +96,7 @@ static bool ParseDevice(const std::string& token, SimulatedDevice& out) {
 
     PhastDeviceType dev_type  = PhastDeviceType::kIMS;
     uint8_t         wire_type = 0;
-    if (!ResolveDeviceType(type_str, dev_type, wire_type)) {
+    if (!ResolveSimDeviceType(type_str, dev_type, wire_type)) {
         return false;
     }
 

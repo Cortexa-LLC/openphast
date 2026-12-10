@@ -1306,7 +1306,7 @@ TEST_F(IpxPortTest, McuAckInBroadcastingFromSelfDoesNotTransition) {
 
 
 // ---------------------------------------------------------------------------
-// Apex Destiny 6100 RS-232 serial passthrough handling (type=122, s=1 n=98)
+// Apex Destiny 6100 RS-232 serial passthrough handling (type=122)
 // Real format from APEX Capture.pcapng: FC=0x04 (kSerialData),
 // payload = [0x00][20-char Contact ID ASCII][CR][LF] = 23 bytes.
 // ACCT(4)+MT(2)+ZONE_HEX(3)+EXTRA(9)+CSUM(2); MT 2B=fault, 2C=restore.

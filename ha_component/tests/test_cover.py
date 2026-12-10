@@ -376,7 +376,10 @@ def test_device_class_garage():
 
 @pytest.mark.asyncio
 async def test_setup_entry_creates_garage_door_entities():
-    """async_setup_entry creates PanjaGarageDoor entities when IN7 s=1,n=56 is announced."""
+    """async_setup_entry creates PanjaGarageDoor entities when an IN7 announces.
+
+    The address used is the bundled example installation's: subnet 1, node 56.
+    """
     from homeassistant.const import Platform
     from panja_bridge.cover import async_setup_entry
     from panja_bridge.device_names import lookup_contacts, lookup_channels

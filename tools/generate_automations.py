@@ -59,18 +59,41 @@ def media_entity(name: str) -> str:
 
 LIGHTING_TYPES = {'MLC Dimmer', 'MLC Switch', 'MLC Dimmer/Switch'}
 
+# Project load_type values that Home Assistant serves from the switch domain.
+# The component decides this, not us: light.py skips an MLC whose cache
+# load_type is 'switch' and switch.py claims it, so light.<slug> names nothing
+# for those loads.  Everything else is dimmable and stays a light → including
+# 'mlv_elv' (magnetic/electronic low voltage), which dims.
+SWITCH_LOAD_TYPES = {'switch'}
+
+
+def lighting_entity(device: dict) -> str:
+    """HA entity id for a lighting device, in the domain HA will give it.
+
+    A device with no load_type gets the dimmer default, which is what the
+    component assumes when the cache is silent.
+    """
+    name = device.get('name', '')
+    if device.get('load_type') in SWITCH_LOAD_TYPES:
+        return switch_entity(name)
+    return light_entity(name)
+
 
 def build_room_lighting_map(devices: list[dict]) -> dict[str, list[str]]:
-    """Map room name → list of HA light entity IDs."""
+    """Map room name → list of HA entity IDs for its lighting loads.
+
+    Entities may be in either the light or the switch domain; callers must not
+    assume one.  ``generate_light_off_action`` and ``generate_light_on_action``
+    split whatever they are handed.
+    """
     room_map: dict[str, list[str]] = {}
     for d in devices:
         room = d.get('room', '')
         dtype = d.get('type', '')
-        dname = d.get('name', '')
         if not room or not any(t in dtype for t in LIGHTING_TYPES):
             continue
         room_map.setdefault(room, [])
-        entity = light_entity(dname)
+        entity = lighting_entity(d)
         if entity not in room_map[room]:
             room_map[room].append(entity)
     return room_map
@@ -217,23 +240,107 @@ def entity_list_yaml(entities: list[str], key: str = 'entity_id') -> str:
     return '\n'.join(lines)
 
 
+def split_by_domain(entities: list[str]) -> tuple[list[str], list[str]]:
+    """Partition entity ids into (light domain, switch domain), order kept.
+
+    A room's lighting loads can span both domains, and a service call is
+    domain-specific: light.turn_off does not accept a switch entity, and HA
+    fails the call rather than skipping that entity, so one switch in the list
+    would silently disable the whole action.
+    """
+    lights = [e for e in entities if e.startswith('light.')]
+    switches = [e for e in entities if e.startswith('switch.')]
+    return lights, switches
+
+
 def generate_light_off_action(entities: list[str]) -> str:
+    """Turn every given load off, one service call per domain present."""
     if not entities:
         return ''
-    return (
-        '- service: light.turn_off\n'
-        f'  {entity_list_yaml(entities)}'
-    )
+    lights, switches = split_by_domain(entities)
+    blocks = []
+    if lights:
+        blocks.append(
+            '- service: light.turn_off\n'
+            f'  {entity_list_yaml(lights)}'
+        )
+    if switches:
+        blocks.append(
+            '- service: switch.turn_off\n'
+            f'  {entity_list_yaml(switches)}'
+        )
+    return '\n'.join(blocks)
 
 
 def generate_light_on_action(entities: list[str], brightness_pct: int) -> str:
+    """Set every given load to a scene level, in each load's own domain.
+
+    A switch load has no brightness, so the level is interpreted rather than
+    passed through: any level above zero means on, and zero means off.  Sending
+    brightness_pct to the switch domain would make the call fail.
+    """
     if not entities:
         return ''
+    lights, switches = split_by_domain(entities)
+    blocks = []
+    if lights:
+        blocks.append(
+            '- service: light.turn_on\n'
+            f'  {entity_list_yaml(lights)}\n'
+            '  data:\n'
+            f'    brightness_pct: {brightness_pct}'
+        )
+    if switches:
+        service = 'switch.turn_on' if brightness_pct > 0 else 'switch.turn_off'
+        blocks.append(
+            f'- service: {service}\n'
+            f'  {entity_list_yaml(switches)}'
+        )
+    return '\n'.join(blocks)
+
+
+def generate_area_off_action(area: str) -> str:
+    """Turn off an area's lighting in both domains an MLC can land in.
+
+    Home Assistant resolves an area target only to entities in the called
+    service's domain, so ``light.turn_off`` on an area leaves that area's
+    switch-configured loads on. This is the same defect
+    generate_light_off_action() fixes for entity lists, reached by a different
+    route -- the area path is used when the room is resolved at runtime, or
+    when no entities could be resolved for it.
+
+    ``area`` is inserted as written, so a caller may pass a plain slug or a
+    quoted Jinja template.
+    """
     return (
-        '- service: light.turn_on\n'
-        f'  {entity_list_yaml(entities)}\n'
-        '  data:\n'
-        f'    brightness_pct: {brightness_pct}'
+        f'- service: light.turn_off\n'
+        f'  target:\n'
+        f'    area_id: {area}\n'
+        f'- service: switch.turn_off\n'
+        f'  target:\n'
+        f'    area_id: {area}'
+    )
+
+
+def generate_area_on_action(area: str, brightness_pct: int) -> str:
+    """Set an area's lighting level, in both domains.
+
+    A switch has no brightness, so the level is interpreted for it exactly as
+    generate_light_on_action() does for a switch entity: above zero is on,
+    zero is off. brightness_pct is passed only to the light call, because a
+    switch service rejects it and a rejected service call fails the whole
+    action.
+    """
+    switch_service = 'switch.turn_on' if brightness_pct > 0 else 'switch.turn_off'
+    return (
+        f'- service: light.turn_on\n'
+        f'  target:\n'
+        f'    area_id: {area}\n'
+        f'  data:\n'
+        f'    brightness_pct: {brightness_pct}\n'
+        f'- service: {switch_service}\n'
+        f'  target:\n'
+        f'    area_id: {area}'
     )
 
 
@@ -317,15 +424,17 @@ def build_house_all_off(room_lighting_map: dict) -> str:
 
 def build_room_off(room_lighting_map: dict, audio_map: dict) -> str:
     """macro_id=161 — Turn off current room's devices."""
-    # Room-off uses a template that resolves the current room from MQTT payload
-    action = dedent("""\
-        - service: light.turn_off
-          target:
-            area_id: "{{ trigger.payload }}"
-        - service: media_player.turn_off
-          target:
-            area_id: "{{ trigger.payload }}"
-    """).rstrip()
+    # Room-off resolves the room at runtime from the MQTT payload, so it
+    # cannot use an entity list and must target the area instead. That makes
+    # it domain-specific: see generate_area_off_action for why one call per
+    # domain is required.
+    area = '"{{ trigger.payload }}"'
+    action = (
+        generate_area_off_action(area)
+        + f'\n- service: media_player.turn_off\n'
+          f'  target:\n'
+          f'    area_id: {area}'
+    )
 
     return generate_automation(
         automation_id='landmark_room_off',
@@ -404,22 +513,12 @@ def build_room_lighting_scene(
             if entities:
                 action = generate_light_on_action(entities, level_pct)
             else:
-                action = (
-                    f'- service: light.turn_on\n'
-                    f'  target:\n'
-                    f'    area_id: {slug}\n'
-                    f'  data:\n'
-                    f'    brightness_pct: {level_pct}'
-                )
+                action = generate_area_on_action(slug, level_pct)
         elif action_type in ('room_off', 'all_off'):
             if entities:
                 action = generate_light_off_action(entities)
             else:
-                action = (
-                    f'- service: light.turn_off\n'
-                    f'  target:\n'
-                    f'    area_id: {slug}'
-                )
+                action = generate_area_off_action(slug)
         else:
             continue   # Skip non-lighting scenes in this pass
 
