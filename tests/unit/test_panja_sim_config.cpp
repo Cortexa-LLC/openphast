@@ -21,10 +21,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
-#include <ranges>
 #include <string>
 #include <vector>
 
