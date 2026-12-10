@@ -9,6 +9,7 @@ import pytest
 
 from panja_bridge.coordinator import PanjaBridgeCoordinator
 from panja_bridge.const import (
+    CONF_READONLY,
     DEVICE_TYPE_RL6,
     DEVICE_TYPE_IMS,
     KEYPAD_FUNCTION_GET_KEY_STATE,
@@ -403,10 +404,13 @@ def _relay_event_line(function: int, bits: int, node_id: int = 1) -> bytes:
     }) + "\n").encode()
 
 
-async def _feed(lines: list[bytes]) -> PanjaBridgeCoordinator:
+async def _feed(lines: list[bytes], entry=None) -> PanjaBridgeCoordinator:
     """Run the coordinator over *lines* and return it for inspection."""
     coord = PanjaBridgeCoordinator(
-        make_mock_hass(asyncio.get_event_loop()), _make_entry(), "localhost", 4196
+        make_mock_hass(asyncio.get_event_loop()),
+        entry if entry is not None else _make_entry(),
+        "localhost",
+        4196,
     )
 
     with patch(
@@ -547,6 +551,40 @@ async def test_async_relay_bits_queries_a_card_that_never_reported():
     assert sent == [(DEVICE_TYPE_RL6, 4, RL_FUNCTION_GET_STATE, [])]
     # Falls back to 0 only after asking, and logs a warning when it does.
     assert bits == 0
+
+
+@pytest.mark.asyncio
+async def test_async_relay_bits_does_not_wait_in_readonly_mode():
+    """Readonly mode drops the query and the write it would protect.
+
+    ``async_send_command`` suppresses every outgoing message when readonly
+    is set, so the card cannot answer a query that was never transmitted.
+    Waiting out the timeout would stall each press for nothing, on every
+    press, while the Set Relays it guards is itself suppressed.
+    """
+    entry = _make_entry()
+    entry.options = {CONF_READONLY: True}
+    coord = PanjaBridgeCoordinator(
+        make_mock_hass(asyncio.get_event_loop()), entry, "localhost", 4196
+    )
+    sent = _record_sends(coord)
+
+    bits = await coord.async_relay_bits(DEVICE_TYPE_RL6, 4)
+
+    assert bits == 0
+    assert sent == [], "no query in readonly mode, so nothing to wait for"
+
+
+@pytest.mark.asyncio
+async def test_async_relay_bits_still_answers_a_known_card_in_readonly_mode():
+    """Readonly skips the query, not the tracked field."""
+    entry = _make_entry()
+    entry.options = {CONF_READONLY: True}
+    coord = await _feed(
+        [_relay_event_line(RL_FUNCTION_GET_STATE, 0x38)], entry=entry
+    )
+
+    assert await coord.async_relay_bits(DEVICE_TYPE_RL6, 1) == 0x38
 
 
 @pytest.mark.asyncio

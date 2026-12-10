@@ -251,6 +251,13 @@ class PanjaBridgeCoordinator:
         if self._relay_state.known(device_type, node_id):
             return self._relay_state.relay_bits_for(device_type, node_id)
 
+        if self._entry.options.get(CONF_READONLY, False):
+            # Readonly mode drops every outgoing message, this query
+            # included, so no answer can arrive -- and the Set Relays this
+            # exists to make safe is dropped too, so there is nothing to
+            # make safe.  Waiting would stall each press for nothing.
+            return self._relay_state.relay_bits_for(device_type, node_id)
+
         await self.async_send_command(
             device_type, node_id, RL_FUNCTION_GET_STATE, []
         )
@@ -266,6 +273,11 @@ class PanjaBridgeCoordinator:
             device_type,
             node_id,
         )
+        # Deliberately not noted as 0: that would record a field the card
+        # never reported, and every later write would build on the lie
+        # without ever asking again.  The cost is that an unresponsive
+        # card is re-queried on each attempt, which is the right trade --
+        # it is also how the field gets picked up once the card returns.
         return self._relay_state.relay_bits_for(device_type, node_id)
 
     # ------------------------------------------------------------------
