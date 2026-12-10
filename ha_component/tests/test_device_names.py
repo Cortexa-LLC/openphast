@@ -232,7 +232,7 @@ class TestFreshCache:
         entry = by_node(1, 16)
         assert entry is not None
         assert entry["name"] == "Hallway Lights"
-        assert entry["area"] == "Master Bath"
+        assert entry["area"] == "Hallway"
         assert entry["neuron_id"] == "010000000001"
 
     def test_lookup_by_node_miss(self, lookups):
