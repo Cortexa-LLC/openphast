@@ -59,18 +59,41 @@ def media_entity(name: str) -> str:
 
 LIGHTING_TYPES = {'MLC Dimmer', 'MLC Switch', 'MLC Dimmer/Switch'}
 
+# Project load_type values that Home Assistant serves from the switch domain.
+# The component decides this, not us: light.py skips an MLC whose cache
+# load_type is 'switch' and switch.py claims it, so light.<slug> names nothing
+# for those loads.  Everything else is dimmable and stays a light → including
+# 'mlv_elv' (magnetic/electronic low voltage), which dims.
+SWITCH_LOAD_TYPES = {'switch'}
+
+
+def lighting_entity(device: dict) -> str:
+    """HA entity id for a lighting device, in the domain HA will give it.
+
+    A device with no load_type gets the dimmer default, which is what the
+    component assumes when the cache is silent.
+    """
+    name = device.get('name', '')
+    if device.get('load_type') in SWITCH_LOAD_TYPES:
+        return switch_entity(name)
+    return light_entity(name)
+
 
 def build_room_lighting_map(devices: list[dict]) -> dict[str, list[str]]:
-    """Map room name → list of HA light entity IDs."""
+    """Map room name → list of HA entity IDs for its lighting loads.
+
+    Entities may be in either the light or the switch domain; callers must not
+    assume one.  ``generate_light_off_action`` and ``generate_light_on_action``
+    split whatever they are handed.
+    """
     room_map: dict[str, list[str]] = {}
     for d in devices:
         room = d.get('room', '')
         dtype = d.get('type', '')
-        dname = d.get('name', '')
         if not room or not any(t in dtype for t in LIGHTING_TYPES):
             continue
         room_map.setdefault(room, [])
-        entity = light_entity(dname)
+        entity = lighting_entity(d)
         if entity not in room_map[room]:
             room_map[room].append(entity)
     return room_map
@@ -217,24 +240,63 @@ def entity_list_yaml(entities: list[str], key: str = 'entity_id') -> str:
     return '\n'.join(lines)
 
 
+def split_by_domain(entities: list[str]) -> tuple[list[str], list[str]]:
+    """Partition entity ids into (light domain, switch domain), order kept.
+
+    A room's lighting loads can span both domains, and a service call is
+    domain-specific: light.turn_off does not accept a switch entity, and HA
+    fails the call rather than skipping that entity, so one switch in the list
+    would silently disable the whole action.
+    """
+    lights = [e for e in entities if e.startswith('light.')]
+    switches = [e for e in entities if e.startswith('switch.')]
+    return lights, switches
+
+
 def generate_light_off_action(entities: list[str]) -> str:
+    """Turn every given load off, one service call per domain present."""
     if not entities:
         return ''
-    return (
-        '- service: light.turn_off\n'
-        f'  {entity_list_yaml(entities)}'
-    )
+    lights, switches = split_by_domain(entities)
+    blocks = []
+    if lights:
+        blocks.append(
+            '- service: light.turn_off\n'
+            f'  {entity_list_yaml(lights)}'
+        )
+    if switches:
+        blocks.append(
+            '- service: switch.turn_off\n'
+            f'  {entity_list_yaml(switches)}'
+        )
+    return '\n'.join(blocks)
 
 
 def generate_light_on_action(entities: list[str], brightness_pct: int) -> str:
+    """Set every given load to a scene level, in each load's own domain.
+
+    A switch load has no brightness, so the level is interpreted rather than
+    passed through: any level above zero means on, and zero means off.  Sending
+    brightness_pct to the switch domain would make the call fail.
+    """
     if not entities:
         return ''
-    return (
-        '- service: light.turn_on\n'
-        f'  {entity_list_yaml(entities)}\n'
-        '  data:\n'
-        f'    brightness_pct: {brightness_pct}'
-    )
+    lights, switches = split_by_domain(entities)
+    blocks = []
+    if lights:
+        blocks.append(
+            '- service: light.turn_on\n'
+            f'  {entity_list_yaml(lights)}\n'
+            '  data:\n'
+            f'    brightness_pct: {brightness_pct}'
+        )
+    if switches:
+        service = 'switch.turn_on' if brightness_pct > 0 else 'switch.turn_off'
+        blocks.append(
+            f'- service: {service}\n'
+            f'  {entity_list_yaml(switches)}'
+        )
+    return '\n'.join(blocks)
 
 
 def generate_automation(
