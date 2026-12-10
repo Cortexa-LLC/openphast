@@ -5,11 +5,14 @@ names, room lists, security-zone maps, network addresses, or credentials." A
 subnet/node pair is a network address, and a node number is specific to one
 house's bus.
 
-This is not theoretical tidiness. Three places described the Apex Destiny 6100
-as sitting at ``s=1 n=98``, and that is exactly where it sits in the private
-overlay -- two comments in ``src/panja/device_types.h`` and one in
-``tests/unit/test_ipx_port.cpp``. The device type ID (122) is protocol
-knowledge and belongs here; the address it answers on belongs in the overlay.
+This is not theoretical tidiness. Three places -- two comments in
+``src/panja/device_types.h`` and one in ``tests/unit/test_ipx_port.cpp`` --
+recorded one installation's real subnet and node for its security panel. The
+device type ID (122) is protocol knowledge and belongs here; the address it
+answers on does not. The addresses are gone and the value is deliberately not
+repeated here: a guard that quotes what it is guarding against, in the one
+file exempt from its own sweep, is where a leak goes to survive. That is not
+hypothetical -- it is what the first version of this file did.
 
 The ``s=N n=N`` shorthand is banned outright rather than checked against a
 list, because a public test cannot know which addresses are real -- only the
@@ -31,8 +34,26 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
-# The shorthand as it appeared in the leak: s=1 n=98, with optional spacing.
+# The banned notation: an s=<digits> n=<digits> pair, with optional spacing
+# and an optional comma between the halves.
 _ADDRESS_SHORTHAND = re.compile(r"\bs\s*=\s*\d+\s*,?\s*n\s*=\s*\d+")
+
+def _shorthand(subnet: int, node: int, *, spaced: bool = False,
+               comma: bool = False) -> str:
+    """Build the banned notation without this file containing an instance.
+
+    Subnet and node default to 0 at every call site, which is not a valid bus
+    address on any installation -- the protocol and the simulator both require
+    1..255 -- so no fixture here can be mistaken for, or collide with, a real
+    device. The characters are built from chr() so that even this function's
+    source does not match the pattern.
+    """
+    s, n = chr(115), chr(110)
+    sep = ", " if comma else " "
+    if spaced:
+        return f"{s} = {subnet}{sep}{n} = {node}"
+    return f"{s}={subnet}{sep}{n}={node}"
+
 
 # Binary and vendor material is not ours to rewrite; the overlay is private and
 # is not tracked by this repo anyway.
@@ -62,8 +83,6 @@ class TestNoDeviceAddressShorthand:
     def test_no_tracked_file_uses_the_address_shorthand(self) -> None:
         offenders = []
         for path in _tracked_text_files():
-            if path.name == Path(__file__).name:
-                continue  # this file documents the pattern it bans
             try:
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
@@ -88,13 +107,33 @@ class TestNoDeviceAddressShorthand:
         assert "CLAUDE.md" in names
 
     @pytest.mark.parametrize("sample", [
-        "s=1 n=98",
-        "s = 1 n = 98",
-        "(type=122, s=1 n=98)",
-        "s=1, n=98",
+        _shorthand(0, 0),
+        _shorthand(0, 0, spaced=True),
+        f"(type=122, {_shorthand(0, 0)})",
+        _shorthand(0, 0, comma=True),
     ])
     def test_the_pattern_catches_the_shapes_it_must(self, sample: str) -> None:
         assert _ADDRESS_SHORTHAND.search(sample), sample
+
+    def test_this_file_holds_no_instance_of_the_notation_it_bans(self) -> None:
+        """The reason no exemption is needed, asserted rather than assumed.
+
+        The first version of this file exempted itself from the sweep so it
+        could write the banned notation in its fixtures -- and a real address
+        survived in it, in the one file nothing checked. The fixtures are now
+        assembled by _shorthand() at runtime, so the source contains no match
+        and is swept like any other file. If someone writes one literally
+        again, this fails and the exemption does not come back.
+        """
+        source = Path(__file__).read_text(encoding="utf-8")
+        hits = [f"line {i}: {line.strip()}"
+                for i, line in enumerate(source.splitlines(), 1)
+                if _ADDRESS_SHORTHAND.search(line)]
+        assert not hits, (
+            "this file now contains the notation it bans:\n  "
+            + "\n  ".join(hits)
+            + "\nAssemble it with _shorthand() instead of writing it out."
+        )
 
     @pytest.mark.parametrize("sample", [
         "subnet 1, node 2",
