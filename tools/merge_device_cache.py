@@ -23,12 +23,11 @@ Usage:
 from __future__ import annotations
 
 import json
-import re
 import sys
 from collections import Counter
 from pathlib import Path
 
-from _project import ProjectOverlayError, project_dir, require_project_dir
+from _project import ProjectOverlayError, require_project_dir
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

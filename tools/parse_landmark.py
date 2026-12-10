@@ -90,9 +90,7 @@ DEVICE_TYPE_NAMES = {
     'PLR-IR1':  'IR Receiver',
 }
 
-# Generic room-name lexicon used for prefix matching (longest-first).
-# Site-specific room names are merged in from the project overlay:
-# $PANJA_PROJECT_DIR/rooms.json  →  {"rooms": [...], "buttons": [...]}
+
 def read_lenstr(data: bytes, offset: int) -> tuple[str, int]:
     """Read a length-prefixed, null-terminated string.
     
