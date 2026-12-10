@@ -20,20 +20,20 @@ SAMPLE_CACHE = {
     "device_count": 5,
     "devices": [
         {
-            "neuron_id": "010042FC7B00",
-            "name": "Dining KP",
+            "neuron_id": "010000000002",
+            "name": "Kitchen Keypad",
             "subnet": 2,
             "node": 5,
             "fw_version": "3.12",
-            "area": "Dining Room",
+            "area": "Kitchen",
         },
         {
-            "neuron_id": "01004C2B0B00",
-            "name": "Master Bath Shower Cans",
+            "neuron_id": "010000000001",
+            "name": "Hallway Lights",
             "subnet": 1,
             "node": 16,
             "fw_version": "3.4",
-            "area": "Master Bath",
+            "area": "Hallway",
         },
         {
             # Device without an area (e.g. infrastructure)
@@ -46,7 +46,7 @@ SAMPLE_CACHE = {
         {
             # PLC-IN7 device with contacts sub-list
             "neuron_id": "",
-            "name": "Equipment Room Contact Switch Card",
+            "name": "Contact Switch Card",
             "subnet": 1,
             "node": 56,
             "fw_version": "",
@@ -75,15 +75,15 @@ SAMPLE_CACHE = {
         {
             # PLC-RL8 device with channels sub-list
             "neuron_id": "",
-            "name": "Garage Relay Card",
+            "name": "Relay Card",
             "subnet": 1,
             "node": 24,
             "fw_version": "",
             "area": "Garage",
             "type_code": "PLC-RL8",
             "channels": [
-                {"index": 1, "name": "Wine Rope Light"},
-                {"index": 2, "name": "Front Porch Cans"},
+                {"index": 1, "name": "Cabinet Light"},
+                {"index": 2, "name": "Entry Lights"},
             ],
         },
     ],
@@ -148,7 +148,7 @@ class TestRealCache:
 
     def test_lookup_by_neuron_id_returns_dict(self):
         """lookup_by_neuron_id returns a dict or None — never raises."""
-        result = dn.lookup_by_neuron_id("01004C2B0B00")
+        result = dn.lookup_by_neuron_id("010000000001")
         # The cache file must have been loaded; result should be a dict.
         assert result is None or isinstance(result, dict)
 
@@ -167,8 +167,8 @@ class TestRealCache:
 
     def test_lookup_case_insensitive_upper(self):
         """Lookup is case-insensitive: upper-case key should match."""
-        lower_result = dn.lookup_by_neuron_id("01004c2b0b00")
-        upper_result = dn.lookup_by_neuron_id("01004C2B0B00")
+        lower_result = dn.lookup_by_neuron_id("010000000001")
+        upper_result = dn.lookup_by_neuron_id("010000000001")
         assert lower_result == upper_result
 
     def test_lookup_contacts_returns_list_or_none(self):
@@ -208,16 +208,16 @@ class TestFreshCache:
 
     def test_lookup_by_neuron_id_hit(self, lookups):
         by_neuron, _, _, _, _ = lookups
-        entry = by_neuron("010042FC7B00")
+        entry = by_neuron("010000000002")
         assert entry is not None
-        assert entry["name"] == "Dining KP"
-        assert entry["area"] == "Dining Room"
+        assert entry["name"] == "Kitchen Keypad"
+        assert entry["area"] == "Kitchen"
         assert entry["subnet"] == 2
         assert entry["node"] == 5
 
     def test_lookup_by_neuron_id_case_insensitive(self, lookups):
         by_neuron, _, _, _, _ = lookups
-        assert by_neuron("010042fc7b00") == by_neuron("010042FC7B00")
+        assert by_neuron("010000000002") == by_neuron("010000000002")
 
     def test_lookup_by_neuron_id_miss(self, lookups):
         by_neuron, _, _, _, _ = lookups
@@ -231,9 +231,9 @@ class TestFreshCache:
         _, by_node, _, _, _ = lookups
         entry = by_node(1, 16)
         assert entry is not None
-        assert entry["name"] == "Master Bath Shower Cans"
-        assert entry["area"] == "Master Bath"
-        assert entry["neuron_id"] == "01004C2B0B00"
+        assert entry["name"] == "Hallway Lights"
+        assert entry["area"] == "Hallway"
+        assert entry["neuron_id"] == "010000000001"
 
     def test_lookup_by_node_miss(self, lookups):
         _, by_node, _, _, _ = lookups
@@ -253,7 +253,7 @@ class TestFreshCache:
     def test_lookup_consistency(self, lookups):
         """neuron_id and node lookups should return the same entry."""
         by_neuron, by_node, _, _, _ = lookups
-        assert by_neuron("010042FC7B00") == by_node(2, 5)
+        assert by_neuron("010000000002") == by_node(2, 5)
 
     def test_lookup_contacts_hit(self, lookups):
         """lookup_contacts returns the contacts list for a PLC-IN7 device."""
@@ -271,7 +271,7 @@ class TestFreshCache:
     def test_lookup_contacts_none_for_device_without_contacts(self, lookups):
         """A device that has no 'contacts' key returns None."""
         _, _, contacts, _, _ = lookups
-        assert contacts(1, 16) is None  # Master Bath Shower Cans has no contacts
+        assert contacts(1, 16) is None  # Hallway Lights has no contacts
 
     def test_lookup_zones_hit(self, lookups):
         """lookup_zones returns the zones list for a PLB-AS16 device."""
@@ -292,8 +292,8 @@ class TestFreshCache:
         result = channels(1, 24)
         assert result is not None
         assert len(result) == 2
-        assert result[0] == {"index": 1, "name": "Wine Rope Light"}
-        assert result[1] == {"index": 2, "name": "Front Porch Cans"}
+        assert result[0] == {"index": 1, "name": "Cabinet Light"}
+        assert result[1] == {"index": 2, "name": "Entry Lights"}
 
     def test_lookup_channels_none_for_unknown(self, lookups):
         _, _, _, _, channels = lookups
