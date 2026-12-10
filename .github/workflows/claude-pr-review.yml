@@ -68,7 +68,8 @@
 #     via the "Claude verdict" status check (last job below), which fails on
 #     a request-changes verdict AND, independently, on any populated
 #     Critical or Major section in the review body (maintainer decision,
-#     2026-12-10: a Major that can merge is not a finding, it is a note). Merging always remains a human act; never
+#     2026-12-10: a Major that can merge is not a finding, it is a note).
+#     Merging always remains a human act; never
 #     enable GitHub auto-merge on this repo.
 #
 # openphast note — site data: this repo is public and the site overlay is
