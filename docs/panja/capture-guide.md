@@ -169,8 +169,20 @@ them as `<subnet>` and `<node>`.
 (`kEnerzoneThermosta`), but the physical device is unconfirmed. The overlay's
 device cache holds the subnet and node it answers on.
 
+**Measured 2026-12-10** (24-hour capture, 1363129 packets, zero drops): a
+type-131 device announced 338 times at a 217.1s median gap, which is the
+population cadence exactly (217.1s across all announcing devices). So this is
+live, healthy, participating hardware rather than a stale project entry -- the
+question is what it is, not whether it is there. Its device type byte sits at
+offset 28 of the 41-byte announcement, the same field that identifies every
+other device.
+
 **Action:** Physically locate the unidentified device in the home, or look it up
-in Landmark. If it is an Enerzone thermostat, evaluate whether a HA climate entity is worthwhile.
+in Landmark. If it is an Enerzone thermostat, evaluate whether a HA climate
+entity is worthwhile. Note the enum is spelled `kEnerzoneThermosta` (truncated)
+and carries `// Do not support`; neither the spelling nor the product has been
+confirmed against a vendor source, so treat the label as a guess that happens
+to be in code.
 
 **File:** `Landmark/Captures/Unknown-Type131.pcapng` (only if capture is needed for decode)
 

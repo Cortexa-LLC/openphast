@@ -43,7 +43,7 @@ enum class PhastDeviceType : std::uint8_t {
     kMLCMedium = 35,
     kRF         = 37,
     kEnerzoneThermosta = 131, // Do not support
-    kApex6100Panel      = 122, ///< Ademco/Honeywell Apex Destiny 6100 security panel (s=1 n=98).
+    kApex6100Panel      = 122, ///< Ademco/Honeywell Apex Destiny 6100 security panel.
     kInvalid             = 255,
 };
 
@@ -369,7 +369,7 @@ enum class FunctionCodeIN5 : std::uint8_t {
 };
 
 // ---------------------------------------------------------------------------
-// Apex Destiny 6100 security panel function codes (device type=122, s=1 n=98)
+// Apex Destiny 6100 security panel function codes (device type=122)
 // ---------------------------------------------------------------------------
 // The Apex 6100 connects via RS-232 (PLC-SER card).  The MCU wraps raw serial
 // bytes as PHAST application packets (Flags=0x00, not management):
