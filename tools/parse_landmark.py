@@ -1985,9 +1985,12 @@ def main():
                       f"lat={astro['latitude']} lon={astro['longitude']}",
                       file=sys.stderr)
                 for en in astro['entries']:
-                    print(f"       offset {en['offset_minutes']} min  "
-                          f"(field_0={en['field_0']} field_2={en['field_2']} "
-                          f"field_3={en['field_3']})", file=sys.stderr)
+                    desc = en['description'] or (
+                        f"offset {en['offset_minutes']} min, "
+                        f"unrecognised flags "
+                        f"({en['field_2_raw']}, {en['field_3_raw']})")
+                    flag = '  [complement inferred]' if en['inferred'] else ''
+                    print(f"       {desc}{flag}", file=sys.stderr)
                 if not astro['entries']:
                     print("       no offset entries", file=sys.stderr)
         elif args.macros:
