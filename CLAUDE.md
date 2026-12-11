@@ -92,9 +92,9 @@ should, and the two are deliberately not wired to each other:
    findings at all → `approve`. A `request-changes` verdict fails the check.
 2. **The backstop.** A later step re-reads the *posted review body* and
    fails on a populated Critical or Major section, or on a
-   `Severity: CRITICAL`/`HIGH` item under `Security Findings` — which
-   carries its severity inline per finding, under a heading matching
-   neither word.
+   `Severity: CRITICAL`/`HIGH` item under the `Security Findings` heading —
+   which carries its severity inline per finding, and whose name contains
+   neither "Critical" nor "Major".
 
 If the two disagree, the findings win: a body carrying a Major blocks the
 merge whatever verdict the model chose.
