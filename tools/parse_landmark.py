@@ -1363,63 +1363,71 @@ def _load_project_buttons() -> None:
 _load_project_buttons()
 
 
-# Scene zone semantic definitions — derived from binary analysis.
+# A scene id in a .ppj is a bare number, and that is all the file gives.
 #
-# A scene ID's MEANING is per-installation: what one site programs as scene 144
-# another programs as something else entirely. Only the entries marked
-# 'confirmed' are believed to be fixed across sites. The names here therefore
-# describe what a scene DOES where that is known generically, and are left as
-# "Scene <id>" where the only name available was one site's own room; site
-# labels belong in a project overlay, never here.
+# This module used to carry a SCENE_SEMANTICS table assigning every id a name,
+# an action and a brightness. It was removed because none of it was measured.
+# Names like "Full Bright" and "Intercom Activate" are strings that appear in
+# no project file -- the extractor wrote them -- and the level percentages were
+# labelled "inferred from button press/hold semantics" in a comment while being
+# emitted as data. The automation generator then turned a guessed 30% into a
+# device actually set to 30%.
 #
-# Light levels are inferred from button press/hold semantics
-# (confirmed mappings: IDs 142, 143, 161 per task brief)
-SCENE_SEMANTICS: dict[int, dict] = {
-    141: {"name": "Scene 141",       "type": "lighting",  "action": "room_off",              "level_pct": 0},
-    142: {"name": "House All Off", "type": "lighting", "action": "all_off", "level_pct": 0,
-          "confirmed": True},
-    143: {"name": "Intercom Activate", "type": "intercom", "action": "intercom",
-          "confirmed": True},
-    144: {"name": "Scene 144",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    145: {"name": "Scene 145",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    146: {"name": "Scene 146",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    147: {"name": "Scene 147",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    148: {"name": "Scene 148",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    149: {"name": "Scene 149",       "type": "lighting",  "action": "set_level",             "level_pct": 50},
-    150: {"name": "Scene 150",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    151: {"name": "Scene 151",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    152: {"name": "Scene 152",       "type": "lighting",  "action": "set_level",             "level_pct": 60},
-    153: {"name": "Scene 153",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    154: {"name": "Scene 154",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    155: {"name": "Low Scene",       "type": "lighting",  "action": "set_level",             "level_pct": 10},
-    156: {"name": "Scene 156",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    157: {"name": "Audio Off",       "type": "audio",     "action": "audio_off"},
-    158: {"name": "Volume Control",  "type": "audio",     "action": "volume"},
-    159: {"name": "Audio Away",      "type": "audio",     "action": "audio_standby"},
-    160: {"name": "Navigate Exit",   "type": "navigation", "action": "navigate"},
-    161: {"name": "Room Off",        "type": "lighting", "action": "room_off",   "level_pct": 0,
-          "confirmed": True},
-    162: {"name": "CD Music Context", "type": "audio",     "action": "audio_source"},
-    163: {"name": "CD List",         "type": "audio",     "action": "audio_nav"},
-    164: {"name": "Audio Setting",   "type": "audio",     "action": "audio_config"},
-    165: {"name": "Full Bright",     "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    166: {"name": "Audio Play",      "type": "audio",     "action": "media_play"},
-    167: {"name": "Audio Mute",      "type": "audio",     "action": "media_mute"},
-    168: {"name": "AV Play",         "type": "av",        "action": "media_play"},
-    169: {"name": "Audio Stop",      "type": "audio",     "action": "media_stop"},
-    170: {"name": "Audio Pause",     "type": "audio",     "action": "media_pause"},
-    171: {"name": "Track Forward",   "type": "audio",     "action": "media_next_track"},
-    172: {"name": "Track Reverse",   "type": "audio",     "action": "media_previous_track"},
-    173: {"name": "Next Disc",       "type": "audio",     "action": "media_next_disc"},
-    174: {"name": "Volume Zone",     "type": "audio",     "action": "volume"},
-    180: {"name": "Fireplace Toggle", "type": "relay",     "action": "relay_toggle"},
-    181: {"name": "IR TV Control",   "type": "av",        "action": "ir_command"},
-}
+# Two ways of recovering the semantics honestly were tried and failed:
+#
+#   * No fixed offset links a name to its scene id. The rule that works for one
+#     record (name + name_len + 12) yields the right id for ROOM OFF and the
+#     wrong one for House All Off and INTERCOM. Positional rules read off a
+#     single record type do not transfer -- the same lesson the device and
+#     variable records taught.
+#   * Scene ids are per-installation. What one site programs as scene 144
+#     another programs as something else, so no table could be right for every
+#     project even in principle.
+#
+# What the file does support is the mapping: this button, pressed or held,
+# references this scene id. That is what extraction reports. Recovering what a
+# scene actually does needs a controlled change -- set one scene to a
+# distinctive level, save, and diff -- not a lookup table.
+
+
+def _scene_entry(scene_id: int, referenced_by: list[dict]) -> dict:
+    """Build a scene record carrying only what the project file states."""
+    return {
+        'scene_id': scene_id,
+        'referenced_by': referenced_by,
+    }
 
 
 def _is_scene_id(val: int) -> bool:
     """Return True if val falls in the Landmark scene zone ID range."""
     return SCENE_ZONE_MIN <= val <= SCENE_ZONE_MAX
+
+
+def _button_name_at(data: bytes, pos: int) -> str | None:
+    """Return the known button name whose record starts at pos, if any."""
+    if pos + 8 > len(data):
+        return None
+    try:
+        name_len = struct.unpack_from('<I', data, pos)[0]
+        if not (3 <= name_len <= 30):
+            return None
+        raw = data[pos + 4: pos + 4 + name_len]
+        if len(raw) != name_len or raw[-1] != 0:
+            return None
+        name = raw[:-1].decode('ascii')
+    except (struct.error, UnicodeDecodeError):
+        return None
+    return name if name in KNOWN_BUTTON_NAMES else None
+
+
+def _button_vals_at(data: bytes, pos: int, name_len: int) -> list[int]:
+    """The eight u32 fields following a button's name, or [] if truncated."""
+    after = pos + 4 + name_len
+    try:
+        return [struct.unpack_from('<I', data, after + i * 4)[0]
+                for i in range(8)]
+    except struct.error:
+        return []
 
 
 def _parse_button_record(data: bytes, pos: int) -> dict | None:
@@ -1523,18 +1531,36 @@ def parse_ppj_macros(data: bytes) -> dict:
     found_names: set[str] = set()
     buttons: list[dict] = []
 
+    # Buttons whose name record parses but from which no scene id could be
+    # read. These used to be dropped silently, which hid a real gap: MUSIC
+    # carries a scene id in a field position no branch of
+    # _parse_button_record inspects, so it vanished from the output with
+    # nothing to say it had been seen. A silently short list looks complete.
+    unresolved: dict[str, dict] = {}
+
     pos = 0
     while pos < len(data) - 8:
         rec = _parse_button_record(data, pos)
         if rec is not None and rec['name'] not in found_names:
             found_names.add(rec['name'])
-            # Annotate press scene
-            if rec['press_scene']:
-                rec['press_scene_info'] = SCENE_SEMANTICS.get(rec['press_scene'], {})
-            if rec['hold_scene']:
-                rec['hold_scene_info'] = SCENE_SEMANTICS.get(rec['hold_scene'], {})
+            # No scene annotation: the id is the whole of what the file says.
             buttons.append(rec)
+        elif rec is None:
+            seen = _button_name_at(data, pos)
+            if seen is not None and seen not in unresolved:
+                vals = _button_vals_at(data, pos, len(seen) + 1)
+                unresolved[seen] = {
+                    'name': seen,
+                    'offset_hex': f'0x{pos:x}',
+                    'raw_vals': vals,
+                    'scene_range_values': [
+                        v for v in vals if _is_scene_id(v)
+                    ],
+                }
         pos += 1
+
+    for name in found_names:
+        unresolved.pop(name, None)
 
     # Collect all referenced scene IDs
     referenced_ids: set[int] = set()
@@ -1544,10 +1570,19 @@ def parse_ppj_macros(data: bytes) -> dict:
         if btn.get('hold_scene'):
             referenced_ids.add(btn['hold_scene'])
 
+    # Which button reaches each scene, and how it is triggered. Press and
+    # hold are distinct macros, so both are recorded against the id.
+    refs: dict[int, list[dict]] = {}
+    for btn in buttons:
+        for key, trigger in (('press_scene', 'press'), ('hold_scene', 'hold')):
+            sid = btn.get(key)
+            if sid is not None:
+                refs.setdefault(sid, []).append(
+                    {'button': btn['name'], 'trigger': trigger})
+
     scenes = {
-        str(sid): SCENE_SEMANTICS[sid]
+        str(sid): _scene_entry(sid, refs.get(sid, []))
         for sid in sorted(referenced_ids)
-        if sid in SCENE_SEMANTICS
     }
 
     buttons.sort(key=lambda b: b['name'])
@@ -1555,21 +1590,405 @@ def parse_ppj_macros(data: bytes) -> dict:
     return {
         "metadata": {
             "source_format": "Landmark PPJ",
-            "confirmed_anchors": [
-                {"name": "ROOM OFF",      "offset": "0x19b2", "scene_id": 161},
-                {"name": "INTERCOM",      "offset": "0x1a3f", "scene_id": 143},
-                {"name": "House All Off", "offset": "0x10055","scene_id": 142},
-            ],
             "scene_id_range": f"0x{SCENE_ZONE_MIN:02x}–0x{SCENE_ZONE_MAX:02x} ({SCENE_ZONE_MIN}–{SCENE_ZONE_MAX})",
-            "notes": [
-                "Light level percentages are inferred from button press/hold semantics",
-                "Scene IDs 142, 143, 161 confirmed from binary anchor analysis",
-                "PPJ internal scene zone IDs differ from PPD device zone IDs",
+            "what_this_does_not_say": [
+                "What a scene DOES. A scene id is a bare number in the file; "
+                "its name, action and brightness are not recorded here and "
+                "cannot be read from the project. Recovering one needs a "
+                "controlled change: set a scene to a distinctive level, save, "
+                "and diff the two files.",
+                "Scene ids are per-installation. An id means whatever this "
+                "project programmed it to mean, and nothing about any other "
+                "site.",
+                "PPJ internal scene zone ids differ from PPD device zone ids.",
             ],
         },
         "buttons": buttons,
         "scenes": scenes,
+        # Named buttons found in the file that yielded no scene id. Non-empty
+        # means extraction is incomplete, not that the project is.
+        "unresolved_buttons": sorted(unresolved.values(),
+                                     key=lambda b: b['name']),
     }
+
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PPJ PARSER — Scheduled Events
+# ──────────────────────────────────────────────────────────────────────────────
+
+# The only fixed bytes in a scheduled-event record, and therefore the scan's
+# anchor: u32 2 followed by u32 0x20, sitting between the clock time and the
+# event's name.  Eight constant bytes recur by chance in a megabyte of project
+# data, so every candidate is validated field by field before it counts --
+# an anchor hit is a place to look, not a finding.
+_EVENT_ANCHOR = struct.pack('<II', 2, 0x20)
+
+# Bytes behind the anchor, in the order the record stores them.
+_EVENT_BACK = 16          # object_a, object_b, day_mask, pad+time
+_EVENT_DATE_BACK = 20     # the optional date sits one u32 further back
+
+_DAY_MASK_ALL = 0x7f      # all seven days
+
+# Bit position -> weekday, measured by controlled change on 2026-12-11 rather
+# than assumed.  One event was saved three times from the Landmark editor --
+# all seven days, then Monday alone, then Tuesday alone -- and each save
+# differed from the previous one by the save timestamp, the save counter and a
+# single byte: 0x7f -> 0x02 -> 0x04.
+#
+# Monday on bit 1 and Tuesday on bit 2 fixes the anchor and the direction
+# together: bit 0 is Sunday and the week ascends from the least significant
+# bit.  Monday alone would not have settled it, being equally consistent with
+# a Sunday-first week ascending and a Saturday-first week descending.
+_WEEKDAYS = ('Sunday', 'Monday', 'Tuesday', 'Wednesday',
+             'Thursday', 'Friday', 'Saturday')
+
+
+def _day_names(day_mask: int) -> list[str]:
+    """The weekdays a day mask selects, in calendar order."""
+    return [name for bit, name in enumerate(_WEEKDAYS)
+            if day_mask & (1 << bit)]
+
+
+def _describe_days(day_mask: int) -> str:
+    """A human reading of a day mask.
+
+    'all' for the full week, otherwise the day names.  Deliberately no
+    'weekdays'/'weekends' shorthand: the file records which bits are set, and
+    collapsing five of them into a word asserts an intent it does not carry.
+    """
+    if day_mask == _DAY_MASK_ALL:
+        return 'all'
+    return ', '.join(_day_names(day_mask)) or f'mask:0x{day_mask:02x}'
+
+
+def _decode_ppj_date(raw: bytes) -> str | None:
+    """Decode Landmark's packed date: [u8 day][u8 month<<4][u16 year LE].
+
+    Confirmed against 26 saves of one project spanning 2014-2026: the month
+    occupies the high nibble of the second byte (February 0x20, June 0x60,
+    July 0x70, December 0xc0) and its low nibble is always zero.  Returns None
+    for an all-zero field -- which is how the records after the first in a
+    table store it -- and for anything that is not a real calendar date, so a
+    coincidental byte run is never reported as a timestamp.
+    """
+    if len(raw) != 4 or raw == b'\0\0\0\0':
+        return None
+    day, packed = raw[0], raw[1]
+    year = int.from_bytes(raw[2:4], 'little')
+    month = packed >> 4
+    if packed & 0x0f:
+        return None
+    if not (1 <= day <= 31 and 1 <= month <= 12 and 1980 <= year <= 2100):
+        return None
+    return f'{year:04d}-{month:02d}-{day:02d}'
+
+
+def _decode_ppj_timestamp(data: bytes) -> str | None:
+    """Decode the .ppj header's save timestamp at offset 0x1d.
+
+    Layout: [u8 sec][u8 min][u8 hour][u8 day][u8 month<<4][u16 year LE] -- the
+    packed date documented above with a time in front of it.
+
+    Confirmed across 26 saves of one project: the live project's decoded stamp
+    equals its file mtime to the second, and each backup's decoded stamp equals
+    the mtime of the file it was taken from, which is what a
+    backup-before-save chain produces. Returns None unless the whole stamp is
+    a real instant, so a coincidental run of bytes is never reported as one.
+    """
+    if len(data) < 0x24:
+        return None
+    sec, minute, hour, day, packed = data[0x1d:0x22]
+    year = int.from_bytes(data[0x22:0x24], 'little')
+    month = packed >> 4
+    if packed & 0x0f:
+        return None
+    if not (0 <= sec <= 59 and 0 <= minute <= 59 and 0 <= hour <= 23):
+        return None
+    if not (1 <= day <= 31 and 1 <= month <= 12 and 1980 <= year <= 2100):
+        return None
+    return (f'{year:04d}-{month:02d}-{day:02d} '
+            f'{hour:02d}:{minute:02d}:{sec:02d}')
+
+
+def parse_ppj_events(data: bytes) -> dict:
+    """Extract Landmark's timed events -- a macro name plus when it fires.
+
+    These run on the Landmark PC, not on the MCU, which is why they cannot be
+    recovered from a packet capture: an event that has not fired yet puts
+    nothing on the wire.  For a bridge replacing Landmark they are the only
+    record of the installation's time-of-day programme.
+
+    Record layout, reading forward to the name:
+
+        [u32 object_a][u32 object_b][u32 day_mask][u16 zero]
+        [u8 minute][u8 hour][u32 2][u32 0x20][u32 name_len][name\\0]
+
+    Returns a dict with:
+      - project_date: the .ppj header's own date (offset 0x20)
+      - events:       one record per event, in file order
+      - metadata:     what was measured, and what is left uninterpreted
+
+    Two fields are reported rather than interpreted, because the evidence does
+    not reach that far.  ``days`` is only named for a full mask, since every
+    event measured so far runs on all seven days and the file therefore cannot
+    say which bit is Monday.  ``last_modified`` is present only on the first
+    record of a table and is null elsewhere.
+    """
+    _require_file_content(data, 'parse_ppj_events')
+    if data[8:12] != PPJ_MAGIC:
+        raise ValueError(
+            f"Not a valid PPJ file (bad magic at offset 8: {data[8:12].hex()})")
+
+    events: list[dict] = []
+    pos = 0
+    while True:
+        hit = data.find(_EVENT_ANCHOR, pos)
+        if hit < 0:
+            break
+        pos = hit + 1
+
+        if hit < _EVENT_BACK:
+            continue
+        name_len_at = hit + len(_EVENT_ANCHOR)
+        if name_len_at + 4 > len(data):
+            continue
+
+        minute, hour = data[hit - 2], data[hit - 1]
+        pad = int.from_bytes(data[hit - 4:hit - 2], 'little')
+        day_mask = int.from_bytes(data[hit - 8:hit - 4], 'little')
+        object_b = int.from_bytes(data[hit - 12:hit - 8], 'little')
+        object_a = int.from_bytes(data[hit - 16:hit - 12], 'little')
+
+        # Every one of these is a real constraint on a real record, and
+        # together they are what separate an event from eight lucky bytes.
+        if pad != 0:
+            continue
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            continue
+        if not (1 <= day_mask <= _DAY_MASK_ALL):
+            continue
+
+        name_len = int.from_bytes(data[name_len_at:name_len_at + 4], 'little')
+        if not (2 <= name_len <= 200):
+            continue
+        name_at = name_len_at + 4
+        if name_at + name_len > len(data):
+            continue
+        raw = data[name_at:name_at + name_len - 1]
+        if data[name_at + name_len - 1] != 0:
+            continue
+        if not raw or any(b < 0x20 or b > 0x7e for b in raw):
+            continue
+
+        date_raw = (data[hit - _EVENT_DATE_BACK:hit - _EVENT_BACK]
+                    if hit >= _EVENT_DATE_BACK else b'')
+
+        events.append({
+            'name':          raw.decode('latin-1'),
+            'offset_hex':    f'0x{name_at:x}',
+            'time':          f'{hour:02d}:{minute:02d}',
+            'hour':          hour,
+            'minute':        minute,
+            'day_mask':      day_mask,
+            'days':          _describe_days(day_mask),
+            'day_names':     _day_names(day_mask),
+            'object_a':      object_a,
+            'object_b':      object_b,
+            'last_modified': _decode_ppj_date(date_raw),
+        })
+
+    return {
+        'project_date': _decode_ppj_date(data[0x20:0x24]),
+        'project_saved': _decode_ppj_timestamp(data),
+        'events': events,
+        'metadata': {
+            'source_format': 'Landmark PPJ',
+            'record': ('[u32 object_a][u32 object_b][u32 day_mask][u16 zero]'
+                       '[u8 minute][u8 hour][u32 2][u32 0x20]'
+                       '[u32 name_len][name\\0]'),
+            'how_identified': (
+                'Diffed two saves of one project. The date field changed with '
+                'the save date and nothing else did, which fixed the record '
+                'boundary; the layout then read the same in both files at '
+                'different offsets.'),
+            'offsets_are_not_stable': (
+                'The region moves between saves -- it shifted by ~130 KiB when '
+                'one project shrank -- so this scans for the anchor rather '
+                'than reading a fixed offset.'),
+            'day_mask_bit_order': (
+                'Measured by controlled change on 2026-12-11, not inferred. '
+                'One event was saved three times -- all seven days, then '
+                'Monday alone, then Tuesday alone -- and each save differed '
+                'from the one before it by the save timestamp, the save '
+                'counter and a single byte: 0x7f, then 0x02, then 0x04. Bit 0 '
+                'is Sunday and the week ascends from the least significant '
+                'bit. The byte changed in place, so a day-of-week edit shifts '
+                'nothing after it.'),
+            'not_established': [
+                'What object_a and object_b point at. They are small and equal '
+                'to each other in the events measured, consistent with an '
+                'object id, but nothing here resolves them.',
+                'Why an astronomical event never appears in this scan. '
+                'Landmark supports them and this record has no field for one, '
+                'so they live in a separate structure -- see '
+                'parse_ppj_astronomical, which decodes it. They carry no name '
+                'string either: deleting a named clock event between two '
+                'saves removed its string and added none, so an astronomical '
+                'event references its target by id. Finding none here '
+                'therefore means this scan does not reach them, NOT that a '
+                'project has none.',
+            ],
+        },
+    }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PPJ PARSER — Astronomical Clock
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The object that owns the astronomical configuration. Located by name, never
+# by offset: across 31 saves of one project this record moved between 0x8a902
+# and 0xa07c4, so any hardcoded offset would be wrong for most of them.
+_ASTRO_OBJECT = b'Astronomical Clock Manager'
+
+# Bytes between the object's type string and its payload.
+_ASTRO_HEADER_GAP = 13
+
+# The geographic fix sits in the .ppj header, not in the object.
+_GEO_LEN_AT = 0x58
+
+# Entry field meanings, read off the Landmark UI rather than guessed. The
+# manager rendered an entry of [1, 30, 1, 0] as "30 minutes before sunset",
+# and its editor offers "At N minutes / before|after / sunrise|sunset". That
+# fixes 1 -> sunset and 0 -> before. The OTHER value of each pair is inferred
+# from the dialog being a two-way radio button, not observed in a file, so an
+# unrecognised value decodes to None instead of to the remaining name.
+_ASTRO_SOLAR = {1: 'sunset', 0: 'sunrise'}
+_ASTRO_DIRECTION = {0: 'before', 1: 'after'}
+_ASTRO_OBSERVED = {'solar': 1, 'direction': 0}
+
+
+def parse_ppj_astronomical(data: bytes) -> dict:
+    """Extract the astronomical clock's location and its offset entries.
+
+    Landmark computes sunrise and sunset from a stored latitude and longitude
+    and holds a small table of minute offsets measured against them. Both
+    halves are needed to reproduce an astronomically-driven event outside
+    Landmark: an offset is meaningless without the place it is measured at.
+
+    Geographic fix, in the .ppj header:
+
+        0x58  [u32 name_len][name\0][double longitude][double latitude]
+
+    Offset table, in the Astronomical Clock Manager object's payload:
+
+        [u32 total_bytes][u32 entry_count][entry x entry_count]
+        entry = [u32 field_0][u32 offset_minutes][u32 field_2][u32 field_3]
+
+    ``offset_minutes`` is the field established by experiment: the owner of a
+    project changed its sunset offset from 30 minutes to 45 and saved, and
+    exactly this field moved from 30 to 45 while every other byte of the
+    record held still. The length and count words are established
+    structurally -- one save carries two entries and reads total=40 count=2
+    where every other save reads total=24 count=1, and 8 + 16*count predicts
+    both.
+
+    The remaining fields were named from the Landmark UI, not from a hunch.
+    The manager renders this project's single entry as "30 minutes before
+    sunset", and its editor offers "At N minutes / before|after /
+    sunrise|sunset" -- so in [1, 30, 1, 0], field_2 == 1 is sunset and
+    field_3 == 0 is before. Each complement (0 -> sunrise, 1 -> after) is
+    inferred from the dialog being a two-way radio, NOT observed in a file, so
+    an entry carrying one is flagged ``inferred: True`` and any unrecognised
+    value decodes to None rather than to the remaining name. The raw numbers
+    stay in the output beside the names.
+
+    An entry count is NOT an event count. The manager offers "At sunrise",
+    "At sunset" and "At event" as three separate triggers, and only "At event"
+    needs a row here -- so a project running a sunrise trigger plus one custom
+    event reads entry_count 1 while having two astronomical events.
+
+    Returns location, latitude, longitude and entries; location is None when
+    the header holds no plausible fix.
+    """
+    _require_file_content(data, 'parse_ppj_astronomical')
+    if data[8:12] != PPJ_MAGIC:
+        raise ValueError(
+            f"Not a valid PPJ file (bad magic at offset 8: {data[8:12].hex()})")
+
+    out: dict = {
+        'location': None,
+        'latitude': None,
+        'longitude': None,
+        'entry_count_declared': None,
+        'entries': [],
+    }
+
+    # --- geographic fix ----------------------------------------------------
+    if len(data) >= _GEO_LEN_AT + 4:
+        nlen = struct.unpack_from('<I', data, _GEO_LEN_AT)[0]
+        at = _GEO_LEN_AT + 4
+        if 2 <= nlen <= 64 and at + nlen + 16 <= len(data):
+            raw = data[at:at + nlen - 1]
+            if raw and all(0x20 <= b <= 0x7e for b in raw):
+                lon, lat = struct.unpack_from('<2d', data, at + nlen)
+                if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                    out['location'] = raw.decode('latin-1')
+                    out['latitude'] = lat
+                    out['longitude'] = lon
+
+    # --- offset table ------------------------------------------------------
+    i = data.find(_ASTRO_OBJECT)
+    if i < 0:
+        return out
+
+    pos = i + len(_ASTRO_OBJECT) + 1
+    if pos + 4 > len(data):
+        return out
+    tlen = struct.unpack_from('<I', data, pos)[0]
+    if not (1 <= tlen <= 200):
+        return out
+    pos += 4 + tlen + _ASTRO_HEADER_GAP
+    if pos + 8 > len(data):
+        return out
+
+    total, count = struct.unpack_from('<2I', data, pos)
+    out['entry_count_declared'] = count
+    # 8 bytes of header plus 16 per entry is the relation that identified this
+    # layout. A record failing it is not this record, so report nothing rather
+    # than slicing whatever happens to follow.
+    if not (0 <= count <= 64) or total != 8 + 16 * count:
+        return out
+    if pos + total > len(data):
+        return out
+
+    for e in range(count):
+        at = pos + 8 + e * 16
+        f0, offset, f2, f3 = struct.unpack_from('<4I', data, at)
+        solar = _ASTRO_SOLAR.get(f2)
+        direction = _ASTRO_DIRECTION.get(f3)
+        entry = {
+            'index': e,
+            'entry_id': f0,
+            'offset_minutes': offset,
+            'solar_event': solar,
+            'direction': direction,
+            'field_2_raw': f2,
+            'field_3_raw': f3,
+            'inferred': (solar is not None
+                         and f2 != _ASTRO_OBSERVED['solar']) or
+                        (direction is not None
+                         and f3 != _ASTRO_OBSERVED['direction']),
+        }
+        if solar and direction:
+            entry['description'] = (f'{offset} minutes {direction} {solar}'
+                                    if offset else f'at {solar}')
+        else:
+            entry['description'] = None
+        out['entries'].append(entry)
+
+    return out
+
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1586,6 +2005,8 @@ def main():
     parser.add_argument('--ppj', help='.ppj project file')
     parser.add_argument('--macros', action='store_true',
                         help='Extract button→macro/scene mappings from PPJ (requires --ppj)')
+    parser.add_argument('--events', action='store_true',
+                        help='Extract Landmark timed events from PPJ (requires --ppj)')
     parser.add_argument('--contacts', action='store_true',
                         help='Extract IN7 contact names from PPJ into "contacts" sub-list')
     parser.add_argument('--zones', action='store_true',
@@ -1623,12 +2044,49 @@ def main():
     if ppj_path:
         data = Path(ppj_path).read_bytes()
 
-        if args.macros:
+        if args.events:
+            # Scheduled-event extraction mode
+            event_result = parse_ppj_events(data)
+            result.update(event_result)
+            astro = parse_ppj_astronomical(data)
+            result['astronomical'] = astro
+            print(f"[PPJ] Project saved: {event_result['project_saved']}",
+                  file=sys.stderr)
+            print(f"[PPJ] Extracted {len(event_result['events'])} "
+                  f"scheduled event(s)", file=sys.stderr)
+            for ev in event_result['events']:
+                print(f"       {ev['time']}  days={ev['days']:<12} "
+                      f"{ev['name']}", file=sys.stderr)
+            if astro['location'] or astro['entries']:
+                print(f"[PPJ] Astronomical clock: {astro['location']} "
+                      f"lat={astro['latitude']} lon={astro['longitude']}",
+                      file=sys.stderr)
+                for en in astro['entries']:
+                    desc = en['description'] or (
+                        f"offset {en['offset_minutes']} min, "
+                        f"unrecognised flags "
+                        f"({en['field_2_raw']}, {en['field_3_raw']})")
+                    flag = '  [complement inferred]' if en['inferred'] else ''
+                    print(f"       {desc}{flag}", file=sys.stderr)
+                if not astro['entries']:
+                    print("       no offset entries", file=sys.stderr)
+        elif args.macros:
             # Macro extraction mode
             macro_result = parse_ppj_macros(data)
             result.update(macro_result)
             print(f"[PPJ] Extracted {len(macro_result['buttons'])} button→scene mappings",
                   file=sys.stderr)
+            if macro_result['unresolved_buttons']:
+                print(f"[PPJ] WARNING: "
+                      f"{len(macro_result['unresolved_buttons'])} known "
+                      f"button(s) yielded no scene id -- extraction is "
+                      f"incomplete, see unresolved_buttons:", file=sys.stderr)
+                for b in macro_result['unresolved_buttons']:
+                    inr = b['scene_range_values']
+                    hint = (f" (scene-range value(s) present at unread "
+                            f"positions: {inr})" if inr else '')
+                    print(f"       {b['name']} @{b['offset_hex']}"
+                          f" vals={b['raw_vals']}{hint}", file=sys.stderr)
             print(f"[PPJ] Referenced {len(macro_result['scenes'])} unique scene zones",
                   file=sys.stderr)
         else:

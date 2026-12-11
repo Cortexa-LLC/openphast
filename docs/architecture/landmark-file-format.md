@@ -303,6 +303,435 @@ with the node being assigned when the project is downloaded to the controller
 rather than stored in the design file. See *PHAST Network Addressing* above for
 why the address-like field in a device record is a bus slot, not a node.
 
+**Record phase.** A 17-byte repeating table has no inherent starting point, and
+the same bytes are also described elsewhere as
+`[object_id u32 LE][device_type u32 LE][sub_count u8][neuron_id 6][u16]`,
+which is this layout read 9 bytes later in the cycle. The two are the same
+table, not a disagreement: shift every field above by +9 (mod 17) and they
+coincide. Either phase works provided the walk starts on a real record
+boundary, so a parser must find that boundary rather than assume it.
+
+**The table's offset moves between saves.** It sat at 940348 in one save of a
+project and 939227 in the next, when the file shrank. Anchor on a known
+neuron ID and walk back on the stride; never hardcode the offset.
+
+### Scheduled Events
+
+Landmark fires named macros at wall-clock times. These events run on the
+**Landmark PC**, not on the MCU, so they leave no trace on the bus until they
+fire — a capture cannot recover them, and for a bridge replacing Landmark the
+`.ppj` is the only record of the installation's time-of-day programme.
+
+Reading forward to the name:
+
+```
+offset  size  field
+  -20     4   date, [u8 day][u8 month<<4][u16 year LE]  (first record only)
+  -16     4   object_a
+  -12     4   object_b
+   -8     4   day_mask  (bit 0 = Sunday .. bit 6 = Saturday; 0x7f = all)
+   -4     2   zero
+   -2     1   minute
+   -1     1   hour
+    0     4   constant 2        ─┐ the only fixed bytes:
+    4     4   constant 0x20     ─┘ the scan anchor
+    8     4   name length, including the terminating null
+   12   var   name, null-terminated
+```
+
+Only the eight anchor bytes are constant, and eight constant bytes recur by
+chance in a megabyte of project data, so each candidate must be validated
+field by field — zero padding word, hour ≤ 23, minute ≤ 59, non-zero day mask,
+printable null-terminated name — before it counts as an event. An anchor hit
+is a place to look, not a finding.
+
+**The packed date.** `[u8 day][u8 month<<4][u16 year LE]`, with the month in
+the high nibble and its low nibble always zero. Confirmed across 26 saves of
+one project spanning 2014–2026, which covered February (`0x20`), June
+(`0x60`), July (`0x70`) and December (`0xc0`). The same field appears in the
+`.ppj` header at offset `0x20`, where it carries the date the project was last
+saved. Only the first record of an event table carries its own copy; the rest
+hold zeros there.
+
+**The weekday bit order, measured.** `day_mask` is a bitfield whose bit 0 is
+**Sunday**, ascending to bit 6 for Saturday, so `0x7f` is the whole week:
+
+```
+bit    0    1    2    3    4    5    6
+day   Sun  Mon  Tue  Wed  Thu  Fri  Sat
+```
+
+This was settled by controlled change on 2026-12-11, not inferred. One event
+was saved three times from the Landmark editor — all seven days, then Monday
+alone, then Tuesday alone — and each save differed from the one before it by
+the save timestamp, the save counter and **a single byte**: `0x7f`, then
+`0x02`, then `0x04`.
+
+Two details of that method are worth keeping. **One day would not have been
+enough**: Monday on bit 1 is equally consistent with a Sunday-first week
+ascending and a Saturday-first week descending, and it is the second day that
+rules the alternative out. And **the byte changed in place** — nothing after
+it moved — which is the opposite of what an inserted action list does, where
+four enclosing lengths grew by `+37`.
+
+A first attempt produced no change at all: the Monday and Tuesday saves came
+out byte-identical apart from the timestamp and counter, because the editor's
+dialog had not been committed with **Apply** before saving. That is a useful
+negative signature — a save whose only differences are the timestamp and the
+save counter means the edit never reached the project.
+
+**What this layout still does not say.** `object_a` and `object_b` are small
+and equal to each other in every event measured, which is consistent with an
+object id, but nothing in this record resolves them. Astronomical events are
+not stored here at all — this record has no field for one, so a null result
+from this scan is not evidence that a project has none. They are decoded
+separately; see **Astronomical Clock** below.
+
+### Command ids, and why there is no single opcode table
+
+The values that sit in a command's opcode position — 1001, 1002, 1003, 1008 —
+are **per-context enumerations, each based at 1001**. The same number means
+different things depending on what kind of object the command targets, so a
+single global opcode table is not merely unknown, it does not exist.
+
+The editor binary settles this. Each enumeration has a function that turns an
+id into the label the UI displays, and decompiling those yields the tables
+directly:
+
+```
+astronomical trigger       1001 At Sunrise   1002 At Sunset
+                           1003+n  the nth entry of the offset table
+contact / door function    1001 Open         1002 Close        1003 Toggle
+                           anything else -> "Unknown Function"
+conditional test           1001 is On        else "Unknown Conditional"
+```
+
+The astronomical row is worth noting twice over: it confirms from the binary
+what the **Astronomical Clock** section below established from the UI — three
+trigger slots, of which only "At event" consumes an offset-table entry — and
+it explains how a project reads `entry_count: 1` while running an event at
+sunrise too. The sunrise event carries trigger id 1001 and needs no entry.
+
+The audio enumeration is the largest found so far, at 22 entries:
+
+```
+1001 Play/Pause  1002 Inc Vol    1003 Dec Vol     1004 Inc Bass
+1005 Dec Bass    1006 Inc Treble 1007 Dec Treble  1008 Mute
+1009 Loudness    1010 Bal Left   1011 Bal Right   1016 Bal %d
+1018 Vol %d      1022 Bass %d    1023 Treble %d   1024 Loud Flat
+1025 Mute On     1045 Match Audio 1046 Audio Off  1047 DND On
+1048 DND Off     1049 Auto Answer On              1050 Auto Answer Off
+```
+
+The `%d` entries take a numeric argument, so an id alone does not fix a
+command's length — another reason position rather than value has to drive a
+parser here.
+
+**How these were found, since the method generalises.** A dense enum based at
+1001 compiles to a chain of `sub eax, 3E9h` / `dec eax` / `jz` under MSVC6,
+and `sub eax, 3E9h` occurs 67 times in `.text` with `cmp eax, 3E9h` a further
+98. Decompiling the containing functions and pairing each comparison with the
+string constant assigned beside it recovers a table per function. Unlike the
+virtual-dispatch dead end this document records elsewhere, nothing here needs
+the call graph.
+
+**A caution about 1008.** In the audio enumeration it is `Mute`. It was
+reported here as *absent* from that table for one commit, which was a tooling
+artefact worth recording: the harvesting script paired each `case` label with
+a neighbouring `s_`-prefixed string symbol, and the decompiler had named this
+one `DAT_00d21a88` instead, so the entry was skipped silently. A script that
+finds 21 of 22 entries looks like it worked.
+
+`Mute` is not what the file's 1008 means, though, because the command observed
+carrying it targeted a load, not an audio device. Most of 1008's appearances
+in `.text` are a third thing again: an MFC resource id passed to `LoadBitmapA`
+and `AfxFindResourceHandle`. Resource ids, command ids and container tags all
+share the 1000-based range and cannot be told apart by value.
+
+One hypothesis is ruled out. 1008 is **not** an object id: across a project
+holding 52 occurrences of it, only 2 are followed by a length-prefixed name,
+against 22 for a known device's id of 217. It behaves like a value, not a
+reference.
+
+So the enumeration in which 1008 means "off" for a load has not been found,
+and it may not exist — the alternative still open is that the field read as an
+opcode is a property id, with the adjacent parameter carrying the on/off
+state. One controlled change separates the two: flip that command from off to
+on in the editor, save, and diff. If 1008 moves it is the command; if 1008
+holds and the parameter beside it moves, it is a property.
+
+**The load/lighting labels, and a second id space.** The editor's renderer for
+load commands yields this table, where `%s` is the target's name:
+
+```
+1028  Start Ramp Up on %s          5301  Turn %s on
+1029  Start Ramp Down on %s        5302  Turn %s off
+1030  Stop Ramp on %s              5303  Toggle %s
+                                   5304  Set %s to %d%%
+                                   5305  Ramp %s to %d%% over %d seconds
+                                         ... over %d minute(s)
+```
+
+The renderer also exposes the command's payload: byte 1 carries the level,
+bytes 2 and 3 the timing, and the choice between "over %d seconds" and
+"over %d minutes" is made by which of those two is zero rather than by a
+separate unit field.
+
+**One opcode, reinterpreted by device class.** Under the `Set %s to %d%%`
+branch sits a flag test on the target, and when it is set the *level* byte is
+decoded as a motor command instead of a percentage:
+
+```
+0x00 Stop    0x10 Raise    0x23 Lower    0x30 Stage Up
+0x3d Stage Down          0x50 Jog Up     0x57 Jog Down
+```
+
+This is the per-context principle at its sharpest. The same opcode and the
+same payload byte mean a brightness on one device and "Jog Up" on another, and
+nothing in the command itself distinguishes them — only the target's class
+does. A decoder that reads commands without first resolving the target will be
+confidently wrong rather than merely incomplete.
+
+**The file's opcode space is not the editor's.** The ids above belong to the
+editor's command layer, and a project file does not store them: `5302` occurs
+**zero** times in a project whose action list contains a "turn this load off"
+command. What that command stores instead was fixed by controlled change —
+adding one command to an action list and diffing — which gives the record as:
+
+```
+[u32 length][u32 1001][u32 1][u32 2][u32 object_id][u32 opcode][u32 parameter]
+```
+
+The `1001` here is a container tag, not a command; a sibling container in the
+same list carries `1002`. The opcode written for "turn this load off" was
+`1008`, confirmed because that value occurs exactly one more time in the save
+containing the added command than in the save with it removed, and the
+unexplained occurrence sits inside the inserted bytes next to the expected
+object id.
+
+So two id spaces exist and no static table joins them — searching `.rdata`,
+`.data` and `.text` for `5302` within 32 bytes of `1008` returns nothing.
+The enumeration in which `1008` means "off" has not been located, and it is
+not the audio table, which skips 1008 between `Dec Treble` and `Loudness`.
+That is the gap to close before macro step lists can be read.
+
+### Astronomical Clock
+
+Landmark computes sunrise and sunset from a stored geographic fix and keeps a
+table of minute offsets measured against them. Both halves are needed to
+reproduce an astronomically-driven event elsewhere: an offset of 45 minutes
+means nothing without the place it is measured at.
+
+**Geographic fix**, in the `.ppj` header:
+
+```
+offset  size  field
+ 0x58     4   name length, including the terminating null
+ 0x5c   var   location name, null-terminated
+    *     8   longitude, IEEE-754 double, little-endian
+    *     8   latitude,  IEEE-754 double, little-endian
+```
+
+Longitude comes first. This is confirmed from the editor's own header-writing
+code, not merely inferred from a file: that routine writes the magic to
+`param[2]` (offset 8), the name length to `param[0x16]` (offset 0x58) and the
+name immediately after, then stores the longitude member *before* the latitude
+member. A parser should still sanity-check the ranges, because the swap is
+silent for any site whose latitude and longitude are both small.
+
+**Offset table**, in the payload of the object named `Astronomical Clock
+Manager`:
+
+```
+[u32 total_bytes][u32 entry_count][entry x entry_count]
+
+entry = [u32 field_0][u32 offset_minutes][u32 field_2][u32 field_3]
+```
+
+`total_bytes` counts itself: `8 + 16 * entry_count`. A record failing that
+relation is not this record, and should be rejected rather than sliced.
+
+Find the object **by name**. Across 31 saves of one project it moved between
+`0x8a902` and `0xa07c4`, so a hardcoded offset would be wrong for most of them.
+
+**What is established, and how.** `offset_minutes` was pinned by a controlled
+change: the owner of a project changed its sunset offset from 30 minutes to 45
+and saved, and exactly this field moved from 30 to 45 while every other byte of
+the record held still. The length and count words were established
+structurally — one save carries two entries and reads `total=40 count=2` where
+every other save reads `total=24 count=1`.
+
+`field_2` and `field_3` were then named from Landmark's own UI rather than
+inferred. The manager renders that project's single entry, `[1, 30, 1, 0]`, as
+**"30 minutes before sunset"**, and its New/Edit dialog offers
+*At N minutes / before|after / sunrise|sunset*. So `field_2 == 1` is sunset and
+`field_3 == 0` is before.
+
+**What is not.** Each complement — `0` for sunrise, `1` for after — follows
+from the dialog being a two-way radio, not from any file in which it was seen
+beside a known rendering. A parser should decode them but mark them, and should
+decode a *third* value to nothing at all: the radio buttons imply two values,
+but nothing proves the field is boolean. Keep the raw numbers in the output
+either way, so a later correction can be checked against already-extracted data
+instead of requiring every project to be re-parsed.
+
+**An entry count is not an event count.** The manager offers **three** separate
+triggers — *At sunrise*, *At sunset*, and *At event* — and only *At event*
+needs a row in this table. A project running an action list on sunrise plus one
+custom offset event therefore reads `entry_count = 1` while having two
+astronomical events. Reading this table enumerates a project's custom offsets,
+not its astronomical events.
+
+**Found by anchoring on a constant, not by walking the call graph.** The magic
+`0xFEDCBA09` appears four times in `.text` — twice compared against, twice
+written — and one of those is `mov dword ptr [ebx+8], 0FEDCBA09h`, writing it
+at structure offset 8, exactly where the file carries it. Decompiling the
+function containing that instruction yields the whole header writer, and it
+lines up field for field with the layout above.
+
+This is the technique worth reusing. Walking the call graph does **not** work
+on this binary: essentially everything is reached through virtual dispatch, so
+the only caller of the header writer is its own vtable thunk, and the same is
+true of the object accessors. Taking a value already known from a project file
+and finding it as an immediate in `.text` sidesteps that entirely.
+
+The same routine confirms that `[u32 length][bytes]` really is MFC `CString`
+serialisation: it writes a length of `strlen + 1` and then block-copies the
+buffer, repeatedly, for a run of consecutive string members.
+
+**A hypothesis this disproved.** The writer stores two further values straight
+after the coordinates, which looked like a third double — plausibly the time
+zone, which an astronomical clock needs alongside latitude and longitude. It
+is not: they are two independent u32s reading `4` and `1`, unchanged across
+saves spanning 2014 to 2026. There is no stored time zone here.
+
+**The header's leading fields, from the matching reader.** The function that
+validates the magic is the mirror of the writer — it reads offsets 0x0c, 0x10
+and 0x14 into exactly the members the writer stores them from — so the two
+cross-check each other:
+
+```
+offset  value seen        meaning
+ 0x00   227 / 228         computed; varies with the embedded string lengths
+ 0x04   1                 constant
+ 0x08   0xFEDCBA09        magic
+ 0x0c   4                  0x10   0                  |  treated as a version tuple by the loader
+ 0x14   0                  |
+ 0x18   67                /
+```
+
+The four words at 0x0c–0x18 are a version: the loader compares them against
+the constants `1.0.12`, `2.2.0.4` and `3.1.0.14`, and gates fields on the
+result — reading 0x18 at all is conditional on the first of those. Every
+project measured here reads **4.0.0.67**, in saves from 2014 and from 2026
+alike, so all three gates pass and every version-conditional field is present.
+
+Two consequences for a parser. A `.ppj` from an older Landmark may legitimately
+omit fields this repo treats as always present, so a short or shifted header is
+not necessarily corrupt. And the version is worth recording with any extracted
+data, because it is the only thing that says which shape the file is in.
+
+### Action Lists
+
+Every trigger — a clock event, a sunrise or sunset slot, a custom offset event
+— owns a list of commands, and those lists share one container grammar.
+
+The containers are **length-prefixed, self-counting and nested**. Adding a
+single command to a sunrise trigger's list grew four enclosing length words by
+exactly +37 each and incremented an item count from 1 to 2, while inserting 37
+bytes and removing none:
+
+```
+[u32 total_bytes][...][u32 item_count][item x item_count]
+```
+
+The inserted command itself was 37 bytes:
+
+```
+25 00 00 00  00 00 00 00  0a 00 00 00  e9 03 00 00  01 00 00 00
+02 00 00 00  d9 00 00 00  f0 03 00 00  01 00 00 00  00
+
+  37 = the record's own byte length, counting itself
+ 217 = 0xd9, the target device's object id
+1008 = 0x3f0, in the opcode position
+```
+
+Note 37 is **not** a multiple of 4. The stream is a byte stream carrying mostly
+u32 fields, not a u32 array, and everything after an inserted command shifts out
+of 4-byte alignment. Reading one of these regions as aligned words silently
+reframes every field past the first insertion.
+
+**Objects are referenced by id, never by name.** A command names its target
+only as a number: the id is the leading field of that object's own records. Ids
+are dense — three dimmers in one room read 216, 217 and 218 — so an id is a
+table index, not a hash, and must be resolved against the project it came from.
+
+There is no general "the id sits N words before the name" rule. That holds for
+some record types and not others; a device record and a variable record place
+their fields differently, and a rule read off one of them does not transfer.
+
+**What is not established.** The opcode vocabulary. `1008` sat in the opcode
+position of a command the UI describes as *turn this light off*, which makes it
+the strongest candidate for that command, but one observation of one opcode is
+not a table. The values `1001`, `1002` and `1003` also appear as container tags
+rather than commands, so position — not value — is what distinguishes an opcode
+from a tag. Nothing here should be read as a decoded command set.
+
+### What the Landmark executable says about the format
+
+The editor itself answers structural questions that the data files cannot, and
+answers some of them cheaply. These findings came from reading the shipped
+binary's headers, resources and embedded identifiers — no disassembly.
+
+**Build identity.** PE32 x86, MSVC 6.0 linker, GUI subsystem, built 2002-02-14,
+~13.5 MB with a ~2.9 MB resource section. It is an MFC application.
+
+**The `.ppj` is MFC `Serialize()` output, not a `CArchive` class-tagged
+stream.** This is the single most useful structural fact, and it is decidable
+without a disassembler: a `CArchive` stream that serialises polymorphic objects
+writes each class's *name* the first time it appears, and no class name from
+the binary occurs anywhere in a project file. What the format does use is
+`CString` serialisation — `[u32 length][bytes]`, exactly the length-prefixed
+strings seen throughout.
+
+The consequence is the thing to plan around: **field order in the file is
+member order in the C++ class**, with no tags, no names and no per-field
+lengths to resynchronise on. Nothing in the file marks where one object's
+fields end and the next begin, which is why positional rules read off one
+record type keep failing on another, and why container byte-lengths are the
+only reliable way to step through a region.
+
+**The object model is recoverable in full.** The binary carries MSVC RTTI
+descriptors (`.?AV<class>@@`) for ~1950 classes. Among them are names that map
+directly onto structures already measured in the file — `CAstronomicalClock
+Manager` is the object the astronomical offset table lives in, and
+`CAstronClockEvent` / `CAstronClockEventManager` name the astronomical events
+themselves. Most relevant to action lists: the binary uses a pervasive
+`…CommandList` / `…CommandNode` pair per device family, which is the same
+shape the action-list grammar showed — a self-counting container holding
+self-counting items.
+
+**Dialog resources give the UI vocabulary with control ids**, parsed from
+`RT_DIALOG` with the standard library. They are useful for enumerating what a
+command *can* be, but note the negative result below before trying to use the
+ids as opcodes.
+
+**Hypotheses tested against the binary and rejected.** Each was plausible and
+each is cheap to retry by mistake, so all three are recorded:
+
+| Hypothesis | Result |
+|---|---|
+| The stored opcodes are dialog control ids (MFC ids start at 1000, and the file carries 1001/1002/1003/1008/1011) | **No.** The Light Commands radio group uses 1381–1385, 1817, 1896–1897, 2578–2579, 3795–3796. `Off` is 1384, not 1008. |
+| The opcodes are `RT_STRING` string-table ids | **No.** The binary has no string-table entries in 995–1020 at all. |
+| The shipped `Empty.mdb` carries a schema naming the object model | **No.** It is a genuinely empty Jet template; its only identifiers are `DAO` and VBA boilerplate. |
+
+**What the binary cannot give without disassembly.** The opcode vocabulary and
+the field order of any individual record both live in compiled `Serialize()`
+methods. String and resource extraction cannot recover them; a decompiler
+could, by reading those methods directly. Until then, controlled change — make
+one edit in the editor, save, diff — remains the method that produces
+measurements rather than guesses.
+
 ### Device Type Code Pattern
 
 All installed device type codes follow the pattern `PL{bus}-{type}`:
@@ -332,6 +761,12 @@ python3 tools/parse_landmark.py \
     --ppd Landmark/Projects/example/example.ppd \
     --ppj Landmark/Projects/example/example.ppj \
     --output tools/example_devices.json
+
+# Extract the scheduled events -- name, time and day mask per event, plus
+# the project's own save date.  One summary line per event goes to stderr.
+python3 tools/parse_landmark.py \
+    --ppj Landmark/Projects/example/example.ppj --events \
+    --output events.json
 ```
 
 ### Output JSON Schema
