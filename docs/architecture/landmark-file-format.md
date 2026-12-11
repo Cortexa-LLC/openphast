@@ -416,11 +416,11 @@ The audio enumeration is the largest found so far, at 22 entries:
 
 ```
 1001 Play/Pause  1002 Inc Vol    1003 Dec Vol     1004 Inc Bass
-1005 Dec Bass    1006 Inc Treble 1007 Dec Treble  1009 Loudness
-1010 Bal Left    1011 Bal Right  1016 Bal %d      1018 Vol %d
-1022 Bass %d     1023 Treble %d  1024 Loud Flat   1025 Mute On
-1045 Match Audio 1046 Audio Off  1047 DND On      1048 DND Off
-1049 Auto Answer On              1050 Auto Answer Off
+1005 Dec Bass    1006 Inc Treble 1007 Dec Treble  1008 Mute
+1009 Loudness    1010 Bal Left   1011 Bal Right   1016 Bal %d
+1018 Vol %d      1022 Bass %d    1023 Treble %d   1024 Loud Flat
+1025 Mute On     1045 Match Audio 1046 Audio Off  1047 DND On
+1048 DND Off     1049 Auto Answer On              1050 Auto Answer Off
 ```
 
 The `%d` entries take a numeric argument, so an id alone does not fix a
@@ -435,14 +435,30 @@ string constant assigned beside it recovers a table per function. Unlike the
 virtual-dispatch dead end this document records elsewhere, nothing here needs
 the call graph.
 
-**A caution about 1008.** It is the one value observed in a real project file,
-in the opcode position of a command that turned a light off, and it is absent
-from the audio table above — between `Dec Treble` and `Loudness`. Most of its
-appearances in `.text` are something else entirely: an MFC resource id, passed
-to `LoadBitmapA` and `AfxFindResourceHandle`. Resource ids and command ids
-share the 1000-based range and cannot be told apart by value, only by what
-consumes them. The lighting enumeration that would give 1008 its meaning has
-not been located, so the file's 1008 remains a single observation.
+**A caution about 1008.** In the audio enumeration it is `Mute`. It was
+reported here as *absent* from that table for one commit, which was a tooling
+artefact worth recording: the harvesting script paired each `case` label with
+a neighbouring `s_`-prefixed string symbol, and the decompiler had named this
+one `DAT_00d21a88` instead, so the entry was skipped silently. A script that
+finds 21 of 22 entries looks like it worked.
+
+`Mute` is not what the file's 1008 means, though, because the command observed
+carrying it targeted a load, not an audio device. Most of 1008's appearances
+in `.text` are a third thing again: an MFC resource id passed to `LoadBitmapA`
+and `AfxFindResourceHandle`. Resource ids, command ids and container tags all
+share the 1000-based range and cannot be told apart by value.
+
+One hypothesis is ruled out. 1008 is **not** an object id: across a project
+holding 52 occurrences of it, only 2 are followed by a length-prefixed name,
+against 22 for a known device's id of 217. It behaves like a value, not a
+reference.
+
+So the enumeration in which 1008 means "off" for a load has not been found,
+and it may not exist — the alternative still open is that the field read as an
+opcode is a property id, with the adjacent parameter carrying the on/off
+state. One controlled change separates the two: flip that command from off to
+on in the editor, save, and diff. If 1008 moves it is the command; if 1008
+holds and the parameter beside it moves, it is a property.
 
 **The load/lighting labels, and a second id space.** The editor's renderer for
 load commands yields this table, where `%s` is the target's name:
