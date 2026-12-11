@@ -477,6 +477,61 @@ not a table. The values `1001`, `1002` and `1003` also appear as container tags
 rather than commands, so position — not value — is what distinguishes an opcode
 from a tag. Nothing here should be read as a decoded command set.
 
+### What the Landmark executable says about the format
+
+The editor itself answers structural questions that the data files cannot, and
+answers some of them cheaply. These findings came from reading the shipped
+binary's headers, resources and embedded identifiers — no disassembly.
+
+**Build identity.** PE32 x86, MSVC 6.0 linker, GUI subsystem, built 2002-02-14,
+~13.5 MB with a ~2.9 MB resource section. It is an MFC application.
+
+**The `.ppj` is MFC `Serialize()` output, not a `CArchive` class-tagged
+stream.** This is the single most useful structural fact, and it is decidable
+without a disassembler: a `CArchive` stream that serialises polymorphic objects
+writes each class's *name* the first time it appears, and no class name from
+the binary occurs anywhere in a project file. What the format does use is
+`CString` serialisation — `[u32 length][bytes]`, exactly the length-prefixed
+strings seen throughout.
+
+The consequence is the thing to plan around: **field order in the file is
+member order in the C++ class**, with no tags, no names and no per-field
+lengths to resynchronise on. Nothing in the file marks where one object's
+fields end and the next begin, which is why positional rules read off one
+record type keep failing on another, and why container byte-lengths are the
+only reliable way to step through a region.
+
+**The object model is recoverable in full.** The binary carries MSVC RTTI
+descriptors (`.?AV<class>@@`) for ~1950 classes. Among them are names that map
+directly onto structures already measured in the file — `CAstronomicalClock
+Manager` is the object the astronomical offset table lives in, and
+`CAstronClockEvent` / `CAstronClockEventManager` name the astronomical events
+themselves. Most relevant to action lists: the binary uses a pervasive
+`…CommandList` / `…CommandNode` pair per device family, which is the same
+shape the action-list grammar showed — a self-counting container holding
+self-counting items.
+
+**Dialog resources give the UI vocabulary with control ids**, parsed from
+`RT_DIALOG` with the standard library. They are useful for enumerating what a
+command *can* be, but note the negative result below before trying to use the
+ids as opcodes.
+
+**Hypotheses tested against the binary and rejected.** Each was plausible and
+each is cheap to retry by mistake, so all three are recorded:
+
+| Hypothesis | Result |
+|---|---|
+| The stored opcodes are dialog control ids (MFC ids start at 1000, and the file carries 1001/1002/1003/1008/1011) | **No.** The Light Commands radio group uses 1381–1385, 1817, 1896–1897, 2578–2579, 3795–3796. `Off` is 1384, not 1008. |
+| The opcodes are `RT_STRING` string-table ids | **No.** The binary has no string-table entries in 995–1020 at all. |
+| The shipped `Empty.mdb` carries a schema naming the object model | **No.** It is a genuinely empty Jet template; its only identifiers are `DAO` and VBA boilerplate. |
+
+**What the binary cannot give without disassembly.** The opcode vocabulary and
+the field order of any individual record both live in compiled `Serialize()`
+methods. String and resource extraction cannot recover them; a decompiler
+could, by reading those methods directly. Until then, controlled change — make
+one edit in the editor, save, diff — remains the method that produces
+measurements rather than guesses.
+
 ### Device Type Code Pattern
 
 All installed device type codes follow the pattern `PL{bus}-{type}`:
