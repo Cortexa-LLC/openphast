@@ -387,6 +387,63 @@ not stored here at all — this record has no field for one, so a null result
 from this scan is not evidence that a project has none. They are decoded
 separately; see **Astronomical Clock** below.
 
+### Command ids, and why there is no single opcode table
+
+The values that sit in a command's opcode position — 1001, 1002, 1003, 1008 —
+are **per-context enumerations, each based at 1001**. The same number means
+different things depending on what kind of object the command targets, so a
+single global opcode table is not merely unknown, it does not exist.
+
+The editor binary settles this. Each enumeration has a function that turns an
+id into the label the UI displays, and decompiling those yields the tables
+directly:
+
+```
+astronomical trigger       1001 At Sunrise   1002 At Sunset
+                           1003+n  the nth entry of the offset table
+contact / door function    1001 Open         1002 Close        1003 Toggle
+                           anything else -> "Unknown Function"
+conditional test           1001 is On        else "Unknown Conditional"
+```
+
+The astronomical row is worth noting twice over: it confirms from the binary
+what the **Astronomical Clock** section below established from the UI — three
+trigger slots, of which only "At event" consumes an offset-table entry — and
+it explains how a project reads `entry_count: 1` while running an event at
+sunrise too. The sunrise event carries trigger id 1001 and needs no entry.
+
+The audio enumeration is the largest found so far, at 22 entries:
+
+```
+1001 Play/Pause  1002 Inc Vol    1003 Dec Vol     1004 Inc Bass
+1005 Dec Bass    1006 Inc Treble 1007 Dec Treble  1009 Loudness
+1010 Bal Left    1011 Bal Right  1016 Bal %d      1018 Vol %d
+1022 Bass %d     1023 Treble %d  1024 Loud Flat   1025 Mute On
+1045 Match Audio 1046 Audio Off  1047 DND On      1048 DND Off
+1049 Auto Answer On              1050 Auto Answer Off
+```
+
+The `%d` entries take a numeric argument, so an id alone does not fix a
+command's length — another reason position rather than value has to drive a
+parser here.
+
+**How these were found, since the method generalises.** A dense enum based at
+1001 compiles to a chain of `sub eax, 3E9h` / `dec eax` / `jz` under MSVC6,
+and `sub eax, 3E9h` occurs 67 times in `.text` with `cmp eax, 3E9h` a further
+98. Decompiling the containing functions and pairing each comparison with the
+string constant assigned beside it recovers a table per function. Unlike the
+virtual-dispatch dead end this document records elsewhere, nothing here needs
+the call graph.
+
+**A caution about 1008.** It is the one value observed in a real project file,
+in the opcode position of a command that turned a light off, and it is absent
+from the audio table above — between `Dec Treble` and `Loudness`. Most of its
+appearances in `.text` are something else entirely: an MFC resource id, passed
+to `LoadBitmapA` and `AfxFindResourceHandle`. Resource ids and command ids
+share the 1000-based range and cannot be told apart by value, only by what
+consumes them. The lighting enumeration that would give 1008 its meaning has
+not been located, so the file's 1008 remains a single observation.
+
 ### Astronomical Clock
 
 Landmark computes sunrise and sunset from a stored geographic fix and keeps a
