@@ -410,18 +410,72 @@ the record held still. The length and count words were established
 structurally — one save carries two entries and reads `total=40 count=2` where
 every other save reads `total=24 count=1`.
 
-**What is not.** `field_0`, `field_2` and `field_3` keep those names on
-purpose. The two-entry save read `[1, 30, 1, 0]` and `[2, 30, 1, 1]`, so
-`field_0` and `field_3` vary per entry and plausibly encode which solar event
-is meant and which side of it the offset falls on — but "plausibly" is not a
-measurement, and naming them `event` and `before_after` would dress a guess as
-an extraction, invisibly, once it reached a JSON file. One further controlled
-change would settle them.
+`field_2` and `field_3` were then named from Landmark's own UI rather than
+inferred. The manager renders that project's single entry, `[1, 30, 1, 0]`, as
+**"30 minutes before sunset"**, and its New/Edit dialog offers
+*At N minutes / before|after / sunrise|sunset*. So `field_2 == 1` is sunset and
+`field_3 == 0` is before.
 
-**An entry count is not an event count.** A project known to run two
-astronomical events was observed with a single entry in this table, so at
-least one such event is driven from somewhere else in the file. Reading this
-table does not enumerate a project's astronomical events.
+**What is not.** Each complement — `0` for sunrise, `1` for after — follows
+from the dialog being a two-way radio, not from any file in which it was seen
+beside a known rendering. A parser should decode them but mark them, and should
+decode a *third* value to nothing at all: the radio buttons imply two values,
+but nothing proves the field is boolean. Keep the raw numbers in the output
+either way, so a later correction can be checked against already-extracted data
+instead of requiring every project to be re-parsed.
+
+**An entry count is not an event count.** The manager offers **three** separate
+triggers — *At sunrise*, *At sunset*, and *At event* — and only *At event*
+needs a row in this table. A project running an action list on sunrise plus one
+custom offset event therefore reads `entry_count = 1` while having two
+astronomical events. Reading this table enumerates a project's custom offsets,
+not its astronomical events.
+
+### Action Lists
+
+Every trigger — a clock event, a sunrise or sunset slot, a custom offset event
+— owns a list of commands, and those lists share one container grammar.
+
+The containers are **length-prefixed, self-counting and nested**. Adding a
+single command to a sunrise trigger's list grew four enclosing length words by
+exactly +37 each and incremented an item count from 1 to 2, while inserting 37
+bytes and removing none:
+
+```
+[u32 total_bytes][...][u32 item_count][item x item_count]
+```
+
+The inserted command itself was 37 bytes:
+
+```
+25 00 00 00  00 00 00 00  0a 00 00 00  e9 03 00 00  01 00 00 00
+02 00 00 00  d9 00 00 00  f0 03 00 00  01 00 00 00  00
+
+  37 = the record's own byte length, counting itself
+ 217 = 0xd9, the target device's object id
+1008 = 0x3f0, in the opcode position
+```
+
+Note 37 is **not** a multiple of 4. The stream is a byte stream carrying mostly
+u32 fields, not a u32 array, and everything after an inserted command shifts out
+of 4-byte alignment. Reading one of these regions as aligned words silently
+reframes every field past the first insertion.
+
+**Objects are referenced by id, never by name.** A command names its target
+only as a number: the id is the leading field of that object's own records. Ids
+are dense — three dimmers in one room read 216, 217 and 218 — so an id is a
+table index, not a hash, and must be resolved against the project it came from.
+
+There is no general "the id sits N words before the name" rule. That holds for
+some record types and not others; a device record and a variable record place
+their fields differently, and a rule read off one of them does not transfer.
+
+**What is not established.** The opcode vocabulary. `1008` sat in the opcode
+position of a command the UI describes as *turn this light off*, which makes it
+the strongest candidate for that command, but one observation of one opcode is
+not a table. The values `1001`, `1002` and `1003` also appear as container tags
+rather than commands, so position — not value — is what distinguishes an opcode
+from a tag. Nothing here should be read as a decoded command set.
 
 ### Device Type Code Pattern
 

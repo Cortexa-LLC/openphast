@@ -16,12 +16,15 @@ How the layout was established, and how far that evidence reaches:
     reads total=24 count=1, and ``8 + 16 * count`` predicts both. The parser
     requires that relation, so a record failing it is treated as not being
     this record at all.
-  * ``field_0``, ``field_2``, ``field_3`` -- NOT established. The two-entry
-    save read ``[1, 30, 1, 0]`` and ``[2, 30, 1, 1]``, so two of them vary per
-    entry and plausibly say which solar event is meant and which side of it
-    the offset falls on. These tests deliberately pin them as raw numbers:
-    calling them 'event' and 'before_after' would dress a guess as an
-    extraction, and the guess would be invisible once it reached a JSON file.
+  * ``solar_event`` and ``direction`` -- from the Landmark UI, for the values
+    observed. The owner photographed the manager rendering this project's
+    single entry, ``[1, 30, 1, 0]``, as "30 minutes before sunset", and its
+    editor as "At N minutes / before|after / sunrise|sunset". That fixes
+    ``1 -> sunset`` and ``0 -> before``. Each complement is inferred from the
+    radio buttons rather than seen in a file, so an entry using one is flagged
+    ``inferred``, and a value seen in neither decodes to None -- nothing
+    proves the field is boolean. The raw numbers are kept either way, so a
+    later correction can be checked against already-extracted data.
 
 The record is found by object name, never by offset: across 31 saves of one
 project it moved between 0x8a902 and 0xa07c4.
@@ -122,18 +125,66 @@ def test_two_entries_are_both_extracted():
     got = P.parse_ppj_astronomical(
         _ppj([_entry(1, 30, 1, 0), _entry(2, 30, 1, 1)]))
     assert got['entry_count_declared'] == 2
-    assert [(e['field_0'], e['offset_minutes'], e['field_2'], e['field_3'])
+    assert [(e['entry_id'], e['offset_minutes'],
+             e['field_2_raw'], e['field_3_raw'])
             for e in got['entries']] == [(1, 30, 1, 0), (2, 30, 1, 1)]
 
 
-def test_unestablished_fields_are_reported_as_raw_numbers():
-    """field_0/2/3 must not acquire interpreted names on the strength of a hunch."""
+def test_the_observed_entry_renders_as_the_ui_renders_it():
+    """[1, 30, 1, 0] is what Landmark shows as "30 minutes before sunset".
+
+    This is the one combination with ground truth behind it: the owner of the
+    project photographed the manager rendering exactly this entry. If the
+    decode ever drifts, this is the test that should fail.
+    """
+    got = P.parse_ppj_astronomical(_ppj([_entry(1, 30, 1, 0)]))
+    entry = got['entries'][0]
+    assert entry['solar_event'] == 'sunset'
+    assert entry['direction'] == 'before'
+    assert entry['description'] == '30 minutes before sunset'
+    assert entry['inferred'] is False
+
+
+def test_complement_values_are_flagged_as_inferred():
+    """0 -> sunrise and 1 -> after come from the dialog's radio buttons.
+
+    Neither has been seen in a file paired with a known rendering, so an entry
+    using one is decoded but marked, rather than presented as measured.
+    """
+    got = P.parse_ppj_astronomical(_ppj([_entry(2, 15, 0, 1)]))
+    entry = got['entries'][0]
+    assert entry['description'] == '15 minutes after sunrise'
+    assert entry['inferred'] is True
+
+
+def test_an_unobserved_value_is_not_given_a_name():
+    """A third value for either flag must decode to None, not to a guess.
+
+    The radio buttons imply two values each, but nothing proves the field is
+    boolean -- a mode this project never used could carry a third. Guessing
+    would be invisible once it reached a JSON file.
+    """
+    got = P.parse_ppj_astronomical(_ppj([_entry(1, 30, 7, 9)]))
+    entry = got['entries'][0]
+    assert entry['solar_event'] is None
+    assert entry['direction'] is None
+    assert entry['description'] is None
+    # The raw values survive so the unknown case is still diagnosable.
+    assert (entry['field_2_raw'], entry['field_3_raw']) == (7, 9)
+
+
+def test_raw_values_are_kept_beside_the_decoded_names():
+    """A decoded name must never be the only record of what the file said.
+
+    The names rest on a photograph of one UI rendering. Keeping the raw numbers
+    means a later correction can be checked against extracted data instead of
+    requiring every project to be re-parsed.
+    """
     got = P.parse_ppj_astronomical(_ppj([_entry(2, 30, 1, 1)]))
     entry = got['entries'][0]
-    assert set(entry) == {'index', 'offset_minutes', 'field_0',
-                          'field_2', 'field_3'}
-    for guessed in ('event', 'before_after', 'sunrise', 'sunset', 'kind'):
-        assert guessed not in entry
+    assert set(entry) == {'index', 'entry_id', 'offset_minutes', 'solar_event',
+                          'direction', 'field_2_raw', 'field_3_raw',
+                          'inferred', 'description'}
 
 
 def test_length_word_inconsistent_with_count_yields_no_entries():

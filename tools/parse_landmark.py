@@ -1780,6 +1780,16 @@ _ASTRO_HEADER_GAP = 13
 # The geographic fix sits in the .ppj header, not in the object.
 _GEO_LEN_AT = 0x58
 
+# Entry field meanings, read off the Landmark UI rather than guessed. The
+# manager rendered an entry of [1, 30, 1, 0] as "30 minutes before sunset",
+# and its editor offers "At N minutes / before|after / sunrise|sunset". That
+# fixes 1 -> sunset and 0 -> before. The OTHER value of each pair is inferred
+# from the dialog being a two-way radio button, not observed in a file, so an
+# unrecognised value decodes to None instead of to the remaining name.
+_ASTRO_SOLAR = {1: 'sunset', 0: 'sunrise'}
+_ASTRO_DIRECTION = {0: 'before', 1: 'after'}
+_ASTRO_OBSERVED = {'solar': 1, 'direction': 0}
+
 
 def parse_ppj_astronomical(data: bytes) -> dict:
     """Extract the astronomical clock's location and its offset entries.
@@ -1806,16 +1816,20 @@ def parse_ppj_astronomical(data: bytes) -> dict:
     where every other save reads total=24 count=1, and 8 + 16*count predicts
     both.
 
-    field_0, field_2 and field_3 keep those names on purpose. The two-entry
-    save read [1, 30, 1, 0] and [2, 30, 1, 1], so field_0 and field_3 vary per
-    entry and plausibly encode which solar event is meant and which side of it
-    the offset falls on -- but 'plausibly' is not a measurement, and naming
-    them 'event' and 'before_after' would dress a guess as an extraction. One
-    further controlled change would settle them.
+    The remaining fields were named from the Landmark UI, not from a hunch.
+    The manager renders this project's single entry as "30 minutes before
+    sunset", and its editor offers "At N minutes / before|after /
+    sunrise|sunset" -- so in [1, 30, 1, 0], field_2 == 1 is sunset and
+    field_3 == 0 is before. Each complement (0 -> sunrise, 1 -> after) is
+    inferred from the dialog being a two-way radio, NOT observed in a file, so
+    an entry carrying one is flagged ``inferred: True`` and any unrecognised
+    value decodes to None rather than to the remaining name. The raw numbers
+    stay in the output beside the names.
 
-    Note that a project can run an astronomical event whose offset is NOT in
-    this table: a project with two such events was observed with only one
-    entry here. So an entry count is not an event count.
+    An entry count is NOT an event count. The manager offers "At sunrise",
+    "At sunset" and "At event" as three separate triggers, and only "At event"
+    needs a row here -- so a project running a sunrise trigger plus one custom
+    event reads entry_count 1 while having two astronomical events.
 
     Returns location, latitude, longitude and entries; location is None when
     the header holds no plausible fix.
@@ -1874,13 +1888,27 @@ def parse_ppj_astronomical(data: bytes) -> dict:
     for e in range(count):
         at = pos + 8 + e * 16
         f0, offset, f2, f3 = struct.unpack_from('<4I', data, at)
-        out['entries'].append({
+        solar = _ASTRO_SOLAR.get(f2)
+        direction = _ASTRO_DIRECTION.get(f3)
+        entry = {
             'index': e,
+            'entry_id': f0,
             'offset_minutes': offset,
-            'field_0': f0,
-            'field_2': f2,
-            'field_3': f3,
-        })
+            'solar_event': solar,
+            'direction': direction,
+            'field_2_raw': f2,
+            'field_3_raw': f3,
+            'inferred': (solar is not None
+                         and f2 != _ASTRO_OBSERVED['solar']) or
+                        (direction is not None
+                         and f3 != _ASTRO_OBSERVED['direction']),
+        }
+        if solar and direction:
+            entry['description'] = (f'{offset} minutes {direction} {solar}'
+                                    if offset else f'at {solar}')
+        else:
+            entry['description'] = None
+        out['entries'].append(entry)
 
     return out
 
