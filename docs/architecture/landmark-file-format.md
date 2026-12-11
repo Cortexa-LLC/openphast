@@ -444,6 +444,61 @@ share the 1000-based range and cannot be told apart by value, only by what
 consumes them. The lighting enumeration that would give 1008 its meaning has
 not been located, so the file's 1008 remains a single observation.
 
+**The load/lighting labels, and a second id space.** The editor's renderer for
+load commands yields this table, where `%s` is the target's name:
+
+```
+1028  Start Ramp Up on %s          5301  Turn %s on
+1029  Start Ramp Down on %s        5302  Turn %s off
+1030  Stop Ramp on %s              5303  Toggle %s
+                                   5304  Set %s to %d%%
+                                   5305  Ramp %s to %d%% over %d seconds
+                                         ... over %d minute(s)
+```
+
+The renderer also exposes the command's payload: byte 1 carries the level,
+bytes 2 and 3 the timing, and the choice between "over %d seconds" and
+"over %d minutes" is made by which of those two is zero rather than by a
+separate unit field.
+
+**One opcode, reinterpreted by device class.** Under the `Set %s to %d%%`
+branch sits a flag test on the target, and when it is set the *level* byte is
+decoded as a motor command instead of a percentage:
+
+```
+0x00 Stop    0x10 Raise    0x23 Lower    0x30 Stage Up
+0x3d Stage Down          0x50 Jog Up     0x57 Jog Down
+```
+
+This is the per-context principle at its sharpest. The same opcode and the
+same payload byte mean a brightness on one device and "Jog Up" on another, and
+nothing in the command itself distinguishes them — only the target's class
+does. A decoder that reads commands without first resolving the target will be
+confidently wrong rather than merely incomplete.
+
+**The file's opcode space is not the editor's.** The ids above belong to the
+editor's command layer, and a project file does not store them: `5302` occurs
+**zero** times in a project whose action list contains a "turn this load off"
+command. What that command stores instead was fixed by controlled change —
+adding one command to an action list and diffing — which gives the record as:
+
+```
+[u32 length][u32 1001][u32 1][u32 2][u32 object_id][u32 opcode][u32 parameter]
+```
+
+The `1001` here is a container tag, not a command; a sibling container in the
+same list carries `1002`. The opcode written for "turn this load off" was
+`1008`, confirmed because that value occurs exactly one more time in the save
+containing the added command than in the save with it removed, and the
+unexplained occurrence sits inside the inserted bytes next to the expected
+object id.
+
+So two id spaces exist and no static table joins them — searching `.rdata`,
+`.data` and `.text` for `5302` within 32 bytes of `1008` returns nothing.
+The enumeration in which `1008` means "off" has not been located, and it is
+not the audio table, which skips 1008 between `Dec Treble` and `Loudness`.
+That is the gap to close before macro step lists can be read.
+
 ### Astronomical Clock
 
 Landmark computes sunrise and sunset from a stored geographic fix and keeps a
