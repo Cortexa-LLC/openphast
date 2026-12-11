@@ -384,9 +384,12 @@ offset  size  field
     *     8   latitude,  IEEE-754 double, little-endian
 ```
 
-Longitude comes first. The order was read off a real file, and a swap stays
-plausible for any site whose latitude and longitude are both small, so a
-parser should sanity-check the ranges rather than trust the field order.
+Longitude comes first. This is confirmed from the editor's own header-writing
+code, not merely inferred from a file: that routine writes the magic to
+`param[2]` (offset 8), the name length to `param[0x16]` (offset 0x58) and the
+name immediately after, then stores the longitude member *before* the latitude
+member. A parser should still sanity-check the ranges, because the swap is
+silent for any site whose latitude and longitude are both small.
 
 **Offset table**, in the payload of the object named `Astronomical Clock
 Manager`:
@@ -430,6 +433,29 @@ needs a row in this table. A project running an action list on sunrise plus one
 custom offset event therefore reads `entry_count = 1` while having two
 astronomical events. Reading this table enumerates a project's custom offsets,
 not its astronomical events.
+
+**Found by anchoring on a constant, not by walking the call graph.** The magic
+`0xFEDCBA09` appears four times in `.text` — twice compared against, twice
+written — and one of those is `mov dword ptr [ebx+8], 0FEDCBA09h`, writing it
+at structure offset 8, exactly where the file carries it. Decompiling the
+function containing that instruction yields the whole header writer, and it
+lines up field for field with the layout above.
+
+This is the technique worth reusing. Walking the call graph does **not** work
+on this binary: essentially everything is reached through virtual dispatch, so
+the only caller of the header writer is its own vtable thunk, and the same is
+true of the object accessors. Taking a value already known from a project file
+and finding it as an immediate in `.text` sidesteps that entirely.
+
+The same routine confirms that `[u32 length][bytes]` really is MFC `CString`
+serialisation: it writes a length of `strlen + 1` and then block-copies the
+buffer, repeatedly, for a run of consecutive string members.
+
+**A hypothesis this disproved.** The writer stores two further values straight
+after the coordinates, which looked like a third double — plausibly the time
+zone, which an astronomical clock needs alongside latitude and longitude. It
+is not: they are two independent u32s reading `4` and `1`, unchanged across
+saves spanning 2014 to 2026. There is no stored time zone here.
 
 ### Action Lists
 

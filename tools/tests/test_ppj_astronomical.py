@@ -87,10 +87,13 @@ def test_location_and_coordinates_are_decoded():
 
 
 def test_longitude_precedes_latitude():
-    """Field order was read off a real file; swapping them is silent and wrong.
+    """Confirmed from the editor's own header-writing code.
 
-    A swap stays plausible for any site whose latitude and longitude are both
-    small, so it is pinned with values that differ in sign and magnitude.
+    The routine that writes the .ppj header stores the longitude member before
+    the latitude member, so this is measured rather than inferred from one
+    file's values. It is still worth a test: a swap is silent for any site
+    whose latitude and longitude are both small, so the fixture uses values
+    differing in sign and magnitude.
     """
     got = P.parse_ppj_astronomical(_ppj([_entry(1, 45, 1, 0)]))
     assert got['longitude'] < 0 < got['latitude']
