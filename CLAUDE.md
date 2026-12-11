@@ -72,14 +72,46 @@ Two workflows run on every PR:
   with a suppression audit. Home Assistant does not support Windows, so the
   component suite is Linux-only — on a Windows host run
   `tools/setup_dev.py --tools-only` and let CI cover the rest.
-- `.github/workflows/claude-pr-review.yml` — an advisory Claude review on every
-  same-repo, non-draft PR, plus a `Claude verdict` check that fails only on a
-  request-changes verdict. It needs the repo secret `CLAUDE_CODE_OAUTH_TOKEN`
-  (minted locally with `claude setup-token`); without it the review job skips
-  cleanly rather than failing. The workflow header carries the full
-  provisioning and security notes.
+- `.github/workflows/claude-pr-review.yml` — a Claude review on every
+  same-repo, non-draft PR, plus a `Claude verdict` check that blocks the
+  merge on any Critical or Major finding (see **The review gate** below).
+  It needs the repo secret `CLAUDE_CODE_OAUTH_TOKEN` (minted locally with
+  `claude setup-token`); without it the review job skips cleanly rather
+  than failing. The workflow header carries the full provisioning and
+  security notes.
 
 Merging stays a human act — never enable GitHub auto-merge on this repo.
+
+### The review gate
+
+`Claude verdict` fails when **either** of two independent checks says it
+should, and the two are deliberately not wired to each other:
+
+1. **The verdict.** The prompt maps findings to a verdict: any Critical or
+   Major finding → `request-changes`, only Minor findings → `comment`, no
+   findings at all → `approve`. A `request-changes` verdict fails the check.
+2. **The backstop.** A later step re-reads the *posted review body* and
+   fails on a populated Critical or Major section, or on a
+   `Severity: CRITICAL`/`HIGH` item under the `Security Findings` heading —
+   which carries its severity inline per finding, and whose name contains
+   neither "Critical" nor "Major".
+
+If the two disagree, the findings win: a body carrying a Major blocks the
+merge whatever verdict the model chose.
+
+- **Severity decides, not location.** A Major blocks even when it names
+  code the PR did not touch. Fix it or disprove it — re-running the review
+  is not a remedy.
+- **Minor findings never block.** Don't inflate one to force a fix, and
+  never soften a genuine Major to clear the gate.
+- **Treat the backstop as the weaker half.** Both holes found in it so far
+  (a security-only severity, and a bolded `**Severity**:` label) were
+  caught by review rather than by its own tests, and every security-only
+  path is still covered by synthetic review bodies alone. Read the step's
+  comments before touching its regexes — they record which paths real
+  reviews exercise, and why the scanner keys on a section containing a
+  *list item* rather than on the heading: every body carries all severity
+  headings, an approving one included.
 
 ## Hard rules
 
