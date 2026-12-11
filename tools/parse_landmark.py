@@ -1363,63 +1363,71 @@ def _load_project_buttons() -> None:
 _load_project_buttons()
 
 
-# Scene zone semantic definitions — derived from binary analysis.
+# A scene id in a .ppj is a bare number, and that is all the file gives.
 #
-# A scene ID's MEANING is per-installation: what one site programs as scene 144
-# another programs as something else entirely. Only the entries marked
-# 'confirmed' are believed to be fixed across sites. The names here therefore
-# describe what a scene DOES where that is known generically, and are left as
-# "Scene <id>" where the only name available was one site's own room; site
-# labels belong in a project overlay, never here.
+# This module used to carry a SCENE_SEMANTICS table assigning every id a name,
+# an action and a brightness. It was removed because none of it was measured.
+# Names like "Full Bright" and "Intercom Activate" are strings that appear in
+# no project file -- the extractor wrote them -- and the level percentages were
+# labelled "inferred from button press/hold semantics" in a comment while being
+# emitted as data. The automation generator then turned a guessed 30% into a
+# device actually set to 30%.
 #
-# Light levels are inferred from button press/hold semantics
-# (confirmed mappings: IDs 142, 143, 161 per task brief)
-SCENE_SEMANTICS: dict[int, dict] = {
-    141: {"name": "Scene 141",       "type": "lighting",  "action": "room_off",              "level_pct": 0},
-    142: {"name": "House All Off", "type": "lighting", "action": "all_off", "level_pct": 0,
-          "confirmed": True},
-    143: {"name": "Intercom Activate", "type": "intercom", "action": "intercom",
-          "confirmed": True},
-    144: {"name": "Scene 144",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    145: {"name": "Scene 145",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    146: {"name": "Scene 146",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    147: {"name": "Scene 147",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    148: {"name": "Scene 148",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    149: {"name": "Scene 149",       "type": "lighting",  "action": "set_level",             "level_pct": 50},
-    150: {"name": "Scene 150",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    151: {"name": "Scene 151",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    152: {"name": "Scene 152",       "type": "lighting",  "action": "set_level",             "level_pct": 60},
-    153: {"name": "Scene 153",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    154: {"name": "Scene 154",       "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    155: {"name": "Low Scene",       "type": "lighting",  "action": "set_level",             "level_pct": 10},
-    156: {"name": "Scene 156",       "type": "lighting",  "action": "set_level",             "level_pct": 30},
-    157: {"name": "Audio Off",       "type": "audio",     "action": "audio_off"},
-    158: {"name": "Volume Control",  "type": "audio",     "action": "volume"},
-    159: {"name": "Audio Away",      "type": "audio",     "action": "audio_standby"},
-    160: {"name": "Navigate Exit",   "type": "navigation", "action": "navigate"},
-    161: {"name": "Room Off",        "type": "lighting", "action": "room_off",   "level_pct": 0,
-          "confirmed": True},
-    162: {"name": "CD Music Context", "type": "audio",     "action": "audio_source"},
-    163: {"name": "CD List",         "type": "audio",     "action": "audio_nav"},
-    164: {"name": "Audio Setting",   "type": "audio",     "action": "audio_config"},
-    165: {"name": "Full Bright",     "type": "lighting",  "action": "set_level",             "level_pct": 100},
-    166: {"name": "Audio Play",      "type": "audio",     "action": "media_play"},
-    167: {"name": "Audio Mute",      "type": "audio",     "action": "media_mute"},
-    168: {"name": "AV Play",         "type": "av",        "action": "media_play"},
-    169: {"name": "Audio Stop",      "type": "audio",     "action": "media_stop"},
-    170: {"name": "Audio Pause",     "type": "audio",     "action": "media_pause"},
-    171: {"name": "Track Forward",   "type": "audio",     "action": "media_next_track"},
-    172: {"name": "Track Reverse",   "type": "audio",     "action": "media_previous_track"},
-    173: {"name": "Next Disc",       "type": "audio",     "action": "media_next_disc"},
-    174: {"name": "Volume Zone",     "type": "audio",     "action": "volume"},
-    180: {"name": "Fireplace Toggle", "type": "relay",     "action": "relay_toggle"},
-    181: {"name": "IR TV Control",   "type": "av",        "action": "ir_command"},
-}
+# Two ways of recovering the semantics honestly were tried and failed:
+#
+#   * No fixed offset links a name to its scene id. The rule that works for one
+#     record (name + name_len + 12) yields the right id for ROOM OFF and the
+#     wrong one for House All Off and INTERCOM. Positional rules read off a
+#     single record type do not transfer -- the same lesson the device and
+#     variable records taught.
+#   * Scene ids are per-installation. What one site programs as scene 144
+#     another programs as something else, so no table could be right for every
+#     project even in principle.
+#
+# What the file does support is the mapping: this button, pressed or held,
+# references this scene id. That is what extraction reports. Recovering what a
+# scene actually does needs a controlled change -- set one scene to a
+# distinctive level, save, and diff -- not a lookup table.
+
+
+def _scene_entry(scene_id: int, referenced_by: list[dict]) -> dict:
+    """Build a scene record carrying only what the project file states."""
+    return {
+        'scene_id': scene_id,
+        'referenced_by': referenced_by,
+    }
 
 
 def _is_scene_id(val: int) -> bool:
     """Return True if val falls in the Landmark scene zone ID range."""
     return SCENE_ZONE_MIN <= val <= SCENE_ZONE_MAX
+
+
+def _button_name_at(data: bytes, pos: int) -> str | None:
+    """Return the known button name whose record starts at pos, if any."""
+    if pos + 8 > len(data):
+        return None
+    try:
+        name_len = struct.unpack_from('<I', data, pos)[0]
+        if not (3 <= name_len <= 30):
+            return None
+        raw = data[pos + 4: pos + 4 + name_len]
+        if len(raw) != name_len or raw[-1] != 0:
+            return None
+        name = raw[:-1].decode('ascii')
+    except (struct.error, UnicodeDecodeError):
+        return None
+    return name if name in KNOWN_BUTTON_NAMES else None
+
+
+def _button_vals_at(data: bytes, pos: int, name_len: int) -> list[int]:
+    """The eight u32 fields following a button's name, or [] if truncated."""
+    after = pos + 4 + name_len
+    try:
+        return [struct.unpack_from('<I', data, after + i * 4)[0]
+                for i in range(8)]
+    except struct.error:
+        return []
 
 
 def _parse_button_record(data: bytes, pos: int) -> dict | None:
@@ -1523,18 +1531,36 @@ def parse_ppj_macros(data: bytes) -> dict:
     found_names: set[str] = set()
     buttons: list[dict] = []
 
+    # Buttons whose name record parses but from which no scene id could be
+    # read. These used to be dropped silently, which hid a real gap: MUSIC
+    # carries a scene id in a field position no branch of
+    # _parse_button_record inspects, so it vanished from the output with
+    # nothing to say it had been seen. A silently short list looks complete.
+    unresolved: dict[str, dict] = {}
+
     pos = 0
     while pos < len(data) - 8:
         rec = _parse_button_record(data, pos)
         if rec is not None and rec['name'] not in found_names:
             found_names.add(rec['name'])
-            # Annotate press scene
-            if rec['press_scene']:
-                rec['press_scene_info'] = SCENE_SEMANTICS.get(rec['press_scene'], {})
-            if rec['hold_scene']:
-                rec['hold_scene_info'] = SCENE_SEMANTICS.get(rec['hold_scene'], {})
+            # No scene annotation: the id is the whole of what the file says.
             buttons.append(rec)
+        elif rec is None:
+            seen = _button_name_at(data, pos)
+            if seen is not None and seen not in unresolved:
+                vals = _button_vals_at(data, pos, len(seen) + 1)
+                unresolved[seen] = {
+                    'name': seen,
+                    'offset_hex': f'0x{pos:x}',
+                    'raw_vals': vals,
+                    'scene_range_values': [
+                        v for v in vals if _is_scene_id(v)
+                    ],
+                }
         pos += 1
+
+    for name in found_names:
+        unresolved.pop(name, None)
 
     # Collect all referenced scene IDs
     referenced_ids: set[int] = set()
@@ -1544,10 +1570,19 @@ def parse_ppj_macros(data: bytes) -> dict:
         if btn.get('hold_scene'):
             referenced_ids.add(btn['hold_scene'])
 
+    # Which button reaches each scene, and how it is triggered. Press and
+    # hold are distinct macros, so both are recorded against the id.
+    refs: dict[int, list[dict]] = {}
+    for btn in buttons:
+        for key, trigger in (('press_scene', 'press'), ('hold_scene', 'hold')):
+            sid = btn.get(key)
+            if sid is not None:
+                refs.setdefault(sid, []).append(
+                    {'button': btn['name'], 'trigger': trigger})
+
     scenes = {
-        str(sid): SCENE_SEMANTICS[sid]
+        str(sid): _scene_entry(sid, refs.get(sid, []))
         for sid in sorted(referenced_ids)
-        if sid in SCENE_SEMANTICS
     }
 
     buttons.sort(key=lambda b: b['name'])
@@ -1555,20 +1590,25 @@ def parse_ppj_macros(data: bytes) -> dict:
     return {
         "metadata": {
             "source_format": "Landmark PPJ",
-            "confirmed_anchors": [
-                {"name": "ROOM OFF",      "offset": "0x19b2", "scene_id": 161},
-                {"name": "INTERCOM",      "offset": "0x1a3f", "scene_id": 143},
-                {"name": "House All Off", "offset": "0x10055","scene_id": 142},
-            ],
             "scene_id_range": f"0x{SCENE_ZONE_MIN:02x}–0x{SCENE_ZONE_MAX:02x} ({SCENE_ZONE_MIN}–{SCENE_ZONE_MAX})",
-            "notes": [
-                "Light level percentages are inferred from button press/hold semantics",
-                "Scene IDs 142, 143, 161 confirmed from binary anchor analysis",
-                "PPJ internal scene zone IDs differ from PPD device zone IDs",
+            "what_this_does_not_say": [
+                "What a scene DOES. A scene id is a bare number in the file; "
+                "its name, action and brightness are not recorded here and "
+                "cannot be read from the project. Recovering one needs a "
+                "controlled change: set a scene to a distinctive level, save, "
+                "and diff the two files.",
+                "Scene ids are per-installation. An id means whatever this "
+                "project programmed it to mean, and nothing about any other "
+                "site.",
+                "PPJ internal scene zone ids differ from PPD device zone ids.",
             ],
         },
         "buttons": buttons,
         "scenes": scenes,
+        # Named buttons found in the file that yielded no scene id. Non-empty
+        # means extraction is incomplete, not that the project is.
+        "unresolved_buttons": sorted(unresolved.values(),
+                                     key=lambda b: b['name']),
     }
 
 
@@ -1999,6 +2039,17 @@ def main():
             result.update(macro_result)
             print(f"[PPJ] Extracted {len(macro_result['buttons'])} button→scene mappings",
                   file=sys.stderr)
+            if macro_result['unresolved_buttons']:
+                print(f"[PPJ] WARNING: "
+                      f"{len(macro_result['unresolved_buttons'])} known "
+                      f"button(s) yielded no scene id -- extraction is "
+                      f"incomplete, see unresolved_buttons:", file=sys.stderr)
+                for b in macro_result['unresolved_buttons']:
+                    inr = b['scene_range_values']
+                    hint = (f" (scene-range value(s) present at unread "
+                            f"positions: {inr})" if inr else '')
+                    print(f"       {b['name']} @{b['offset_hex']}"
+                          f" vals={b['raw_vals']}{hint}", file=sys.stderr)
             print(f"[PPJ] Referenced {len(macro_result['scenes'])} unique scene zones",
                   file=sys.stderr)
         else:

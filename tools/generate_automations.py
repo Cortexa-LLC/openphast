@@ -30,6 +30,18 @@ from _project import project_dir
 # HA entity naming helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
+class UnknownSceneAction(Exception):
+    """Raised when a scene's behaviour is not known and must not be guessed.
+
+    Generating automations from a Landmark project can only be as specific as
+    the project file. The file records which button references which scene id;
+    it does not record what that scene does. Emitting a plausible default here
+    produced automations that set real devices to brightnesses no one had
+    measured, indistinguishable from extracted ones. Failing loudly keeps the
+    gap visible and names the experiment that closes it.
+    """
+
+
 def slugify(name: str) -> str:
     """Convert a display name to a snake_case HA entity slug."""
     return (name.lower()
@@ -493,8 +505,31 @@ def build_room_lighting_scene(
         if scene_id is None:
             continue
         scene_info = scenes.get(str(scene_id), {})
-        action_type = scene_info.get('action', 'set_level')
-        level_pct = scene_info.get('level_pct', 50)
+        # A scene id is a bare number in the .ppj: the file does not say what
+        # the scene does or how bright it is. This used to default to
+        # set_level at 50%, which emitted a confident brightness nobody had
+        # measured -- an invented value that looked extracted once it reached
+        # a Home Assistant automation. Refuse instead.
+        why = None
+        if 'action' not in scene_info:
+            why = 'no measured action'
+        elif scene_info['action'] == 'set_level' and 'level_pct' not in scene_info:
+            # Only a level-setting scene needs a level: demanding one for an
+            # off action would reject a scene that is fully specified.
+            why = 'a set_level action but no measured level'
+        if why is not None:
+            raise UnknownSceneAction(
+                f'scene {scene_id} (0x{scene_id:02x}), referenced by the '
+                f'"{button_name}" button on {trigger_type}, has {why}. '
+                f'Extraction reports which button reaches a scene, not what '
+                f'the scene does. Determine it by controlled change -- set '
+                f'that scene to a distinctive level in Landmark, save, and '
+                f'diff the two project files -- then put the measured value '
+                f'in the macros file. Guessing it here would set real lights '
+                f'to a made-up brightness.'
+            )
+        action_type = scene_info['action']
+        level_pct = scene_info.get('level_pct')
         scene_name = scene_info.get('name', f'Scene {scene_id}')
 
         entities = all_lights_in_rooms(rooms, room_lighting_map)
