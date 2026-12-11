@@ -1572,6 +1572,199 @@ def parse_ppj_macros(data: bytes) -> dict:
     }
 
 
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PPJ PARSER — Scheduled Events
+# ──────────────────────────────────────────────────────────────────────────────
+
+# The only fixed bytes in a scheduled-event record, and therefore the scan's
+# anchor: u32 2 followed by u32 0x20, sitting between the clock time and the
+# event's name.  Eight constant bytes recur by chance in a megabyte of project
+# data, so every candidate is validated field by field before it counts --
+# an anchor hit is a place to look, not a finding.
+_EVENT_ANCHOR = struct.pack('<II', 2, 0x20)
+
+# Bytes behind the anchor, in the order the record stores them.
+_EVENT_BACK = 16          # object_a, object_b, day_mask, pad+time
+_EVENT_DATE_BACK = 20     # the optional date sits one u32 further back
+
+_DAY_MASK_ALL = 0x7f      # all seven days
+
+
+def _decode_ppj_date(raw: bytes) -> str | None:
+    """Decode Landmark's packed date: [u8 day][u8 month<<4][u16 year LE].
+
+    Confirmed against 26 saves of one project spanning 2014-2026: the month
+    occupies the high nibble of the second byte (February 0x20, June 0x60,
+    July 0x70, December 0xc0) and its low nibble is always zero.  Returns None
+    for an all-zero field -- which is how the records after the first in a
+    table store it -- and for anything that is not a real calendar date, so a
+    coincidental byte run is never reported as a timestamp.
+    """
+    if len(raw) != 4 or raw == b'\0\0\0\0':
+        return None
+    day, packed = raw[0], raw[1]
+    year = int.from_bytes(raw[2:4], 'little')
+    month = packed >> 4
+    if packed & 0x0f:
+        return None
+    if not (1 <= day <= 31 and 1 <= month <= 12 and 1980 <= year <= 2100):
+        return None
+    return f'{year:04d}-{month:02d}-{day:02d}'
+
+
+def _decode_ppj_timestamp(data: bytes) -> str | None:
+    """Decode the .ppj header's save timestamp at offset 0x1d.
+
+    Layout: [u8 sec][u8 min][u8 hour][u8 day][u8 month<<4][u16 year LE] -- the
+    packed date documented above with a time in front of it.
+
+    Confirmed across 26 saves of one project: the live project's decoded stamp
+    equals its file mtime to the second, and each backup's decoded stamp equals
+    the mtime of the file it was taken from, which is what a
+    backup-before-save chain produces. Returns None unless the whole stamp is
+    a real instant, so a coincidental run of bytes is never reported as one.
+    """
+    if len(data) < 0x24:
+        return None
+    sec, minute, hour, day, packed = data[0x1d:0x22]
+    year = int.from_bytes(data[0x22:0x24], 'little')
+    month = packed >> 4
+    if packed & 0x0f:
+        return None
+    if not (0 <= sec <= 59 and 0 <= minute <= 59 and 0 <= hour <= 23):
+        return None
+    if not (1 <= day <= 31 and 1 <= month <= 12 and 1980 <= year <= 2100):
+        return None
+    return (f'{year:04d}-{month:02d}-{day:02d} '
+            f'{hour:02d}:{minute:02d}:{sec:02d}')
+
+
+def parse_ppj_events(data: bytes) -> dict:
+    """Extract Landmark's timed events -- a macro name plus when it fires.
+
+    These run on the Landmark PC, not on the MCU, which is why they cannot be
+    recovered from a packet capture: an event that has not fired yet puts
+    nothing on the wire.  For a bridge replacing Landmark they are the only
+    record of the installation's time-of-day programme.
+
+    Record layout, reading forward to the name:
+
+        [u32 object_a][u32 object_b][u32 day_mask][u16 zero]
+        [u8 minute][u8 hour][u32 2][u32 0x20][u32 name_len][name\\0]
+
+    Returns a dict with:
+      - project_date: the .ppj header's own date (offset 0x20)
+      - events:       one record per event, in file order
+      - metadata:     what was measured, and what is left uninterpreted
+
+    Two fields are reported rather than interpreted, because the evidence does
+    not reach that far.  ``days`` is only named for a full mask, since every
+    event measured so far runs on all seven days and the file therefore cannot
+    say which bit is Monday.  ``last_modified`` is present only on the first
+    record of a table and is null elsewhere.
+    """
+    _require_file_content(data, 'parse_ppj_events')
+    if data[8:12] != PPJ_MAGIC:
+        raise ValueError(
+            f"Not a valid PPJ file (bad magic at offset 8: {data[8:12].hex()})")
+
+    events: list[dict] = []
+    pos = 0
+    while True:
+        hit = data.find(_EVENT_ANCHOR, pos)
+        if hit < 0:
+            break
+        pos = hit + 1
+
+        if hit < _EVENT_BACK:
+            continue
+        name_len_at = hit + len(_EVENT_ANCHOR)
+        if name_len_at + 4 > len(data):
+            continue
+
+        minute, hour = data[hit - 2], data[hit - 1]
+        pad = int.from_bytes(data[hit - 4:hit - 2], 'little')
+        day_mask = int.from_bytes(data[hit - 8:hit - 4], 'little')
+        object_b = int.from_bytes(data[hit - 12:hit - 8], 'little')
+        object_a = int.from_bytes(data[hit - 16:hit - 12], 'little')
+
+        # Every one of these is a real constraint on a real record, and
+        # together they are what separate an event from eight lucky bytes.
+        if pad != 0:
+            continue
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            continue
+        if not (1 <= day_mask <= _DAY_MASK_ALL):
+            continue
+
+        name_len = int.from_bytes(data[name_len_at:name_len_at + 4], 'little')
+        if not (2 <= name_len <= 200):
+            continue
+        name_at = name_len_at + 4
+        if name_at + name_len > len(data):
+            continue
+        raw = data[name_at:name_at + name_len - 1]
+        if data[name_at + name_len - 1] != 0:
+            continue
+        if not raw or any(b < 0x20 or b > 0x7e for b in raw):
+            continue
+
+        date_raw = (data[hit - _EVENT_DATE_BACK:hit - _EVENT_BACK]
+                    if hit >= _EVENT_DATE_BACK else b'')
+
+        events.append({
+            'name':          raw.decode('latin-1'),
+            'offset_hex':    f'0x{name_at:x}',
+            'time':          f'{hour:02d}:{minute:02d}',
+            'hour':          hour,
+            'minute':        minute,
+            'day_mask':      day_mask,
+            'days':          ('all' if day_mask == _DAY_MASK_ALL
+                              else f'mask:0x{day_mask:02x}'),
+            'object_a':      object_a,
+            'object_b':      object_b,
+            'last_modified': _decode_ppj_date(date_raw),
+        })
+
+    return {
+        'project_date': _decode_ppj_date(data[0x20:0x24]),
+        'project_saved': _decode_ppj_timestamp(data),
+        'events': events,
+        'metadata': {
+            'source_format': 'Landmark PPJ',
+            'record': ('[u32 object_a][u32 object_b][u32 day_mask][u16 zero]'
+                       '[u8 minute][u8 hour][u32 2][u32 0x20]'
+                       '[u32 name_len][name\\0]'),
+            'how_identified': (
+                'Diffed two saves of one project. The date field changed with '
+                'the save date and nothing else did, which fixed the record '
+                'boundary; the layout then read the same in both files at '
+                'different offsets.'),
+            'offsets_are_not_stable': (
+                'The region moves between saves -- it shifted by ~130 KiB when '
+                'one project shrank -- so this scans for the anchor rather '
+                'than reading a fixed offset.'),
+            'not_established': [
+                'Which bit of day_mask is which weekday. Every event measured '
+                'carries 0x7f (all seven days), so the file cannot say. A '
+                'partial mask is reported raw rather than named.',
+                'What object_a and object_b point at. They are small and equal '
+                'to each other in the events measured, consistent with an '
+                'object id, but nothing here resolves them.',
+                'How an astronomical event is stored. Landmark supports '
+                'them -- the owner of the project used to identify this '
+                'layout runs two, at sunrise and 30 minutes before sunset -- '
+                'and this record has no field for one, so they live in some '
+                'other structure. They carry no name string either: deleting '
+                'a named clock event between two saves removed its string '
+                'and added none, so an astronomical event must reference its '
+                'target by id. Finding none here therefore means this scan '
+                'does not reach them, NOT that a project has none.',
+            ],
+        },
+    }
+
 # ──────────────────────────────────────────────────────────────────────────────
 # CLI
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1586,6 +1779,8 @@ def main():
     parser.add_argument('--ppj', help='.ppj project file')
     parser.add_argument('--macros', action='store_true',
                         help='Extract button→macro/scene mappings from PPJ (requires --ppj)')
+    parser.add_argument('--events', action='store_true',
+                        help='Extract Landmark timed events from PPJ (requires --ppj)')
     parser.add_argument('--contacts', action='store_true',
                         help='Extract IN7 contact names from PPJ into "contacts" sub-list')
     parser.add_argument('--zones', action='store_true',
@@ -1623,7 +1818,18 @@ def main():
     if ppj_path:
         data = Path(ppj_path).read_bytes()
 
-        if args.macros:
+        if args.events:
+            # Scheduled-event extraction mode
+            event_result = parse_ppj_events(data)
+            result.update(event_result)
+            print(f"[PPJ] Project saved: {event_result['project_saved']}",
+                  file=sys.stderr)
+            print(f"[PPJ] Extracted {len(event_result['events'])} "
+                  f"scheduled event(s)", file=sys.stderr)
+            for ev in event_result['events']:
+                print(f"       {ev['time']}  days={ev['days']:<12} "
+                      f"{ev['name']}", file=sys.stderr)
+        elif args.macros:
             # Macro extraction mode
             macro_result = parse_ppj_macros(data)
             result.update(macro_result)

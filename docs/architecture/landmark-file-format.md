@@ -303,6 +303,70 @@ with the node being assigned when the project is downloaded to the controller
 rather than stored in the design file. See *PHAST Network Addressing* above for
 why the address-like field in a device record is a bus slot, not a node.
 
+**Record phase.** A 17-byte repeating table has no inherent starting point, and
+the same bytes are also described elsewhere as
+`[object_id u32 LE][device_type u32 LE][sub_count u8][neuron_id 6][u16]`,
+which is this layout read 9 bytes later in the cycle. The two are the same
+table, not a disagreement: shift every field above by +9 (mod 17) and they
+coincide. Either phase works provided the walk starts on a real record
+boundary, so a parser must find that boundary rather than assume it.
+
+**The table's offset moves between saves.** It sat at 940348 in one save of a
+project and 939227 in the next, when the file shrank. Anchor on a known
+neuron ID and walk back on the stride; never hardcode the offset.
+
+### Scheduled Events
+
+Landmark fires named macros at wall-clock times. These events run on the
+**Landmark PC**, not on the MCU, so they leave no trace on the bus until they
+fire — a capture cannot recover them, and for a bridge replacing Landmark the
+`.ppj` is the only record of the installation's time-of-day programme.
+
+Reading forward to the name:
+
+```
+offset  size  field
+  -20     4   date, [u8 day][u8 month<<4][u16 year LE]  (first record only)
+  -16     4   object_a
+  -12     4   object_b
+   -8     4   day_mask  (0x7f = all seven days)
+   -4     2   zero
+   -2     1   minute
+   -1     1   hour
+    0     4   constant 2        ─┐ the only fixed bytes:
+    4     4   constant 0x20     ─┘ the scan anchor
+    8     4   name length, including the terminating null
+   12   var   name, null-terminated
+```
+
+Only the eight anchor bytes are constant, and eight constant bytes recur by
+chance in a megabyte of project data, so each candidate must be validated
+field by field — zero padding word, hour ≤ 23, minute ≤ 59, non-zero day mask,
+printable null-terminated name — before it counts as an event. An anchor hit
+is a place to look, not a finding.
+
+**The packed date.** `[u8 day][u8 month<<4][u16 year LE]`, with the month in
+the high nibble and its low nibble always zero. Confirmed across 26 saves of
+one project spanning 2014–2026, which covered February (`0x20`), June
+(`0x60`), July (`0x70`) and December (`0xc0`). The same field appears in the
+`.ppj` header at offset `0x20`, where it carries the date the project was last
+saved. Only the first record of an event table carries its own copy; the rest
+hold zeros there.
+
+**What this layout does not say.** Two gaps are worth naming, because the
+parser reports both fields raw rather than interpreting them:
+
+- *Which bit of `day_mask` is which weekday.* Every event measured so far
+  carries `0x7f`, so the file cannot distinguish the bit order. A partial mask
+  is reported as a raw mask, not as a list of day names.
+- *How an astronomical event is stored.* Landmark supports them, and this
+  record has no field for one, so they live in another structure and this scan
+  does not reach them — a null result here is not evidence that a project has
+  none. They carry no name string of their own: deleting a named clock event
+  between two saves removed its string and added none, so an astronomical
+  event references its target by id. The `Astronomical Clock Manager` object
+  in the project's object tree is not decoded.
+
 ### Device Type Code Pattern
 
 All installed device type codes follow the pattern `PL{bus}-{type}`:
@@ -332,6 +396,12 @@ python3 tools/parse_landmark.py \
     --ppd Landmark/Projects/example/example.ppd \
     --ppj Landmark/Projects/example/example.ppj \
     --output tools/example_devices.json
+
+# Extract the scheduled events -- name, time and day mask per event, plus
+# the project's own save date.  One summary line per event goes to stderr.
+python3 tools/parse_landmark.py \
+    --ppj Landmark/Projects/example/example.ppj --events \
+    --output events.json
 ```
 
 ### Output JSON Schema
