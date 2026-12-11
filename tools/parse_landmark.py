@@ -1829,15 +1829,15 @@ def parse_ppj_events(data: bytes) -> dict:
                 'What object_a and object_b point at. They are small and equal '
                 'to each other in the events measured, consistent with an '
                 'object id, but nothing here resolves them.',
-                'How an astronomical event is stored. Landmark supports '
-                'them -- the owner of the project used to identify this '
-                'layout runs two, at sunrise and 30 minutes before sunset -- '
-                'and this record has no field for one, so they live in some '
-                'other structure. They carry no name string either: deleting '
-                'a named clock event between two saves removed its string '
-                'and added none, so an astronomical event must reference its '
-                'target by id. Finding none here therefore means this scan '
-                'does not reach them, NOT that a project has none.',
+                'Why an astronomical event never appears in this scan. '
+                'Landmark supports them and this record has no field for one, '
+                'so they live in a separate structure -- see '
+                'parse_ppj_astronomical, which decodes it. They carry no name '
+                'string either: deleting a named clock event between two '
+                'saves removed its string and added none, so an astronomical '
+                'event references its target by id. Finding none here '
+                'therefore means this scan does not reach them, NOT that a '
+                'project has none.',
             ],
         },
     }
