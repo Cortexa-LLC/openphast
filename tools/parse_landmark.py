@@ -1630,6 +1630,37 @@ _EVENT_DATE_BACK = 20     # the optional date sits one u32 further back
 
 _DAY_MASK_ALL = 0x7f      # all seven days
 
+# Bit position -> weekday, measured by controlled change on 2026-12-11 rather
+# than assumed.  One event was saved three times from the Landmark editor --
+# all seven days, then Monday alone, then Tuesday alone -- and each save
+# differed from the previous one by the save timestamp, the save counter and a
+# single byte: 0x7f -> 0x02 -> 0x04.
+#
+# Monday on bit 1 and Tuesday on bit 2 fixes the anchor and the direction
+# together: bit 0 is Sunday and the week ascends from the least significant
+# bit.  Monday alone would not have settled it, being equally consistent with
+# a Sunday-first week ascending and a Saturday-first week descending.
+_WEEKDAYS = ('Sunday', 'Monday', 'Tuesday', 'Wednesday',
+             'Thursday', 'Friday', 'Saturday')
+
+
+def _day_names(day_mask: int) -> list[str]:
+    """The weekdays a day mask selects, in calendar order."""
+    return [name for bit, name in enumerate(_WEEKDAYS)
+            if day_mask & (1 << bit)]
+
+
+def _describe_days(day_mask: int) -> str:
+    """A human reading of a day mask.
+
+    'all' for the full week, otherwise the day names.  Deliberately no
+    'weekdays'/'weekends' shorthand: the file records which bits are set, and
+    collapsing five of them into a word asserts an intent it does not carry.
+    """
+    if day_mask == _DAY_MASK_ALL:
+        return 'all'
+    return ', '.join(_day_names(day_mask)) or f'mask:0x{day_mask:02x}'
+
 
 def _decode_ppj_date(raw: bytes) -> str | None:
     """Decode Landmark's packed date: [u8 day][u8 month<<4][u16 year LE].
@@ -1760,8 +1791,8 @@ def parse_ppj_events(data: bytes) -> dict:
             'hour':          hour,
             'minute':        minute,
             'day_mask':      day_mask,
-            'days':          ('all' if day_mask == _DAY_MASK_ALL
-                              else f'mask:0x{day_mask:02x}'),
+            'days':          _describe_days(day_mask),
+            'day_names':     _day_names(day_mask),
             'object_a':      object_a,
             'object_b':      object_b,
             'last_modified': _decode_ppj_date(date_raw),
@@ -1785,10 +1816,16 @@ def parse_ppj_events(data: bytes) -> dict:
                 'The region moves between saves -- it shifted by ~130 KiB when '
                 'one project shrank -- so this scans for the anchor rather '
                 'than reading a fixed offset.'),
+            'day_mask_bit_order': (
+                'Measured by controlled change on 2026-12-11, not inferred. '
+                'One event was saved three times -- all seven days, then '
+                'Monday alone, then Tuesday alone -- and each save differed '
+                'from the one before it by the save timestamp, the save '
+                'counter and a single byte: 0x7f, then 0x02, then 0x04. Bit 0 '
+                'is Sunday and the week ascends from the least significant '
+                'bit. The byte changed in place, so a day-of-week edit shifts '
+                'nothing after it.'),
             'not_established': [
-                'Which bit of day_mask is which weekday. Every event measured '
-                'carries 0x7f (all seven days), so the file cannot say. A '
-                'partial mask is reported raw rather than named.',
                 'What object_a and object_b point at. They are small and equal '
                 'to each other in the events measured, consistent with an '
                 'object id, but nothing here resolves them.',

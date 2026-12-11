@@ -329,7 +329,7 @@ offset  size  field
   -20     4   date, [u8 day][u8 month<<4][u16 year LE]  (first record only)
   -16     4   object_a
   -12     4   object_b
-   -8     4   day_mask  (0x7f = all seven days)
+   -8     4   day_mask  (bit 0 = Sunday .. bit 6 = Saturday; 0x7f = all)
    -4     2   zero
    -2     1   minute
    -1     1   hour
@@ -353,19 +353,39 @@ one project spanning 2014–2026, which covered February (`0x20`), June
 saved. Only the first record of an event table carries its own copy; the rest
 hold zeros there.
 
-**What this layout does not say.** Two gaps are worth naming, because the
-parser reports both fields raw rather than interpreting them:
+**The weekday bit order, measured.** `day_mask` is a bitfield whose bit 0 is
+**Sunday**, ascending to bit 6 for Saturday, so `0x7f` is the whole week:
 
-- *Which bit of `day_mask` is which weekday.* Every event measured so far
-  carries `0x7f`, so the file cannot distinguish the bit order. A partial mask
-  is reported as a raw mask, not as a list of day names.
-- *How an astronomical event is stored.* Landmark supports them, and this
-  record has no field for one, so they live in another structure and this scan
-  does not reach them — a null result here is not evidence that a project has
-  none. They carry no name string of their own: deleting a named clock event
-  between two saves removed its string and added none, so an astronomical
-  event references its target by id. The `Astronomical Clock Manager` object
-  in the project's object tree is not decoded.
+```
+bit    0    1    2    3    4    5    6
+day   Sun  Mon  Tue  Wed  Thu  Fri  Sat
+```
+
+This was settled by controlled change on 2026-12-11, not inferred. One event
+was saved three times from the Landmark editor — all seven days, then Monday
+alone, then Tuesday alone — and each save differed from the one before it by
+the save timestamp, the save counter and **a single byte**: `0x7f`, then
+`0x02`, then `0x04`.
+
+Two details of that method are worth keeping. **One day would not have been
+enough**: Monday on bit 1 is equally consistent with a Sunday-first week
+ascending and a Saturday-first week descending, and it is the second day that
+rules the alternative out. And **the byte changed in place** — nothing after
+it moved — which is the opposite of what an inserted action list does, where
+four enclosing lengths grew by `+37`.
+
+A first attempt produced no change at all: the Monday and Tuesday saves came
+out byte-identical apart from the timestamp and counter, because the editor's
+dialog had not been committed with **Apply** before saving. That is a useful
+negative signature — a save whose only differences are the timestamp and the
+save counter means the edit never reached the project.
+
+**What this layout still does not say.** `object_a` and `object_b` are small
+and equal to each other in every event measured, which is consistent with an
+object id, but nothing in this record resolves them. Astronomical events are
+not stored here at all — this record has no field for one, so a null result
+from this scan is not evidence that a project has none. They are decoded
+separately; see **Astronomical Clock** below.
 
 ### Astronomical Clock
 

@@ -110,17 +110,19 @@ def test_full_mask_reports_all_days():
     assert ev['days'] == 'all'
 
 
-def test_partial_mask_is_left_raw_rather_than_guessed():
-    """Bit-to-weekday order is unverified, so a partial mask must not be named.
+def test_partial_mask_names_its_days():
+    """The bit order was measured on 2026-12-11, so a partial mask is named.
 
-    Printing 'Mon, Wed' from an unverified bit order would be a guess wearing
-    the costume of an extraction.
+    This test previously asserted the opposite -- that a partial mask stay
+    raw -- because naming days from an unverified bit order would have been a
+    guess wearing the costume of an extraction. A controlled change settled
+    the order (see test_ppj_day_mask.py), so naming them is now a reading.
     """
     data = _ppj(_event('Echo Scene', 9, 15, mask=0x15))
     ev = P.parse_ppj_events(data)['events'][0]
     assert ev['day_mask'] == 0x15
-    assert ev['days'] == 'mask:0x15'
-    assert 'Mon' not in str(ev)
+    assert ev['day_names'] == ['Sunday', 'Tuesday', 'Thursday']
+    assert ev['days'] == 'Sunday, Tuesday, Thursday'
 
 
 # ---------------------------------------------------------------------------
