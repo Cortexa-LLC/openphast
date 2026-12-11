@@ -367,6 +367,62 @@ parser reports both fields raw rather than interpreting them:
   event references its target by id. The `Astronomical Clock Manager` object
   in the project's object tree is not decoded.
 
+### Astronomical Clock
+
+Landmark computes sunrise and sunset from a stored geographic fix and keeps a
+table of minute offsets measured against them. Both halves are needed to
+reproduce an astronomically-driven event elsewhere: an offset of 45 minutes
+means nothing without the place it is measured at.
+
+**Geographic fix**, in the `.ppj` header:
+
+```
+offset  size  field
+ 0x58     4   name length, including the terminating null
+ 0x5c   var   location name, null-terminated
+    *     8   longitude, IEEE-754 double, little-endian
+    *     8   latitude,  IEEE-754 double, little-endian
+```
+
+Longitude comes first. The order was read off a real file, and a swap stays
+plausible for any site whose latitude and longitude are both small, so a
+parser should sanity-check the ranges rather than trust the field order.
+
+**Offset table**, in the payload of the object named `Astronomical Clock
+Manager`:
+
+```
+[u32 total_bytes][u32 entry_count][entry x entry_count]
+
+entry = [u32 field_0][u32 offset_minutes][u32 field_2][u32 field_3]
+```
+
+`total_bytes` counts itself: `8 + 16 * entry_count`. A record failing that
+relation is not this record, and should be rejected rather than sliced.
+
+Find the object **by name**. Across 31 saves of one project it moved between
+`0x8a902` and `0xa07c4`, so a hardcoded offset would be wrong for most of them.
+
+**What is established, and how.** `offset_minutes` was pinned by a controlled
+change: the owner of a project changed its sunset offset from 30 minutes to 45
+and saved, and exactly this field moved from 30 to 45 while every other byte of
+the record held still. The length and count words were established
+structurally — one save carries two entries and reads `total=40 count=2` where
+every other save reads `total=24 count=1`.
+
+**What is not.** `field_0`, `field_2` and `field_3` keep those names on
+purpose. The two-entry save read `[1, 30, 1, 0]` and `[2, 30, 1, 1]`, so
+`field_0` and `field_3` vary per entry and plausibly encode which solar event
+is meant and which side of it the offset falls on — but "plausibly" is not a
+measurement, and naming them `event` and `before_after` would dress a guess as
+an extraction, invisibly, once it reached a JSON file. One further controlled
+change would settle them.
+
+**An entry count is not an event count.** A project known to run two
+astronomical events was observed with a single entry in this table, so at
+least one such event is driven from somewhere else in the file. Reading this
+table does not enumerate a project's astronomical events.
+
 ### Device Type Code Pattern
 
 All installed device type codes follow the pattern `PL{bus}-{type}`:

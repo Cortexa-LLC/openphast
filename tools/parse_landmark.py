@@ -1765,6 +1765,127 @@ def parse_ppj_events(data: bytes) -> dict:
         },
     }
 
+# ─────────────────────────────────────────────────────────────────────────────
+# PPJ PARSER — Astronomical Clock
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The object that owns the astronomical configuration. Located by name, never
+# by offset: across 31 saves of one project this record moved between 0x8a902
+# and 0xa07c4, so any hardcoded offset would be wrong for most of them.
+_ASTRO_OBJECT = b'Astronomical Clock Manager'
+
+# Bytes between the object's type string and its payload.
+_ASTRO_HEADER_GAP = 13
+
+# The geographic fix sits in the .ppj header, not in the object.
+_GEO_LEN_AT = 0x58
+
+
+def parse_ppj_astronomical(data: bytes) -> dict:
+    """Extract the astronomical clock's location and its offset entries.
+
+    Landmark computes sunrise and sunset from a stored latitude and longitude
+    and holds a small table of minute offsets measured against them. Both
+    halves are needed to reproduce an astronomically-driven event outside
+    Landmark: an offset is meaningless without the place it is measured at.
+
+    Geographic fix, in the .ppj header:
+
+        0x58  [u32 name_len][name\0][double longitude][double latitude]
+
+    Offset table, in the Astronomical Clock Manager object's payload:
+
+        [u32 total_bytes][u32 entry_count][entry x entry_count]
+        entry = [u32 field_0][u32 offset_minutes][u32 field_2][u32 field_3]
+
+    ``offset_minutes`` is the field established by experiment: the owner of a
+    project changed its sunset offset from 30 minutes to 45 and saved, and
+    exactly this field moved from 30 to 45 while every other byte of the
+    record held still. The length and count words are established
+    structurally -- one save carries two entries and reads total=40 count=2
+    where every other save reads total=24 count=1, and 8 + 16*count predicts
+    both.
+
+    field_0, field_2 and field_3 keep those names on purpose. The two-entry
+    save read [1, 30, 1, 0] and [2, 30, 1, 1], so field_0 and field_3 vary per
+    entry and plausibly encode which solar event is meant and which side of it
+    the offset falls on -- but 'plausibly' is not a measurement, and naming
+    them 'event' and 'before_after' would dress a guess as an extraction. One
+    further controlled change would settle them.
+
+    Note that a project can run an astronomical event whose offset is NOT in
+    this table: a project with two such events was observed with only one
+    entry here. So an entry count is not an event count.
+
+    Returns location, latitude, longitude and entries; location is None when
+    the header holds no plausible fix.
+    """
+    _require_file_content(data, 'parse_ppj_astronomical')
+    if data[8:12] != PPJ_MAGIC:
+        raise ValueError(
+            f"Not a valid PPJ file (bad magic at offset 8: {data[8:12].hex()})")
+
+    out: dict = {
+        'location': None,
+        'latitude': None,
+        'longitude': None,
+        'entry_count_declared': None,
+        'entries': [],
+    }
+
+    # --- geographic fix ----------------------------------------------------
+    if len(data) >= _GEO_LEN_AT + 4:
+        nlen = struct.unpack_from('<I', data, _GEO_LEN_AT)[0]
+        at = _GEO_LEN_AT + 4
+        if 2 <= nlen <= 64 and at + nlen + 16 <= len(data):
+            raw = data[at:at + nlen - 1]
+            if raw and all(0x20 <= b <= 0x7e for b in raw):
+                lon, lat = struct.unpack_from('<2d', data, at + nlen)
+                if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                    out['location'] = raw.decode('latin-1')
+                    out['latitude'] = lat
+                    out['longitude'] = lon
+
+    # --- offset table ------------------------------------------------------
+    i = data.find(_ASTRO_OBJECT)
+    if i < 0:
+        return out
+
+    pos = i + len(_ASTRO_OBJECT) + 1
+    if pos + 4 > len(data):
+        return out
+    tlen = struct.unpack_from('<I', data, pos)[0]
+    if not (1 <= tlen <= 200):
+        return out
+    pos += 4 + tlen + _ASTRO_HEADER_GAP
+    if pos + 8 > len(data):
+        return out
+
+    total, count = struct.unpack_from('<2I', data, pos)
+    out['entry_count_declared'] = count
+    # 8 bytes of header plus 16 per entry is the relation that identified this
+    # layout. A record failing it is not this record, so report nothing rather
+    # than slicing whatever happens to follow.
+    if not (0 <= count <= 64) or total != 8 + 16 * count:
+        return out
+    if pos + total > len(data):
+        return out
+
+    for e in range(count):
+        at = pos + 8 + e * 16
+        f0, offset, f2, f3 = struct.unpack_from('<4I', data, at)
+        out['entries'].append({
+            'index': e,
+            'offset_minutes': offset,
+            'field_0': f0,
+            'field_2': f2,
+            'field_3': f3,
+        })
+
+    return out
+
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # CLI
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1822,6 +1943,8 @@ def main():
             # Scheduled-event extraction mode
             event_result = parse_ppj_events(data)
             result.update(event_result)
+            astro = parse_ppj_astronomical(data)
+            result['astronomical'] = astro
             print(f"[PPJ] Project saved: {event_result['project_saved']}",
                   file=sys.stderr)
             print(f"[PPJ] Extracted {len(event_result['events'])} "
@@ -1829,6 +1952,16 @@ def main():
             for ev in event_result['events']:
                 print(f"       {ev['time']}  days={ev['days']:<12} "
                       f"{ev['name']}", file=sys.stderr)
+            if astro['location'] or astro['entries']:
+                print(f"[PPJ] Astronomical clock: {astro['location']} "
+                      f"lat={astro['latitude']} lon={astro['longitude']}",
+                      file=sys.stderr)
+                for en in astro['entries']:
+                    print(f"       offset {en['offset_minutes']} min  "
+                          f"(field_0={en['field_0']} field_2={en['field_2']} "
+                          f"field_3={en['field_3']})", file=sys.stderr)
+                if not astro['entries']:
+                    print("       no offset entries", file=sys.stderr)
         elif args.macros:
             # Macro extraction mode
             macro_result = parse_ppj_macros(data)
