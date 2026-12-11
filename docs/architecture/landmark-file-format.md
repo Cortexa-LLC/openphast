@@ -457,6 +457,32 @@ zone, which an astronomical clock needs alongside latitude and longitude. It
 is not: they are two independent u32s reading `4` and `1`, unchanged across
 saves spanning 2014 to 2026. There is no stored time zone here.
 
+**The header's leading fields, from the matching reader.** The function that
+validates the magic is the mirror of the writer — it reads offsets 0x0c, 0x10
+and 0x14 into exactly the members the writer stores them from — so the two
+cross-check each other:
+
+```
+offset  value seen        meaning
+ 0x00   227 / 228         computed; varies with the embedded string lengths
+ 0x04   1                 constant
+ 0x08   0xFEDCBA09        magic
+ 0x0c   4                  0x10   0                  |  treated as a version tuple by the loader
+ 0x14   0                  |
+ 0x18   67                /
+```
+
+The four words at 0x0c–0x18 are a version: the loader compares them against
+the constants `1.0.12`, `2.2.0.4` and `3.1.0.14`, and gates fields on the
+result — reading 0x18 at all is conditional on the first of those. Every
+project measured here reads **4.0.0.67**, in saves from 2014 and from 2026
+alike, so all three gates pass and every version-conditional field is present.
+
+Two consequences for a parser. A `.ppj` from an older Landmark may legitimately
+omit fields this repo treats as always present, so a short or shifted header is
+not necessarily corrupt. And the version is worth recording with any extracted
+data, because it is the only thing that says which shape the file is in.
+
 ### Action Lists
 
 Every trigger — a clock event, a sunrise or sunset slot, a custom offset event
