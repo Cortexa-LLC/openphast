@@ -1316,17 +1316,29 @@ def parse_ppj_devices(data: bytes) -> list[dict]:
 SCENE_ZONE_MIN = 0x8d   # 141
 SCENE_ZONE_MAX = 0xb5   # 181
 
-# Known button names to extract (from binary analysis of example.ppj)
+# Button names that are Landmark's own vocabulary rather than any one
+# installation's.  House controls, navigation and AV transport are what the
+# editor and its keypad templates call these functions everywhere.
+#
+# A ROOM LIST USED TO SIT HERE and has been removed: sixteen names --
+# bedrooms, a mud room, a breakfast nook and so on -- describing the rooms of
+# the installation they were read from.  A comment claimed they came from
+# "binary analysis of example.ppj", but no such file is in this repo and none
+# of them appear in the bundled example device cache, while they do match a
+# real project's device tree.  Room lists are named in CLAUDE.md as site data
+# that must not live here.
+#
+# Nothing is lost by the removal: every one of those names was ALSO in the
+# overlay's rooms.json, which _load_project_buttons merges below, so a
+# configured project sees the identical set.  Without an overlay the result is
+# fewer button names, which is the behaviour the note in that function already
+# describes.  Site-specific button names belong in the overlay, not here --
+# and because they are site-specific, no replacement list is added.
 KNOWN_BUTTON_NAMES: set[str] = {
     # Core house controls
     'ROOM OFF', 'INTERCOM', 'House All Off', 'AUDIO OFF', 'FIREPLACE',
     # Navigation
     '-EXIT-', 'EXIT',
-    # Room lighting
-    'Dining', 'Garage', 'Kitchen', 'Living Room', 'Office', 'Bonus',
-    'Guest Bed', 'Master Bath',
-    'Master Bed', 'Back Yard', 'Entry', 'Family Room', 'Breakfast Nook',
-    'Kids Room', 'Media Room', 'Mud Room',
     # AV scene buttons
     'MUSIC', 'LIGHTS', 'OTHER',
     # AV transport
