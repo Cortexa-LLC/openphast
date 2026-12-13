@@ -1995,6 +1995,238 @@ def parse_ppj_astronomical(data: bytes) -> dict:
 # CLI
 # ──────────────────────────────────────────────────────────────────────────────
 
+# ---------------------------------------------------------------------------
+# Action lists: what a trigger actually does
+# ---------------------------------------------------------------------------
+#
+# A trigger -- an astronomical event, a keypad button, a macro -- carries an
+# ordered list of commands, each naming a target object and an operation on
+# it.  The record was identified by controlled change: seven commands covering
+# a load's vocabulary were put into one trigger's list in the Landmark editor
+# and saved once, which fixed the framing and six command numbers together.
+#
+#     [u32 len][u32 0][u32 10][u32 1001][u32 1]
+#     [u32 sequence][u32 object_id][u32 command][u32 payload_len][payload]
+#
+# ``len == 36 + payload_len`` is the property that makes this safe to read.
+# The record is self-describing, so a boundary is never guessed, and a
+# candidate failing the check is simply not this record -- which matters,
+# because an eight-byte constant occurs by chance in a megabyte of project
+# data and a scan trusting a byte pattern alone mints records out of noise.
+#
+# NOT established, and deliberately not implemented:
+#
+#   * **Nesting.**  The editor renders a conditional ("If Audio is Off") as a
+#     parent with its commands indented beneath it, so a list is a tree and
+#     not always the flat counted array verified here.  Only the flat form has
+#     been observed in a file; a conditional has not.
+#   * **Where lists live.**  One list was located, by following a trigger.
+#     Scanning a whole project for this record finds exactly that one, so
+#     macro and keypad programming is stored in some other shape and is not
+#     reachable through this code.
+
+_CMD_HEADER = 36                                   # bytes before the payload
+_CMD_LEAD = struct.pack('<III', 10, 1001, 1)       # constant at offsets 8..19
+_CMD_LEAD_AT = 8
+_CMD_MAX_LEN = 4096
+_CMD_MAX_ITEMS = 1024
+
+# Command numbers are a PER-CLASS enumeration based at 1001: the same number
+# means different things depending on what the target is, and no global table
+# exists.  This one is for loads, read off a single save in which each command
+# was placed by name in the editor.  1001, 1003, 1007 and 1010 were not
+# exercised and are absent rather than guessed.
+_LOAD_COMMANDS = {
+    1002: 'turn on to last setting',
+    1004: 'dimmer press',
+    1005: 'dimmer release',
+    1006: 'LED',
+    1008: 'set level',
+    1009: 'ramp to level over time',
+}
+
+# Payload size per command, from the same save.  Encoding is per command and
+# not a property of the file: 1006 stores its boolean as 0xff/0x00 while 1008
+# stores a level as 0-100, so a decoder assuming one convention reads an LED
+# as 255% brightness.
+_LOAD_PAYLOAD_LEN = {1002: 0, 1004: 0, 1005: 0, 1006: 1, 1008: 1, 1009: 5}
+
+_LED_ON, _LED_OFF = 0xff, 0x00
+_TENTHS_PER_SECOND = 10
+
+
+def ppj_load_payload_len(command: int) -> int:
+    """Payload size in bytes for a known load command, else 0."""
+    return _LOAD_PAYLOAD_LEN.get(command, 0)
+
+
+def _decode_load_payload(command: int, payload: bytes) -> dict:
+    """Named fields for a load command whose payload is the expected size.
+
+    A payload of the wrong size decodes to nothing: the raw bytes are already
+    reported, and slicing fields out of a record that does not match the
+    layout would dress a mismatch up as data.
+    """
+    if len(payload) != _LOAD_PAYLOAD_LEN.get(command, -1):
+        return {}
+    if command == 1008:
+        return {'level': payload[0]}
+    if command == 1006:
+        led = True if payload[0] == _LED_ON else (
+            False if payload[0] == _LED_OFF else None)
+        return {'led': led}
+    if command == 1009:
+        tenths = struct.unpack_from('<I', payload, 1)[0]
+        return {
+            'level': payload[0],
+            'duration_tenths': tenths,
+            'duration_seconds': tenths / _TENTHS_PER_SECOND,
+        }
+    return {}
+
+
+def decode_ppj_command(data: bytes, pos: int,
+                       target_class: str | None = None) -> dict | None:
+    """Decode one action-list command record, or None if there is not one.
+
+    ``target_class`` names what the target object is, and only ``'load'`` is
+    understood.  Without it the command number is reported raw and
+    ``command_name`` is None -- because these enumerations are per class, and
+    applying the one table available to an unknown target would invent a
+    meaning.  A scene command observed in the same list used 1011, which is
+    not in the load table at all.
+    """
+    if pos < 0 or pos + _CMD_HEADER > len(data):
+        return None
+    length, = struct.unpack_from('<I', data, pos)
+    payload_len, = struct.unpack_from('<I', data, pos + 32)
+    if not (_CMD_HEADER <= length <= _CMD_MAX_LEN):
+        return None
+    if length != _CMD_HEADER + payload_len or pos + length > len(data):
+        return None
+    if data[pos + _CMD_LEAD_AT:pos + _CMD_LEAD_AT + len(_CMD_LEAD)] != _CMD_LEAD:
+        return None
+
+    sequence, object_id, command = struct.unpack_from('<III', data, pos + 20)
+    payload = data[pos + _CMD_HEADER:pos + length]
+    out: dict = {
+        'offset': pos,
+        'length': length,
+        'sequence': sequence,
+        'object_id': object_id,
+        'command': command,
+        'command_name': None,
+        'target_class': target_class,
+        'payload': payload.hex(),
+    }
+    if target_class == 'load':
+        out['command_name'] = _LOAD_COMMANDS.get(command)
+        out.update(_decode_load_payload(command, payload))
+    return out
+
+
+def parse_ppj_action_list(data: bytes, pos: int,
+                          target_class: str | None = None) -> list | None:
+    """Read a counted array of command records at ``pos``.
+
+    Returns the commands, or None if the array does not parse whole. Partial
+    results are not returned: a half-read list looks exactly like a complete
+    one to a caller, and would under-report a trigger's programming rather
+    than failing visibly.
+    """
+    if pos < 0 or pos + 4 > len(data):
+        return None
+    count, = struct.unpack_from('<I', data, pos)
+    if count > _CMD_MAX_ITEMS:
+        return None
+    out, at = [], pos + 4
+    for _ in range(count):
+        rec = decode_ppj_command(data, at, target_class=target_class)
+        if rec is None:
+            return None
+        out.append(rec)
+        at += rec['length']
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The macro table
+# ---------------------------------------------------------------------------
+#
+#     [u32 total][u32 high_id][u32 count][u32 head_id]
+#     entry = [u32 name_len][name\0][u32 id][u32 next_id]
+#
+# ``total`` counts from the word after it to the end of the last entry, and
+# each entry names the next by id, so the table self-checks twice over.  Both
+# checks are applied: scanning a megabyte project for this shape finds the
+# table and nothing else.
+#
+# The table holds names and ids ONLY.  A macro's steps are not in it and have
+# not been located, so nothing here reports what a macro does.
+
+_MACRO_MIN_TOTAL = 16
+_MACRO_MAX_TOTAL = 1 << 16
+_MACRO_MAX_COUNT = 512
+_MACRO_MAX_NAME = 128
+_MACRO_HEADER = 16
+
+
+def _read_macro_table_at(data: bytes, pos: int) -> dict | None:
+    """Read the table at ``pos``, or None if this is not one."""
+    if pos + _MACRO_HEADER > len(data):
+        return None
+    total, high_id, count, head_id = struct.unpack_from('<4I', data, pos)
+    if not (_MACRO_MIN_TOTAL <= total <= _MACRO_MAX_TOTAL):
+        return None
+    if not (1 <= count <= _MACRO_MAX_COUNT):
+        return None
+    macros, at = [], pos + _MACRO_HEADER
+    for _ in range(count):
+        if at + 4 > len(data):
+            return None
+        nlen, = struct.unpack_from('<I', data, at)
+        if not (2 <= nlen <= _MACRO_MAX_NAME) or at + 4 + nlen + 8 > len(data):
+            return None
+        raw = data[at + 4:at + 4 + nlen - 1]
+        if data[at + 4 + nlen - 1] != 0:
+            return None
+        if not raw or not all(0x20 <= b <= 0x7e for b in raw):
+            return None
+        mid, nxt = struct.unpack_from('<2I', data, at + 4 + nlen)
+        macros.append({'name': raw.decode('latin-1'), 'id': mid,
+                       'next_id': nxt})
+        at += 4 + nlen + 8
+    if at != pos + 4 + total:
+        return None
+    chain = all(macros[i]['next_id'] == macros[i + 1]['id']
+                for i in range(len(macros) - 1))
+    return {
+        'offset': pos,
+        'count': count,
+        'high_id': high_id,
+        'head_id': head_id,
+        'chain_consistent': chain and macros[0]['id'] == head_id,
+        'macros': macros,
+    }
+
+
+def parse_ppj_macro_table(data: bytes) -> dict:
+    """Find and read the project's macro name table.
+
+    Returns the macros with their ids. An absent or unreadable table gives an
+    empty list rather than raising: a project need not define a macro.
+    """
+    empty = {'offset': None, 'count': None, 'high_id': None, 'head_id': None,
+             'chain_consistent': None, 'macros': []}
+    if not data:
+        return empty
+    for pos in range(0, max(0, len(data) - _MACRO_HEADER), 4):
+        found = _read_macro_table_at(data, pos)
+        if found is not None:
+            return found
+    return empty
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Parse Landmark .ppj/.ppd project files'
@@ -2089,6 +2321,22 @@ def main():
                           f" vals={b['raw_vals']}{hint}", file=sys.stderr)
             print(f"[PPJ] Referenced {len(macro_result['scenes'])} unique scene zones",
                   file=sys.stderr)
+            # The macro table is a separate structure from the button/scene
+            # mapping above: it names the project's macros, which nothing here
+            # could do before. Their STEPS are still not located, so this adds
+            # names and ids and claims nothing about behaviour.
+            macro_table = parse_ppj_macro_table(data)
+            result['macro_table'] = macro_table
+            if macro_table['macros']:
+                print(f"[PPJ] Macro table at "
+                      f"0x{macro_table['offset']:06x}: "
+                      f"{macro_table['count']} macro(s) defined "
+                      f"(steps not decoded)", file=sys.stderr)
+                for m in macro_table['macros']:
+                    print(f"       id {m['id']:<4} {m['name']}",
+                          file=sys.stderr)
+            else:
+                print("[PPJ] No macro table found", file=sys.stderr)
         else:
             # Default device extraction mode
             devices = parse_ppj_devices(data)
