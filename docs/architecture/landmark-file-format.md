@@ -453,12 +453,10 @@ holding 52 occurrences of it, only 2 are followed by a length-prefixed name,
 against 22 for a known device's id of 217. It behaves like a value, not a
 reference.
 
-So the enumeration in which 1008 means "off" for a load has not been found,
-and it may not exist — the alternative still open is that the field read as an
-opcode is a property id, with the adjacent parameter carrying the on/off
-state. One controlled change separates the two: flip that command from off to
-on in the editor, save, and diff. If 1008 moves it is the command; if 1008
-holds and the parameter beside it moves, it is a property.
+That enumeration was then looked for and does not exist. See **1008 is the
+record type, not the command** below: a controlled change showed 1008 holding
+constant while a trailing byte carried the state, so no table needs to map
+1008 to "off".
 
 **The load/lighting labels, and a second id space.** The editor's renderer for
 load commands yields this table, where `%s` is the target's name:
@@ -499,21 +497,56 @@ command. What that command stores instead was fixed by controlled change —
 adding one command to an action list and diffing — which gives the record as:
 
 ```
-[u32 length][u32 1001][u32 1][u32 2][u32 object_id][u32 opcode][u32 parameter]
+offset  size  field
+  0       4   record length: 37, counting this word
+  4       4   0
+  8       4   container id
+ 12       4   index or sub-id within it
+ 16       4   small int, not identified
+ 20       4   small int, not identified
+ 24       4   object id — the target
+ 28       4   1008
+ 32       4   1
+ 36       1   level: 0 = off, 100 = on
 ```
 
-The `1001` here is a container tag, not a command; a sibling container in the
-same list carries `1002`. The opcode written for "turn this load off" was
-`1008`, confirmed because that value occurs exactly one more time in the save
-containing the added command than in the save with it removed, and the
-unexplained occurrence sits inside the inserted bytes next to the expected
-object id.
+Note that 4 + (8 × 4) + 1 = 37 exactly, so the record is fully accounted for
+with no slack, and that the final field is **one byte, not a word**. That
+distinction is what the next section turns on.
 
 So two id spaces exist and no static table joins them — searching `.rdata`,
-`.data` and `.text` for `5302` within 32 bytes of `1008` returns nothing.
-The enumeration in which `1008` means "off" has not been located, and it is
-not the audio table, which skips 1008 between `Dec Treble` and `Loudness`.
-That is the gap to close before macro step lists can be read.
+`.data` and `.text` for `5302` within 32 bytes of `1008` returns nothing. But
+no table is needed, because 1008 is not a command id at all.
+
+**1008 is the record type, not the command.** The same command was saved twice
+from the editor, once as *turn this load off* and once as *turn this load on*,
+with nothing else altered. Across that pair the record kept its length of 37,
+the object id held, the `1008` held, the `1` after it held, and **exactly one
+byte moved: the last one, from `0x00` to `0x64`** — 0 to 100.
+
+So the field that had been read as an opcode is a record-type tag, and the
+load's state is a trailing level byte. The search for "the enumeration where
+1008 means off" was looking for something that does not exist; the editor's
+`Turn %s on` and `Turn %s off` are two labels over one stored form.
+
+That reading survives a check across the whole project. Thirteen records share
+this exact frame — length word 37, a `1008` and a `1` twenty-eight and
+thirty-two bytes into it — and their final byte takes only two values, `0` in
+eight of them and `100` in five. A further five occurrences of `[1008][1]`
+elsewhere in the file carry `8` instead, but they sit next to IR driver name
+strings with no 37-byte frame around them, so they are a different structure
+that happens to share a byte pair rather than counter-examples.
+
+**What this does not yet settle.** Every one of those thirteen holds `0` or
+`100`, so a level driven only to its extremes in the
+project measured is indistinguishable from a boolean stored as 0/100. The binary favours the
+level reading — the editor's renderer decodes byte 1 of a load command payload
+as a percentage, and `Set %s to %d%%` exists in the same table as the on and
+off labels — but that is the editor's id space, not the file's. One more
+controlled change decides it: set the same command to an intermediate
+percentage and save. A trailing byte of 50 confirms a level; a byte still
+pinned to 0 or 100, with the change recorded elsewhere, means the on/off
+command and the percentage command are distinct record types.
 
 ### Astronomical Clock
 
@@ -653,7 +686,8 @@ The inserted command itself was 37 bytes:
 
   37 = the record's own byte length, counting itself
  217 = 0xd9, the target device's object id
-1008 = 0x3f0, in the opcode position
+1008 = 0x3f0, the record-type tag
+  00 = the trailing level byte: this command was "off"
 ```
 
 Note 37 is **not** a multiple of 4. The stream is a byte stream carrying mostly
@@ -670,12 +704,13 @@ There is no general "the id sits N words before the name" rule. That holds for
 some record types and not others; a device record and a variable record place
 their fields differently, and a rule read off one of them does not transfer.
 
-**What is not established.** The opcode vocabulary. `1008` sat in the opcode
-position of a command the UI describes as *turn this light off*, which makes it
-the strongest candidate for that command, but one observation of one opcode is
-not a table. The values `1001`, `1002` and `1003` also appear as container tags
-rather than commands, so position — not value — is what distinguishes an opcode
-from a tag. Nothing here should be read as a decoded command set.
+**What is not established.** The command vocabulary for anything but a load's
+level. The `1008` in this record turned out to be a record-type tag rather than
+an opcode — see **1008 is the record type, not the command** above — so this
+file position is now read, but only for one record type. The values `1001`,
+`1002` and `1003` likewise appear as container tags, so position rather than
+value is what gives any of these numbers a meaning. Nothing here should be read
+as a decoded command set.
 
 ### What the Landmark executable says about the format
 
