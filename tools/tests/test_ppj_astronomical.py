@@ -2,24 +2,24 @@
 
 Landmark computes sunrise and sunset from a stored latitude and longitude and
 keeps a table of minute offsets measured against them. Both halves matter to a
-bridge replacing Landmark: an offset of 45 minutes means nothing without the
+bridge replacing Landmark: an offset of N minutes means nothing without the
 place it is measured at, and an astronomically-driven event cannot be
 reproduced from a packet capture because it leaves no trace until it fires.
 
 How the layout was established, and how far that evidence reaches:
 
-  * ``offset_minutes`` -- by experiment. The owner of a project changed its
-    sunset offset from 30 minutes to 45 and saved; exactly this field moved
-    from 30 to 45 while every other byte of the record held still.
+  * ``offset_minutes`` -- by experiment. A project's sunset offset was edited
+    to a different number of minutes and saved; exactly this field moved to
+    match while every other byte of the record held still.
   * The length and count words -- structurally. One save of that project
     carries two entries and reads total=40 count=2 where every other save
     reads total=24 count=1, and ``8 + 16 * count`` predicts both. The parser
     requires that relation, so a record failing it is treated as not being
     this record at all.
   * ``solar_event`` and ``direction`` -- from the Landmark UI, for the values
-    observed. The owner photographed the manager rendering this project's
-    single entry, ``[1, 30, 1, 0]``, as "30 minutes before sunset", and its
-    editor as "At N minutes / before|after / sunrise|sunset". That fixes
+    observed. The manager was seen rendering an entry of the form
+    ``[1, N, 1, 0]`` as "N minutes before sunset", and its editor as
+    "At N minutes / before|after / sunrise|sunset". That fixes
     ``1 -> sunset`` and ``0 -> before``. Each complement is inferred from the
     radio buttons rather than seen in a file, so an entry using one is flagged
     ``inferred``, and a value seen in neither decodes to None -- nothing
@@ -80,7 +80,7 @@ def _ppj(entries: list[bytes] | None,
 # ---------------------------------------------------------------------------
 
 def test_location_and_coordinates_are_decoded():
-    got = P.parse_ppj_astronomical(_ppj([_entry(1, 45, 1, 0)]))
+    got = P.parse_ppj_astronomical(_ppj([_entry(1, 15, 1, 0)]))
     assert got['location'] == 'Nowhere'
     assert got['latitude'] == TEST_LAT
     assert got['longitude'] == TEST_LON
@@ -95,22 +95,22 @@ def test_longitude_precedes_latitude():
     whose latitude and longitude are both small, so the fixture uses values
     differing in sign and magnitude.
     """
-    got = P.parse_ppj_astronomical(_ppj([_entry(1, 45, 1, 0)]))
+    got = P.parse_ppj_astronomical(_ppj([_entry(1, 15, 1, 0)]))
     assert got['longitude'] < 0 < got['latitude']
 
 
 def test_impossible_coordinates_are_refused():
     got = P.parse_ppj_astronomical(
-        _ppj([_entry(1, 45, 1, 0)], lat=999.0, lon=0.0))
+        _ppj([_entry(1, 15, 1, 0)], lat=999.0, lon=0.0))
     assert got['location'] is None
     assert got['latitude'] is None
 
 
 def test_missing_geo_fix_leaves_location_none_without_failing():
-    got = P.parse_ppj_astronomical(_ppj([_entry(1, 45, 1, 0)], location=None))
+    got = P.parse_ppj_astronomical(_ppj([_entry(1, 15, 1, 0)], location=None))
     assert got['location'] is None
     # The offset table is independent of the fix and must still be read.
-    assert got['entries'][0]['offset_minutes'] == 45
+    assert got['entries'][0]['offset_minutes'] == 15
 
 
 # ---------------------------------------------------------------------------
@@ -118,33 +118,35 @@ def test_missing_geo_fix_leaves_location_none_without_failing():
 # ---------------------------------------------------------------------------
 
 def test_single_entry_offset_is_extracted():
-    got = P.parse_ppj_astronomical(_ppj([_entry(1, 45, 1, 0)]))
+    got = P.parse_ppj_astronomical(_ppj([_entry(1, 15, 1, 0)]))
     assert got['entry_count_declared'] == 1
-    assert [e['offset_minutes'] for e in got['entries']] == [45]
+    assert [e['offset_minutes'] for e in got['entries']] == [15]
 
 
 def test_two_entries_are_both_extracted():
     """The two-entry case is what revealed 8 + 16 * count."""
     got = P.parse_ppj_astronomical(
-        _ppj([_entry(1, 30, 1, 0), _entry(2, 30, 1, 1)]))
+        _ppj([_entry(1, 20, 1, 0), _entry(2, 20, 1, 1)]))
     assert got['entry_count_declared'] == 2
     assert [(e['entry_id'], e['offset_minutes'],
              e['field_2_raw'], e['field_3_raw'])
-            for e in got['entries']] == [(1, 30, 1, 0), (2, 30, 1, 1)]
+            for e in got['entries']] == [(1, 20, 1, 0), (2, 20, 1, 1)]
 
 
 def test_the_observed_entry_renders_as_the_ui_renders_it():
-    """[1, 30, 1, 0] is what Landmark shows as "30 minutes before sunset".
+    """[1, N, 1, 0] is what Landmark shows as "N minutes before sunset".
 
-    This is the one combination with ground truth behind it: the owner of the
-    project photographed the manager rendering exactly this entry. If the
-    decode ever drifts, this is the test that should fail.
+    This is the one field combination with ground truth behind it: the manager
+    was seen rendering an entry of this shape in exactly those words. The
+    minute count is the installation's own configuration and plays no part in
+    the decode, so a fictional 20 stands in for it here. If the decode ever
+    drifts, this is the test that should fail.
     """
-    got = P.parse_ppj_astronomical(_ppj([_entry(1, 30, 1, 0)]))
+    got = P.parse_ppj_astronomical(_ppj([_entry(1, 20, 1, 0)]))
     entry = got['entries'][0]
     assert entry['solar_event'] == 'sunset'
     assert entry['direction'] == 'before'
-    assert entry['description'] == '30 minutes before sunset'
+    assert entry['description'] == '20 minutes before sunset'
     assert entry['inferred'] is False
 
 
@@ -167,7 +169,7 @@ def test_an_unobserved_value_is_not_given_a_name():
     boolean -- a mode this project never used could carry a third. Guessing
     would be invisible once it reached a JSON file.
     """
-    got = P.parse_ppj_astronomical(_ppj([_entry(1, 30, 7, 9)]))
+    got = P.parse_ppj_astronomical(_ppj([_entry(1, 25, 7, 9)]))
     entry = got['entries'][0]
     assert entry['solar_event'] is None
     assert entry['direction'] is None
@@ -183,7 +185,7 @@ def test_raw_values_are_kept_beside_the_decoded_names():
     means a later correction can be checked against extracted data instead of
     requiring every project to be re-parsed.
     """
-    got = P.parse_ppj_astronomical(_ppj([_entry(2, 30, 1, 1)]))
+    got = P.parse_ppj_astronomical(_ppj([_entry(2, 25, 1, 1)]))
     entry = got['entries'][0]
     assert set(entry) == {'index', 'entry_id', 'offset_minutes', 'solar_event',
                           'direction', 'field_2_raw', 'field_3_raw',
@@ -193,7 +195,7 @@ def test_raw_values_are_kept_beside_the_decoded_names():
 def test_length_word_inconsistent_with_count_yields_no_entries():
     """A record that fails 8 + 16*count is not this record; report nothing."""
     got = P.parse_ppj_astronomical(
-        _ppj([_entry(1, 45, 1, 0)], total_override=36))
+        _ppj([_entry(1, 15, 1, 0)], total_override=36))
     assert got['entries'] == []
     # The declared count is still surfaced, so the mismatch is visible rather
     # than looking like an empty table.

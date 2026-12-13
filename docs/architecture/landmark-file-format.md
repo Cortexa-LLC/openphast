@@ -597,10 +597,12 @@ uses `0`-`100`. Payload encoding is per command, not a property of the file.
 **A correction to an earlier reading in this document.** After the first of
 those two saves, this section called `1008` a record-type tag rather than a
 command. That was wrong. It is the command id, in a per-class enum based at
-1001 exactly as the rest of this document predicts; what is constant in every
-record is the `[10][1001][1]` lead at offsets 8-16, and conflating the two
-produced the mistake. The useful half of the earlier claim stands: `1008` is
-not "off", and the state lives in the payload.
+1001 exactly as the rest of this document predicts. What was mistaken for a
+constant `[10][1001][1]` lead at offsets 8-16 is in fact
+`[owner_kind][owner_id][1]`, as the corrections above this table record, and
+conflating a command id with that lead produced the mistake. The useful half
+of the earlier claim stands: `1008` is not "off", and the state lives in the
+payload.
 
 ### Macros
 
@@ -671,17 +673,21 @@ Find the object **by name**. Across 31 saves of one project it moved between
 `0x8a902` and `0xa07c4`, so a hardcoded offset would be wrong for most of them.
 
 **What is established, and how.** `offset_minutes` was pinned by a controlled
-change: the owner of a project changed its sunset offset from 30 minutes to 45
-and saved, and exactly this field moved from 30 to 45 while every other byte of
-the record held still. The length and count words were established
-structurally — one save carries two entries and reads `total=40 count=2` where
-every other save reads `total=24 count=1`.
+change: a project's sunset offset was edited to a different number of minutes
+and saved, and exactly this field moved to match while every other byte of the
+record held still. The length and count words were established structurally —
+one save carries two entries and reads `total=40 count=2` where every other
+save reads `total=24 count=1`.
 
 `field_2` and `field_3` were then named from Landmark's own UI rather than
-inferred. The manager renders that project's single entry, `[1, 30, 1, 0]`, as
-**"30 minutes before sunset"**, and its New/Edit dialog offers
+inferred. The manager renders an entry of the form `[1, N, 1, 0]` as
+**"N minutes before sunset"**, and its New/Edit dialog offers
 *At N minutes / before|after / sunrise|sunset*. So `field_2 == 1` is sunset and
 `field_3 == 0` is before.
+
+The minutes a particular installation uses are that installation's
+configuration, so no real value appears here; `N` stands for whichever number
+the controlled change moved.
 
 **What is not.** Each complement — `0` for sunrise, `1` for after — follows
 from the dialog being a two-way radio, not from any file in which it was seen

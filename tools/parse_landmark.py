@@ -1870,7 +1870,7 @@ _ASTRO_HEADER_GAP = 13
 _GEO_LEN_AT = 0x58
 
 # Entry field meanings, read off the Landmark UI rather than guessed. The
-# manager rendered an entry of [1, 30, 1, 0] as "30 minutes before sunset",
+# manager renders an entry of [1, N, 1, 0] as "N minutes before sunset",
 # and its editor offers "At N minutes / before|after / sunrise|sunset". That
 # fixes 1 -> sunset and 0 -> before. The OTHER value of each pair is inferred
 # from the dialog being a two-way radio button, not observed in a file, so an
@@ -1897,19 +1897,20 @@ def parse_ppj_astronomical(data: bytes) -> dict:
         [u32 total_bytes][u32 entry_count][entry x entry_count]
         entry = [u32 field_0][u32 offset_minutes][u32 field_2][u32 field_3]
 
-    ``offset_minutes`` is the field established by experiment: the owner of a
-    project changed its sunset offset from 30 minutes to 45 and saved, and
-    exactly this field moved from 30 to 45 while every other byte of the
-    record held still. The length and count words are established
+    ``offset_minutes`` is the field established by experiment: a project's
+    sunset offset was edited to a different number of minutes and saved, and
+    exactly this field moved to match while every other byte of the record
+    held still.  The numbers a particular installation uses are that
+    installation's configuration and are deliberately not recorded here. The length and count words are established
     structurally -- one save carries two entries and reads total=40 count=2
     where every other save reads total=24 count=1, and 8 + 16*count predicts
     both.
 
     The remaining fields were named from the Landmark UI, not from a hunch.
-    The manager renders this project's single entry as "30 minutes before
-    sunset", and its editor offers "At N minutes / before|after /
-    sunrise|sunset" -- so in [1, 30, 1, 0], field_2 == 1 is sunset and
-    field_3 == 0 is before. Each complement (0 -> sunrise, 1 -> after) is
+    The manager renders an entry of the form [1, N, 1, 0] as "N minutes
+    before sunset", and its editor offers "At N minutes / before|after /
+    sunrise|sunset" -- so field_2 == 1 is sunset and field_3 == 0 is
+    before. Each complement (0 -> sunrise, 1 -> after) is
     inferred from the dialog being a two-way radio, NOT observed in a file, so
     an entry carrying one is flagged ``inferred: True`` and any unrecognised
     value decodes to None rather than to the remaining name. The raw numbers
