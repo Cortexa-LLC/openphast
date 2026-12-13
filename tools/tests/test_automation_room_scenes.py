@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 import generate_automations as G
 
 
@@ -145,6 +147,63 @@ class TestTriggersAreIndependent:
         macros = _macros([_button('Hall', press=141, hold=142)])
         section = _section(_run(tmp_path, macros))
         assert '141' in section and '142' in section
+
+
+class TestCallingWithBothTriggers:
+    """Drive build_room_lighting_scene directly with BOTH triggers set.
+
+    Nothing did before: the production caller passes one per call, and every
+    direct test call in test_automation_area_domains.py leaves the other
+    None.  The docstring claimed the two-trigger path was exercised, which
+    was not true -- an unverified coverage claim inside the very fix for
+    inaccurate docstrings.  These tests make it true and pin the hazard the
+    docstring warns about.
+    """
+
+    _MEASURED = {
+        '141': {'scene_id': 141, 'action': 'set_level', 'level_pct': 60,
+                'rooms': ['Hall']},
+        '142': {'scene_id': 142, 'action': 'room_off', 'rooms': ['Hall']},
+    }
+
+    def test_both_measured_builds_both(self):
+        out = G.build_room_lighting_scene(
+            button_name='Hall', press_scene_id=141, hold_scene_id=142,
+            scenes=self._MEASURED, room_lighting_map={'Hall': ['light.hall']},
+        )
+        joined = chr(10).join(out)
+        assert 'single' in joined, 'the press automation is missing'
+        assert 'hold' in joined, 'the hold automation is missing'
+
+    def test_one_unmeasured_sibling_raises(self):
+        """The documented hazard, asserted rather than described."""
+        scenes = {'141': self._MEASURED['141']}      # 142 absent => unmeasured
+        with pytest.raises(G.UnknownSceneAction):
+            G.build_room_lighting_scene(
+                button_name='Hall', press_scene_id=141, hold_scene_id=142,
+                scenes=scenes, room_lighting_map={'Hall': ['light.hall']},
+            )
+
+    def test_the_measured_trigger_is_lost_when_its_sibling_raises(self):
+        """Why the caller must pass one at a time.
+
+        The raise happens past `return automations`, so the measured press
+        work is discarded with it.  This is the behaviour, not an endorsement
+        of it -- it is exactly why generate() calls once per trigger.
+        """
+        scenes = {'141': self._MEASURED['141']}
+        try:
+            G.build_room_lighting_scene(
+                button_name='Hall', press_scene_id=141, hold_scene_id=142,
+                scenes=scenes, room_lighting_map={'Hall': ['light.hall']},
+            )
+        except G.UnknownSceneAction as exc:
+            assert 'light.hall' not in str(exc), (
+                'the exception leaks the built automation; if it ever carries '
+                'the partial result, the caller could recover it and this '
+                'test should be rewritten to assert that instead')
+        else:
+            pytest.fail('expected UnknownSceneAction')
 
 
 class TestTheDeadKeysAreGone:

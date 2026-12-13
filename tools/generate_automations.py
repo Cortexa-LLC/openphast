@@ -493,7 +493,16 @@ def build_room_lighting_scene(
     scenes: dict,
     room_lighting_map: dict,
 ) -> list[str]:
-    """Generate press + hold automations for a room lighting button."""
+    """Build the automations for whichever of press/hold are set.
+
+    Call it with one at a time. Passing both is well defined -- the body
+    loops over the pair, and this module's tests cover a direct call with
+    both set -- but it is a trap: this function raises
+    ``UnknownSceneAction`` as soon as EITHER trigger is unmeasured, past its
+    own ``return``, so a call given both silently loses a fully measured
+    trigger whenever its sibling is unmeasured. That is why the only caller
+    passes one per call.
+    """
     automations = []
     rooms = ROOM_LIGHT_SCOPE.get(button_name, [button_name])
     slug = slugify(button_name)
