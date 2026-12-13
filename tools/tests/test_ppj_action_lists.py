@@ -1,37 +1,46 @@
-"""Tests for action-list command records and the macro name table.
+"""Tests for step lists, step records and the macro name table.
 
-An action list is what a Landmark trigger actually *does*: an ordered list of
-commands, each naming a target object and what to do to it.  Until now nothing
-in this repo read one, so a project's astronomical triggers extracted as a time
-and a place with no programme attached.
+A trigger -- a macro, an astronomical event, a keypad button -- owns an
+ordered list of steps: commands, and delays between them.  Until now nothing
+in this repo read one, so a project's macros extracted as names at best and
+its triggers as a time and a place with no programme attached.
 
-The record was identified by controlled change.  Seven commands covering a
-load's vocabulary were added to one trigger's list in the editor and saved
-once, which fixed both the framing and six command numbers in a single
-observation:
+    container  [u32 total][u32 1][u32 owner_kind][u32 owner_id][u32 1][u32 0]
+               [u32 step_count][steps]
 
-    [u32 len][u32 0][u32 10][u32 1001][u32 1]
-    [u32 sequence][u32 object_id][u32 command][u32 payload_len][payload]
+    command    [u32 len][u32 0][u32 kind][u32 owner][u32 1]
+               [u32 step_id][u32 object_id][u32 command]
+               [u32 payload_len][payload]        len == 36 + payload_len
 
-``len == 36 + payload_len`` is the property that makes the record safe to read:
-it is self-describing, so a reader never guesses a boundary, and a candidate
-failing it is simply not this record.  That check is what these tests pin
-hardest, because the alternative -- trusting a byte pattern -- mints records
-out of noise in a megabyte of project data.
+    delay      [u32 32][u32 8][u32 kind][u32 owner][u32 1]
+               [u32 step_id][u32 value][u32 unit]
 
-Two deliberate limits are asserted here as well:
+The self-describing lengths are what make this safe to read, and they are what
+these tests pin hardest: ``total`` must equal the bytes the steps consume and
+``len`` must equal 36 + payload_len.  A candidate failing either is not this
+record -- which matters, because a scan trusting a byte pattern alone mints
+records out of noise in a megabyte of project data.  That is not hypothetical:
+scanning one real project throws up 171 structural candidates, so the macro
+reader corroborates against the macro table instead of trusting the scan.
 
-  * **Command numbers are per target class.**  ``1008`` means "set level" for
-    a load and nothing in particular for anything else; a scene command in the
-    same list used ``1011``.  So the decoder names a command only when the
-    caller states the target is a load, and reports ``None`` otherwise rather
-    than applying the one table it happens to have.
-  * **Payload encoding is per command, not per file.**  ``1006`` (LED) stores
-    its boolean as 0xff/0x00 while ``1008`` stores a level as 0-100.  A decoder
-    that assumed one convention would read an LED as 255% brightness.
+TWO EARLIER READINGS, published and then corrected, are pinned here so they
+cannot quietly come back:
 
-Fixtures are synthetic.  Object ids here are arbitrary small numbers and names
-are invented; no installation data is needed to exercise a layout.
+  * ``[10][1001]`` is NOT a constant in every record.  It is
+    ``[owner_kind][owner_id]`` and only looked constant because the first list
+    measured had one owner.  Macros carry ``[9][macro_id]``.
+  * The sixth word is NOT a position in the list.  It is a step id: one
+    macro's twelve steps carry ids 13, 2, 9, 1, 4, 5, 6, 7, 8, 12, 10, 11 in
+    the order the editor displays them.  Display order is file order.
+
+Also asserted, because the evidence demands it: a command number means
+nothing without the target's class.  1002 is "turn on to last setting" on a
+load and renders "Turn ... Off" on a gas fireplace; 1000 selects a scene on
+one object and calls a macro on another.  The decoder names a command only
+when the caller states the class, and only 'load' is known.
+
+Fixtures are synthetic.  Object ids are arbitrary small numbers and names are
+invented; no installation data is needed to exercise a layout.
 """
 from __future__ import annotations
 
@@ -42,22 +51,34 @@ import pytest
 import parse_landmark as P
 
 
-def _cmd(sequence: int, object_id: int, command: int,
-         payload: bytes = b'') -> bytes:
-    """One action-list command record, as the .ppj stores it."""
+def _cmd(step_id: int, object_id: int, command: int,
+         payload: bytes = b'', kind: int = 9, owner: int = 8) -> bytes:
+    """One command step, as the .ppj stores it."""
     return (
         struct.pack('<I', 36 + len(payload))
-        + struct.pack('<III', 0, 10, 1001)
-        + struct.pack('<I', 1)
-        + struct.pack('<III', sequence, object_id, command)
+        + struct.pack('<I', 0)                      # node type: command
+        + struct.pack('<III', kind, owner, 1)
+        + struct.pack('<III', step_id, object_id, command)
         + struct.pack('<I', len(payload))
         + payload
     )
 
 
-def _list(*records: bytes) -> bytes:
-    """A counted array of command records."""
-    return struct.pack('<I', len(records)) + b''.join(records)
+def _delay(step_id: int, value: int, unit: int,
+           kind: int = 9, owner: int = 8) -> bytes:
+    """One delay step: a fixed 32 bytes with no payload length."""
+    return (
+        struct.pack('<II', 32, 8)                   # node type: delay
+        + struct.pack('<III', kind, owner, 1)
+        + struct.pack('<III', step_id, value, unit)
+    )
+
+
+def _container(*steps: bytes, kind: int = 9, owner: int = 8) -> bytes:
+    """A step container; total counts from its own word to the last step."""
+    body = b''.join(steps)
+    return (struct.pack('<IIIIII', 28 + len(body), 1, kind, owner, 1, 0)
+            + struct.pack('<I', len(steps)) + body)
 
 
 def _macro_table(entries: list[tuple[str, int, int]], hi: int = 21) -> bytes:
@@ -74,78 +95,137 @@ def _macro_table(entries: list[tuple[str, int, int]], hi: int = 21) -> bytes:
 
 
 # --------------------------------------------------------------------------
-# the command record
+# the command step
 # --------------------------------------------------------------------------
 
-class TestCommandRecord:
+class TestCommandStep:
 
-    def test_a_record_reads_its_fields(self):
-        rec = _cmd(sequence=3, object_id=217, command=1008, payload=b'\x32')
-        got = P.decode_ppj_command(rec, 0)
-        assert got is not None
-        assert got['sequence'] == 3
-        assert got['object_id'] == 217
-        assert got['command'] == 1008
+    def test_a_step_reads_its_fields(self):
+        rec = _cmd(step_id=13, object_id=266, command=1004, payload=b'\x32')
+        got = P.decode_ppj_step(rec, 0)
+        assert got['node'] == 'command'
+        assert got['step_id'] == 13
+        assert got['object_id'] == 266
+        assert got['command'] == 1004
         assert got['payload'] == '32'
         assert got['length'] == 37
 
-    def test_a_record_with_no_payload_is_36_bytes(self):
+    def test_the_owner_is_read_not_assumed(self):
+        """[owner_kind][owner_id] was once mistaken for a constant."""
+        got = P.decode_ppj_step(_cmd(1, 5, 1008, b'\x64', kind=9, owner=11), 0)
+        assert (got['owner_kind'], got['owner_id']) == (9, 11)
+        got = P.decode_ppj_step(_cmd(1, 5, 1008, b'\x64', kind=10, owner=1001), 0)
+        assert (got['owner_kind'], got['owner_id']) == (10, 1001)
+
+    def test_a_step_with_no_payload_is_36_bytes(self):
         rec = _cmd(1, 5, 1004)
         assert len(rec) == 36
-        got = P.decode_ppj_command(rec, 0)
-        assert got is not None and got['payload'] == ''
+        assert P.decode_ppj_step(rec, 0)['payload'] == ''
 
     def test_length_must_equal_36_plus_payload_len(self):
         """The self-check is the whole defence against false positives."""
         rec = bytearray(_cmd(1, 5, 1008, b'\x32'))
-        struct.pack_into('<I', rec, 0, 40)      # claim 40 bytes, payload says 1
-        assert P.decode_ppj_command(bytes(rec), 0) is None
+        struct.pack_into('<I', rec, 0, 40)
+        assert P.decode_ppj_step(bytes(rec), 0) is None
 
-    def test_a_wrong_lead_is_rejected(self):
-        rec = bytearray(_cmd(1, 5, 1008, b'\x32'))
-        struct.pack_into('<I', rec, 12, 999)    # 1001 -> 999
-        assert P.decode_ppj_command(bytes(rec), 0) is None
-
-    def test_a_truncated_record_is_rejected(self):
+    def test_a_truncated_step_is_rejected(self):
         rec = _cmd(1, 5, 1009, b'\x32\x58\x02\x00\x00')
-        assert P.decode_ppj_command(rec[:-2], 0) is None
+        assert P.decode_ppj_step(rec[:-2], 0) is None
 
     def test_an_absurd_length_is_rejected(self):
         rec = bytearray(_cmd(1, 5, 1008, b'\x32'))
         struct.pack_into('<I', rec, 0, 0xffffff)
         struct.pack_into('<I', rec, 32, 0xffffff - 36)
-        assert P.decode_ppj_command(bytes(rec), 0) is None
+        assert P.decode_ppj_step(bytes(rec), 0) is None
+
+    def test_an_unknown_node_type_is_rejected_rather_than_guessed(self):
+        rec = bytearray(_cmd(1, 5, 1008, b'\x32'))
+        struct.pack_into('<I', rec, 4, 5)
+        assert P.decode_ppj_step(bytes(rec), 0) is None
 
 
 # --------------------------------------------------------------------------
-# the counted list
+# the delay step
 # --------------------------------------------------------------------------
 
-class TestActionList:
+class TestDelayStep:
 
-    def test_a_list_parses_every_record_in_order(self):
-        blob = _list(
-            _cmd(1, 4, 1011, struct.pack('<I', 3)),
-            _cmd(2, 217, 1008, b'\x32'),
-            _cmd(3, 217, 1006, b'\xff'),
+    @pytest.mark.parametrize('unit, name, seconds', [
+        (1, 'tenths', 0.5), (2, 'seconds', 5.0), (3, 'minutes', 300.0),
+    ])
+    def test_the_three_delay_units_the_editor_renders(self, unit, name, seconds):
+        got = P.decode_ppj_step(_delay(8, 5, unit), 0)
+        assert got['node'] == 'delay'
+        assert got['value'] == 5
+        assert got['unit'] == name
+        assert got['seconds'] == seconds
+
+    def test_an_unknown_unit_is_left_undecided(self):
+        got = P.decode_ppj_step(_delay(8, 5, 9), 0)
+        assert got['unit'] is None and got['seconds'] is None
+        assert got['unit_raw'] == 9
+
+    def test_a_delay_is_exactly_32_bytes(self):
+        assert len(_delay(1, 5, 2)) == 32
+        rec = bytearray(_delay(1, 5, 2))
+        struct.pack_into('<I', rec, 0, 36)
+        assert P.decode_ppj_step(bytes(rec), 0) is None
+
+    def test_a_delay_carries_no_payload_length(self):
+        """Reading one as a command would take its unit for a payload size."""
+        assert 'payload' not in P.decode_ppj_step(_delay(1, 5, 2), 0)
+
+
+# --------------------------------------------------------------------------
+# the container
+# --------------------------------------------------------------------------
+
+class TestStepContainer:
+
+    def test_a_container_reads_its_steps_in_file_order(self):
+        blob = _container(
+            _cmd(13, 266, 1004, b'\x03'),
+            _cmd(2, 4, 1000, struct.pack('<I', 1)),
+            _delay(8, 5, 2),
+            _cmd(11, 38, 1008, b'\x00'),
         )
-        got = P.parse_ppj_action_list(blob, 0)
-        assert got is not None
-        assert [c['sequence'] for c in got] == [1, 2, 3]
-        assert [c['command'] for c in got] == [1011, 1008, 1006]
+        got = P.decode_ppj_step_container(blob, 0)
+        assert got['step_count'] == 4
+        assert [s['node'] for s in got['steps']] == [
+            'command', 'command', 'delay', 'command']
 
-    def test_an_empty_list_is_an_empty_list_not_a_failure(self):
-        assert P.parse_ppj_action_list(struct.pack('<I', 0), 0) == []
+    def test_step_ids_are_ids_and_need_not_ascend(self):
+        """Display order is file order; the id is a creation tag."""
+        blob = _container(_cmd(13, 1, 1002), _cmd(2, 2, 1002), _cmd(9, 3, 1002))
+        got = P.decode_ppj_step_container(blob, 0)
+        assert [s['step_id'] for s in got['steps']] == [13, 2, 9]
 
-    def test_a_list_whose_records_do_not_all_parse_is_rejected(self):
-        """Half a list is worse than none: it would be reported as whole."""
-        good = _cmd(1, 4, 1011, struct.pack('<I', 3))
-        bad = bytearray(_cmd(2, 217, 1008, b'\x32'))
-        struct.pack_into('<I', bad, 12, 999)
-        assert P.parse_ppj_action_list(struct.pack('<I', 2) + good + bad, 0) is None
+    def test_the_total_must_match_the_bytes_the_steps_consume(self):
+        blob = bytearray(_container(_cmd(1, 2, 1002), _delay(2, 5, 2)))
+        struct.pack_into('<I', blob, 0, 99)
+        assert P.decode_ppj_step_container(bytes(blob), 0) is None
+
+    def test_a_step_owned_by_someone_else_rejects_the_container(self):
+        """A run of plausible bytes next to a header is not its contents."""
+        blob = _container(_cmd(1, 2, 1002, kind=9, owner=8),
+                          _cmd(2, 3, 1002, kind=9, owner=77))
+        assert P.decode_ppj_step_container(blob, 0) is None
+
+    def test_an_empty_container_is_empty_not_a_failure(self):
+        got = P.decode_ppj_step_container(_container(), 0)
+        assert got is not None and got['steps'] == []
 
     def test_an_absurd_count_is_rejected_without_reading(self):
-        assert P.parse_ppj_action_list(struct.pack('<I', 10 ** 9), 0) is None
+        blob = bytearray(_container(_cmd(1, 2, 1002)))
+        struct.pack_into('<I', blob, 24, 10 ** 9)
+        assert P.decode_ppj_step_container(bytes(blob), 0) is None
+
+    def test_a_partial_list_is_never_returned(self):
+        good, bad = _cmd(1, 2, 1002), bytearray(_cmd(2, 3, 1002))
+        struct.pack_into('<I', bad, 4, 5)
+        blob = (struct.pack('<IIIIII', 28 + 72, 1, 9, 8, 1, 0)
+                + struct.pack('<I', 2) + good + bytes(bad))
+        assert P.decode_ppj_step_container(blob, 0) is None
 
 
 # --------------------------------------------------------------------------
@@ -164,66 +244,61 @@ class TestLoadCommandNames:
     ])
     def test_the_six_observed_load_commands_are_named(self, command, name):
         rec = _cmd(1, 217, command, b'\0' * P.ppj_load_payload_len(command))
-        got = P.decode_ppj_command(rec, 0, target_class='load')
+        got = P.decode_ppj_step(rec, 0, target_class='load')
         assert got['command_name'] == name
 
     def test_a_command_is_not_named_without_a_stated_target_class(self):
-        """1008 means "set level" for a load and nothing known otherwise."""
         rec = _cmd(1, 217, 1008, b'\x32')
-        assert P.decode_ppj_command(rec, 0)['command_name'] is None
+        assert P.decode_ppj_step(rec, 0)['command_name'] is None
 
     def test_an_unobserved_load_command_is_not_guessed(self):
-        """1001, 1003, 1007 and 1010 were never exercised."""
         for command in (1001, 1003, 1007, 1010):
-            rec = _cmd(1, 217, command)
-            got = P.decode_ppj_command(rec, 0, target_class='load')
+            got = P.decode_ppj_step(_cmd(1, 217, command), 0,
+                                    target_class='load')
             assert got['command_name'] is None, command
 
-    def test_a_scene_command_is_not_read_with_the_load_table(self):
-        """1011 appeared on a scene; naming it from the load table invents."""
-        rec = _cmd(1, 4, 1011, struct.pack('<I', 3))
-        assert P.decode_ppj_command(rec, 0, target_class='scene')['command_name'] is None
+    def test_the_load_table_is_not_applied_to_another_class(self):
+        """1002 is "on to last setting" on a load and "off" on a fireplace."""
+        got = P.decode_ppj_step(_cmd(1, 156, 1002), 0, target_class='contact')
+        assert got['command_name'] is None
 
 
 class TestLoadPayloads:
 
     def test_set_level_reads_a_percentage(self):
-        rec = _cmd(1, 217, 1008, b'\x32')
-        got = P.decode_ppj_command(rec, 0, target_class='load')
+        got = P.decode_ppj_step(_cmd(1, 217, 1008, b'\x32'), 0,
+                                target_class='load')
         assert got['level'] == 50
 
     def test_level_zero_and_one_hundred_are_what_the_editor_calls_off_and_on(self):
         for raw, level in ((b'\x00', 0), (b'\x64', 100)):
-            got = P.decode_ppj_command(_cmd(1, 217, 1008, raw), 0,
-                                       target_class='load')
+            got = P.decode_ppj_step(_cmd(1, 217, 1008, raw), 0,
+                                    target_class='load')
             assert got['level'] == level
 
     def test_led_uses_ff_and_00_not_a_percentage(self):
-        """Payload encoding is per command: 1006 is 0xff/0x00, 1008 is 0-100."""
-        on = P.decode_ppj_command(_cmd(1, 217, 1006, b'\xff'), 0,
-                                  target_class='load')
-        off = P.decode_ppj_command(_cmd(1, 217, 1006, b'\x00'), 0,
-                                   target_class='load')
+        on = P.decode_ppj_step(_cmd(1, 217, 1006, b'\xff'), 0,
+                               target_class='load')
+        off = P.decode_ppj_step(_cmd(1, 217, 1006, b'\x00'), 0,
+                                target_class='load')
         assert on['led'] is True and off['led'] is False
         assert 'level' not in on
 
     def test_an_led_payload_that_is_neither_ff_nor_00_is_left_undecided(self):
-        got = P.decode_ppj_command(_cmd(1, 217, 1006, b'\x07'), 0,
-                                   target_class='load')
+        got = P.decode_ppj_step(_cmd(1, 217, 1006, b'\x07'), 0,
+                                target_class='load')
         assert got['led'] is None
 
     def test_ramp_reads_a_level_and_a_duration(self):
-        """Observed: 32 58 02 00 00 displayed as "to 50 over 00:01:00"."""
         rec = _cmd(1, 217, 1009, bytes([0x32]) + struct.pack('<I', 600))
-        got = P.decode_ppj_command(rec, 0, target_class='load')
+        got = P.decode_ppj_step(rec, 0, target_class='load')
         assert got['level'] == 50
         assert got['duration_tenths'] == 600
         assert got['duration_seconds'] == 60.0
 
     def test_a_payload_of_the_wrong_size_is_not_decoded(self):
-        """Better to report the raw bytes than to decode the wrong fields."""
-        got = P.decode_ppj_command(_cmd(1, 217, 1009, b'\x32'), 0,
-                                   target_class='load')
+        got = P.decode_ppj_step(_cmd(1, 217, 1009, b'\x32'), 0,
+                                target_class='load')
         assert 'duration_tenths' not in got
         assert got['payload'] == '32'
 
@@ -268,3 +343,55 @@ class TestMacroTable:
         """The table holds names and ids only; a step list is not in it."""
         blob = _macro_table([('Arrive', 8, 0)])
         assert 'steps' not in P.parse_ppj_macro_table(blob)['macros'][0]
+
+
+# --------------------------------------------------------------------------
+# macros with their steps -- the scan corroborated against the table
+# --------------------------------------------------------------------------
+
+class TestMacroSteps:
+
+    def _project(self, *, container_owner: int = 8, extra: bytes = b'') -> bytes:
+        """A table naming one macro, plus a container claiming to be its steps."""
+        return (
+            _macro_table([('Arrive', 8, 0)])
+            + b'\0' * 32
+            + _container(_cmd(13, 266, 1004, b'\x03'),
+                         _delay(8, 5, 2),
+                         kind=9, owner=container_owner)
+            + extra
+        )
+
+    def test_a_macro_reports_the_steps_of_its_own_container(self):
+        got = P.parse_ppj_macro_steps(self._project())
+        assert len(got) == 1
+        assert got[0]['name'] == 'Arrive' and got[0]['id'] == 8
+        assert got[0]['step_count'] == 2
+        assert [s['node'] for s in got[0]['steps']] == ['command', 'delay']
+
+    def test_a_container_owned_by_an_id_the_table_does_not_list_is_ignored(self):
+        """The table is the anchor; a bare structural match is not enough."""
+        got = P.parse_ppj_macro_steps(self._project(container_owner=99))
+        assert got[0]['steps'] is None and got[0]['step_count'] is None
+
+    def test_a_macro_with_no_container_is_reported_not_omitted(self):
+        """A gap in the decode must stay visible, not look like an empty macro."""
+        got = P.parse_ppj_macro_steps(_macro_table([('Arrive', 8, 0)]))
+        assert len(got) == 1 and got[0]['steps'] is None
+
+    def test_two_containers_for_one_macro_are_flagged_ambiguous(self):
+        blob = self._project(extra=b'\0' * 16 + _container(
+            _cmd(1, 2, 1002), kind=9, owner=8))
+        got = P.parse_ppj_macro_steps(blob)
+        assert got[0].get('ambiguous') is True
+        assert got[0]['steps'] is None
+
+    def test_a_container_of_another_owner_kind_is_not_a_macro(self):
+        """Astronomical triggers use kind 10 and must not be read as macros."""
+        blob = (_macro_table([('Arrive', 8, 0)]) + b'\0' * 32
+                + _container(_cmd(1, 4, 1000, struct.pack('<I', 3)),
+                             kind=10, owner=8))
+        assert P.parse_ppj_macro_steps(blob)[0]['steps'] is None
+
+    def test_no_macro_table_means_no_macros(self):
+        assert P.parse_ppj_macro_steps(b'\x11' * 2048) == []

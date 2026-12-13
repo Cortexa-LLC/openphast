@@ -2008,46 +2008,64 @@ def parse_ppj_astronomical(data: bytes) -> dict:
 # ──────────────────────────────────────────────────────────────────────────────
 
 # ---------------------------------------------------------------------------
-# Action lists: what a trigger actually does
+# Step lists: what a trigger actually does
 # ---------------------------------------------------------------------------
 #
-# A trigger -- an astronomical event, a keypad button, a macro -- carries an
-# ordered list of commands, each naming a target object and an operation on
-# it.  The record was identified by controlled change: seven commands covering
-# a load's vocabulary were put into one trigger's list in the Landmark editor
-# and saved once, which fixed the framing and six command numbers together.
+# A trigger -- a macro, an astronomical event, a keypad button -- owns an
+# ordered list of steps.  Each step is either a COMMAND (a target object and
+# an operation on it) or a DELAY.  The container:
 #
-#     [u32 len][u32 0][u32 10][u32 1001][u32 1]
-#     [u32 sequence][u32 object_id][u32 command][u32 payload_len][payload]
+#     [u32 total][u32 1][u32 owner_kind][u32 owner_id][u32 1][u32 0]
+#     [u32 step_count][step x step_count]
 #
-# ``len == 36 + payload_len`` is the property that makes this safe to read.
-# The record is self-describing, so a boundary is never guessed, and a
-# candidate failing the check is simply not this record -- which matters,
-# because an eight-byte constant occurs by chance in a megabyte of project
-# data and a scan trusting a byte pattern alone mints records out of noise.
+# ``total`` counts from its own word to the end of the last step, so the
+# container self-checks.  A step's second word is its NODE TYPE:
 #
-# NOT established, and deliberately not implemented:
+#     type 0, command:  [u32 len][u32 0][u32 kind][u32 owner][u32 1]
+#                       [u32 step_id][u32 object_id][u32 command]
+#                       [u32 payload_len][payload]      len == 36 + payload_len
 #
-#   * **Nesting.**  The editor renders a conditional ("If Audio is Off") as a
-#     parent with its commands indented beneath it, so a list is a tree and
-#     not always the flat counted array verified here.  Only the flat form has
-#     been observed in a file; a conditional has not.
-#   * **Where lists live.**  One list was located, by following a trigger.
-#     Scanning a whole project for this record finds exactly that one, so
-#     macro and keypad programming is stored in some other shape and is not
-#     reachable through this code.
+#     type 8, delay:    [u32 32][u32 8][u32 kind][u32 owner][u32 1]
+#                       [u32 step_id][u32 value][u32 unit]
+#
+# This was established by parsing a project's macros and checking every one
+# against the Landmark editor's own display: nine macros, step counts and
+# contents matching throughout, and the container-total check satisfied in all
+# seventeen containers found in the file with no false positives.
+#
+# TWO EARLIER READINGS IN THIS MODULE WERE WRONG and are corrected here:
+#
+#   * ``[10][1001]`` was documented as a constant present in every record.  It
+#     is ``[owner_kind][owner_id]`` -- constant across ONE list because a list
+#     has one owner.  Macros carry [9][macro_id].  Treating it as a constant
+#     is why a scan of a whole project found exactly one list and concluded
+#     macro programming was stored "in some other shape": it was not.
+#   * The sixth word was called a sequence, "1-based position in the list".
+#     It is a step ID.  One macro's twelve steps carry ids 13, 2, 9, 1, 4, 5,
+#     6, 7, 8, 12, 10, 11 in the order the editor displays them, so DISPLAY
+#     ORDER IS FILE ORDER and the id is a creation tag.  It read 1..n in the
+#     list first measured only because those steps were added in one sitting.
 
-_CMD_HEADER = 36                                   # bytes before the payload
-_CMD_LEAD = struct.pack('<III', 10, 1001, 1)       # constant at offsets 8..19
-_CMD_LEAD_AT = 8
-_CMD_MAX_LEN = 4096
-_CMD_MAX_ITEMS = 1024
+_STEP_FIXED = 36                 # command-step bytes before the payload
+_STEP_DELAY_LEN = 32
+_NODE_COMMAND = 0
+_NODE_DELAY = 8
+_STEP_MAX_LEN = 4096
+_STEP_MAX_COUNT = 512
+_CONTAINER_HEADER = 28
+_CONTAINER_MAX_TOTAL = 1 << 16
 
-# Command numbers are a PER-CLASS enumeration based at 1001: the same number
-# means different things depending on what the target is, and no global table
-# exists.  This one is for loads, read off a single save in which each command
-# was placed by name in the editor.  1001, 1003, 1007 and 1010 were not
-# exercised and are absent rather than guessed.
+# Delay units, from the editor rendering the same field three ways.
+_DELAY_UNITS = {1: 'tenths', 2: 'seconds', 3: 'minutes'}
+_DELAY_SECONDS = {1: 0.1, 2: 1.0, 3: 60.0}
+
+# Command numbers are a PER-CLASS enumeration: the same number means
+# different things depending on what the target is, and no global table
+# exists.  The project measured shows this directly -- 1002 is "turn on to
+# last setting" on a load and renders "Turn ... Off" on a gas fireplace, and
+# 1000 selects a scene on the scene manager while calling a macro on the macro
+# manager.  So nothing here names a command unless the caller states the
+# class, and only 'load' is known.
 _LOAD_COMMANDS = {
     1002: 'turn on to last setting',
     1004: 'dimmer press',
@@ -2057,10 +2075,9 @@ _LOAD_COMMANDS = {
     1009: 'ramp to level over time',
 }
 
-# Payload size per command, from the same save.  Encoding is per command and
-# not a property of the file: 1006 stores its boolean as 0xff/0x00 while 1008
-# stores a level as 0-100, so a decoder assuming one convention reads an LED
-# as 255% brightness.
+# Payload size per load command.  Encoding is per command, not per file: 1006
+# stores a boolean as 0xff/0x00 while 1008 stores a level as 0-100, so one
+# convention applied to both reads an LED as 255% brightness.
 _LOAD_PAYLOAD_LEN = {1002: 0, 1004: 0, 1005: 0, 1006: 1, 1008: 1, 1009: 5}
 
 _LED_ON, _LED_OFF = 0xff, 0x00
@@ -2097,38 +2114,52 @@ def _decode_load_payload(command: int, payload: bytes) -> dict:
     return {}
 
 
-def decode_ppj_command(data: bytes, pos: int,
-                       target_class: str | None = None) -> dict | None:
-    """Decode one action-list command record, or None if there is not one.
+def decode_ppj_step(data: bytes, pos: int,
+                    target_class: str | None = None) -> dict | None:
+    """Decode one step -- a command or a delay -- or None if there is none.
 
-    ``target_class`` names what the target object is, and only ``'load'`` is
+    ``target_class`` names what a command's target is, and only ``'load'`` is
     understood.  Without it the command number is reported raw and
-    ``command_name`` is None -- because these enumerations are per class, and
+    ``command_name`` is None, because these enumerations are per class and
     applying the one table available to an unknown target would invent a
-    meaning.  A scene command observed in the same list used 1011, which is
-    not in the load table at all.
+    meaning.
     """
-    if pos < 0 or pos + _CMD_HEADER > len(data):
+    if pos < 0 or pos + _STEP_DELAY_LEN > len(data):
         return None
-    length, = struct.unpack_from('<I', data, pos)
-    payload_len, = struct.unpack_from('<I', data, pos + 32)
-    if not (_CMD_HEADER <= length <= _CMD_MAX_LEN):
-        return None
-    if length != _CMD_HEADER + payload_len or pos + length > len(data):
-        return None
-    if data[pos + _CMD_LEAD_AT:pos + _CMD_LEAD_AT + len(_CMD_LEAD)] != _CMD_LEAD:
+    length, node_type = struct.unpack_from('<2I', data, pos)
+    owner_kind, owner_id, one = struct.unpack_from('<3I', data, pos + 8)
+    if one != 1:
         return None
 
-    sequence, object_id, command = struct.unpack_from('<III', data, pos + 20)
-    payload = data[pos + _CMD_HEADER:pos + length]
+    if node_type == _NODE_DELAY:
+        if length != _STEP_DELAY_LEN or pos + length > len(data):
+            return None
+        step_id, value, unit = struct.unpack_from('<3I', data, pos + 20)
+        seconds = _DELAY_SECONDS.get(unit)
+        return {
+            'offset': pos, 'length': length, 'node': 'delay',
+            'owner_kind': owner_kind, 'owner_id': owner_id,
+            'step_id': step_id, 'value': value,
+            'unit_raw': unit, 'unit': _DELAY_UNITS.get(unit),
+            'seconds': None if seconds is None else value * seconds,
+        }
+
+    if node_type != _NODE_COMMAND:
+        return None
+    if pos + _STEP_FIXED > len(data):
+        return None
+    payload_len, = struct.unpack_from('<I', data, pos + 32)
+    if not (_STEP_FIXED <= length <= _STEP_MAX_LEN):
+        return None
+    if length != _STEP_FIXED + payload_len or pos + length > len(data):
+        return None
+    step_id, object_id, command = struct.unpack_from('<3I', data, pos + 20)
+    payload = data[pos + _STEP_FIXED:pos + length]
     out: dict = {
-        'offset': pos,
-        'length': length,
-        'sequence': sequence,
-        'object_id': object_id,
-        'command': command,
-        'command_name': None,
-        'target_class': target_class,
+        'offset': pos, 'length': length, 'node': 'command',
+        'owner_kind': owner_kind, 'owner_id': owner_id,
+        'step_id': step_id, 'object_id': object_id, 'command': command,
+        'command_name': None, 'target_class': target_class,
         'payload': payload.hex(),
     }
     if target_class == 'load':
@@ -2137,27 +2168,123 @@ def decode_ppj_command(data: bytes, pos: int,
     return out
 
 
-def parse_ppj_action_list(data: bytes, pos: int,
-                          target_class: str | None = None) -> list | None:
-    """Read a counted array of command records at ``pos``.
+def parse_ppj_step_list(data: bytes, pos: int, count: int,
+                        target_class: str | None = None) -> list | None:
+    """Read ``count`` consecutive steps starting at ``pos``.
 
-    Returns the commands, or None if the array does not parse whole. Partial
-    results are not returned: a half-read list looks exactly like a complete
-    one to a caller, and would under-report a trigger's programming rather
-    than failing visibly.
+    Returns None if any step fails to parse.  Partial results are not
+    returned: a half-read list looks exactly like a complete one to a caller,
+    and would under-report a trigger's programming rather than failing
+    visibly.
     """
-    if pos < 0 or pos + 4 > len(data):
+    if pos < 0 or count < 0 or count > _STEP_MAX_COUNT:
         return None
-    count, = struct.unpack_from('<I', data, pos)
-    if count > _CMD_MAX_ITEMS:
-        return None
-    out, at = [], pos + 4
+    out, at = [], pos
     for _ in range(count):
-        rec = decode_ppj_command(data, at, target_class=target_class)
-        if rec is None:
+        step = decode_ppj_step(data, at, target_class=target_class)
+        if step is None:
             return None
-        out.append(rec)
-        at += rec['length']
+        out.append(step)
+        at += step['length']
+    return out
+
+
+def decode_ppj_step_container(data: bytes, pos: int) -> dict | None:
+    """Read a step container at ``pos``, or None if this is not one.
+
+    The total-length check is what makes a whole-file scan safe: it ties the
+    header to the exact bytes its steps consume, so a chance byte pattern has
+    to agree with a sum it cannot control.
+    """
+    if pos < 0 or pos + _CONTAINER_HEADER > len(data):
+        return None
+    total, one_a, owner_kind, owner_id, one_b, zero, count = \
+        struct.unpack_from('<7I', data, pos)
+    if one_a != 1 or one_b != 1 or zero != 0:
+        return None
+    if not (_CONTAINER_HEADER <= total <= _CONTAINER_MAX_TOTAL):
+        return None
+    if pos + total > len(data) or not (0 <= count <= _STEP_MAX_COUNT):
+        return None
+    steps = parse_ppj_step_list(data, pos + _CONTAINER_HEADER, count)
+    if steps is None:
+        return None
+    end = pos + _CONTAINER_HEADER + sum(s['length'] for s in steps)
+    if end != pos + total:
+        return None
+    if any(s['owner_kind'] != owner_kind or s['owner_id'] != owner_id
+           for s in steps):
+        return None
+    return {
+        'offset': pos, 'total': total, 'owner_kind': owner_kind,
+        'owner_id': owner_id, 'step_count': count, 'steps': steps,
+    }
+
+
+_OWNER_KIND_MACRO = 9
+
+
+def _scan_step_containers(data: bytes) -> list:
+    """Step containers found by scanning, INCLUDING false positives.
+
+    Private, and private for a reason.  The container check ties a header to
+    the bytes its steps consume, which is strong for a list of several steps
+    and weak for a list of one: a single-step container constrains only a
+    couple of words, and a megabyte of project data throws those up by chance.
+    Scanning one project yields 171 candidates where the corroborated count is
+    far lower, so this must not be exposed as "the project's step lists".
+
+    Scans byte by byte rather than on a word grid: a one-byte payload leaves
+    the stream out of 4-byte alignment, so a container following one does not
+    sit on a word boundary.
+    """
+    if not data:
+        return []
+    out, pos, end = [], 0, len(data) - _CONTAINER_HEADER
+    while pos < end:
+        found = decode_ppj_step_container(data, pos)
+        if found is None:
+            pos += 1
+            continue
+        out.append(found)
+        pos += found['total']
+    return out
+
+
+def parse_ppj_macro_steps(data: bytes) -> list:
+    """Every macro in the project, with the steps it runs.
+
+    Anchored on the macro table rather than on the scan alone.  The table
+    self-checks twice over -- its total must match the bytes its entries
+    consume, and each entry names the next by id -- so the set of real macro
+    ids is known before any scanning happens.  A candidate container counts
+    only if it is owned by kind 9 and by an id that table lists, which turns a
+    weak structural match into a corroborated one.
+
+    Each macro reports ``steps``, or None where no container was found and
+    ``ambiguous: True`` where more than one matched.  A macro with no steps is
+    reported as such rather than omitted, so a gap in the decode stays visible
+    instead of looking like a macro that does nothing.
+    """
+    table = parse_ppj_macro_table(data)
+    if not table['macros']:
+        return []
+    by_id: dict[int, list] = {}
+    for found in _scan_step_containers(data):
+        if found['owner_kind'] == _OWNER_KIND_MACRO:
+            by_id.setdefault(found['owner_id'], []).append(found)
+    out = []
+    for macro in table['macros']:
+        matches = by_id.get(macro['id'], [])
+        entry = {
+            'id': macro['id'],
+            'name': macro['name'],
+            'steps': matches[0]['steps'] if len(matches) == 1 else None,
+            'step_count': matches[0]['step_count'] if len(matches) == 1 else None,
+        }
+        if len(matches) > 1:
+            entry['ambiguous'] = True
+        out.append(entry)
     return out
 
 
@@ -2334,19 +2461,36 @@ def main():
             print(f"[PPJ] Referenced {len(macro_result['scenes'])} unique scene zones",
                   file=sys.stderr)
             # The macro table is a separate structure from the button/scene
-            # mapping above: it names the project's macros, which nothing here
-            # could do before. Their STEPS are still not located, so this adds
-            # names and ids and claims nothing about behaviour.
+            # mapping above: it names the project's macros, and anchors the
+            # step lists that parse_ppj_macro_steps then reads.
             macro_table = parse_ppj_macro_table(data)
             result['macro_table'] = macro_table
             if macro_table['macros']:
                 print(f"[PPJ] Macro table at "
                       f"0x{macro_table['offset']:06x}: "
-                      f"{macro_table['count']} macro(s) defined "
-                      f"(steps not decoded)", file=sys.stderr)
-                for m in macro_table['macros']:
-                    print(f"       id {m['id']:<4} {m['name']}",
-                          file=sys.stderr)
+                      f"{macro_table['count']} macro(s) defined",
+                      file=sys.stderr)
+                steps = parse_ppj_macro_steps(data)
+                result['macro_steps'] = steps
+                for m in steps:
+                    if m['steps'] is None:
+                        note = ('ambiguous -- more than one container'
+                                if m.get('ambiguous') else 'steps not found')
+                        print(f"       id {m['id']:<4} {m['name']:<22} "
+                              f"[{note}]", file=sys.stderr)
+                        continue
+                    print(f"       id {m['id']:<4} {m['name']:<22} "
+                          f"{m['step_count']} step(s)", file=sys.stderr)
+                    for s in m['steps']:
+                        if s['node'] == 'delay':
+                            unit = s['unit'] or f"unit:{s['unit_raw']}"
+                            print(f"           delay {s['value']} {unit}",
+                                  file=sys.stderr)
+                        else:
+                            pay = s['payload'] or '-'
+                            print(f"           object {s['object_id']:<6} "
+                                  f"command {s['command']:<6} payload {pay}",
+                                  file=sys.stderr)
             else:
                 print("[PPJ] No macro table found", file=sys.stderr)
         else:
