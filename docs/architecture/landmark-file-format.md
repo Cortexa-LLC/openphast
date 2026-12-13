@@ -498,55 +498,69 @@ adding one command to an action list and diffing — which gives the record as:
 
 ```
 offset  size  field
-  0       4   record length: 37, counting this word
+  0       4   record length, counting this word; always 36 + payload_len
   4       4   0
-  8       4   container id
- 12       4   index or sub-id within it
- 16       4   small int, not identified
- 20       4   small int, not identified
+  8       4   10           12       4   1001         } constant in every record, scene commands included
+ 16       4   1           /
+ 20       4   sequence — 1-based position in the action list
  24       4   object id — the target
- 28       4   1008
- 32       4   1
- 36       1   level: 0 = off, 100 = on
+ 28       4   command — a per-class enum based at 1001
+ 32       4   payload_len — bytes of payload following
+ 36    var   payload
 ```
 
-Note that 4 + (8 × 4) + 1 = 37 exactly, so the record is fully accounted for
-with no slack, and that the final field is **one byte, not a word**. That
-distinction is what the next section turns on.
+The record is **self-describing**: `record_len == 36 + payload_len` held for
+every record in a list of eight, so a reader never has to guess where one ends.
+The payload is a **byte** string, not words — a one-byte payload makes the
+record 37 bytes, and 37 is not a multiple of 4, so everything after it is out
+of word alignment. Reading these as aligned words silently reframes every
+field downstream.
 
 So two id spaces exist and no static table joins them — searching `.rdata`,
 `.data` and `.text` for `5302` within 32 bytes of `1008` returns nothing. But
 no table is needed, because 1008 is not a command id at all.
 
-**1008 is the record type, not the command.** The same command was saved twice
-from the editor, once as *turn this load off* and once as *turn this load on*,
-with nothing else altered. Across that pair the record kept its length of 37,
-the object id held, the `1008` held, the `1` after it held, and **exactly one
-byte moved: the last one, from `0x00` to `0x64`** — 0 to 100.
+**1008 does not mean "off". It means "set level".** Two controlled changes
+settled this. The first saved one command as *off* and then as *on*: the
+record kept its length, its object id and its `1008`, and a single trailing
+byte moved `0x00` -> `0x64`. The second put seven commands covering the load
+vocabulary into one list and saved once — and the command the editor renders
+as *Set to 50* stores a payload byte of `0x32`, which is 50.
 
-So the field that had been read as an opcode is a record-type tag, and the
-load's state is a trailing level byte. The search for "the enumeration where
-1008 means off" was looking for something that does not exist; the editor's
-`Turn %s on` and `Turn %s off` are two labels over one stored form.
+So the payload is a genuine level, 0-100, not a boolean that happens to use
+those two values. `Turn on` and `Turn off` are the editor's labels for a level
+of 100 and of 0, which is why no static table ever joined `5302` to `1008`:
+there was nothing to join.
 
-That reading survives a check across the whole project. Thirteen records share
-this exact frame — length word 37, a `1008` and a `1` twenty-eight and
-thirty-two bytes into it — and their final byte takes only two values, `0` in
-eight of them and `100` in five. A further five occurrences of `[1008][1]`
-elsewhere in the file carry `8` instead, but they sit next to IR driver name
-strings with no 37-byte frame around them, so they are a different structure
-that happens to share a byte pair rather than counter-examples.
+That seven-command save is worth more than its headline, because it yields the
+per-class command enum from a single file:
 
-**What this does not yet settle.** Every one of those thirteen holds `0` or
-`100`, so a level driven only to its extremes in the
-project measured is indistinguishable from a boolean stored as 0/100. The binary favours the
-level reading — the editor's renderer decodes byte 1 of a load command payload
-as a percentage, and `Set %s to %d%%` exists in the same table as the on and
-off labels — but that is the editor's id space, not the file's. One more
-controlled change decides it: set the same command to an intermediate
-percentage and save. A trailing byte of 50 confirms a level; a byte still
-pinned to 0 or 100, with the change recorded elsewhere, means the on/off
-command and the percentage command are distinct record types.
+```
+1002  Turn on to last setting        (no payload)
+1004  Dimmer press                   (no payload)
+1005  Dimmer release                 (no payload)
+1006  LED                            (1 byte: 0xff on, 0x00 off)
+1008  Set level                      (1 byte: 0-100; 0 and 100 render as off/on)
+1009  Ramp to level over time        (5 bytes: level, then two u16s)
+```
+
+`1001`, `1003`, `1007` and `1010` were not exercised and are unknown. The
+`1009` payload read `32 58 02 00 00`: level `0x32` = 50, then `0x0258` = 600
+and `0x0000` = 0, against an editor display of `00:01:00`. 600 tenths of a
+second is 60 seconds, which fits; one sample cannot separate that from other
+units, and the second u16 being zero matches the binary's note that the choice
+between two time units is made by which of the pair is zero.
+
+Note also that `1006 LED` encodes its boolean as `0xff`/`0x00` while `1008`
+uses `0`-`100`. Payload encoding is per command, not a property of the file.
+
+**A correction to an earlier reading in this document.** After the first of
+those two saves, this section called `1008` a record-type tag rather than a
+command. That was wrong. It is the command id, in a per-class enum based at
+1001 exactly as the rest of this document predicts; what is constant in every
+record is the `[10][1001][1]` lead at offsets 8-16, and conflating the two
+produced the mistake. The useful half of the earlier claim stands: `1008` is
+not "off", and the state lives in the payload.
 
 ### Astronomical Clock
 
@@ -678,6 +692,11 @@ bytes and removing none:
 [u32 total_bytes][...][u32 item_count][item x item_count]
 ```
 
+A later save took the same list to eight items and the count read 8, with
+the eight records consuming exactly the bytes between the count and the
+next structure — so the container is a plain counted array, not a linked
+or sentinel-terminated one.
+
 The inserted command itself was 37 bytes:
 
 ```
@@ -704,13 +723,14 @@ There is no general "the id sits N words before the name" rule. That holds for
 some record types and not others; a device record and a variable record place
 their fields differently, and a rule read off one of them does not transfer.
 
-**What is not established.** The command vocabulary for anything but a load's
-level. The `1008` in this record turned out to be a record-type tag rather than
-an opcode — see **1008 is the record type, not the command** above — so this
-file position is now read, but only for one record type. The values `1001`,
-`1002` and `1003` likewise appear as container tags, so position rather than
-value is what gives any of these numbers a meaning. Nothing here should be read
-as a decoded command set.
+**What is established, and what is not.** The record framing is settled: the
+layout above parsed a list of eight commands end to end, every
+`record_len == 36 + payload_len`, every sequence number matching the editor's
+display order. Six load commands are named. What is *not* established is any
+other target class — a scene command in the same list used command `1011` with
+a four-byte payload, and one sample names nothing. Since these enums are
+per-class, a command number carries no meaning until the target object's class
+is resolved first.
 
 ### What the Landmark executable says about the format
 
