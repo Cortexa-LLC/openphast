@@ -499,22 +499,62 @@ adding one command to an action list and diffing — which gives the record as:
 ```
 offset  size  field
   0       4   record length, counting this word; always 36 + payload_len
-  4       4   0
-  8       4   10           12       4   1001         } constant in every record, scene commands included
- 16       4   1           /
- 20       4   sequence — 1-based position in the action list
+  4       4   node type: 0 = command, 8 = delay
+  8       4   owner kind
+ 12       4   owner id
+ 16       4   1
+ 20       4   step id
  24       4   object id — the target
- 28       4   command — a per-class enum based at 1001
+ 28       4   command — a per-class enum
  32       4   payload_len — bytes of payload following
  36    var   payload
 ```
 
 The record is **self-describing**: `record_len == 36 + payload_len` held for
-every record in a list of eight, so a reader never has to guess where one ends.
-The payload is a **byte** string, not words — a one-byte payload makes the
-record 37 bytes, and 37 is not a multiple of 4, so everything after it is out
-of word alignment. Reading these as aligned words silently reframes every
+every record in every list measured, so a reader never has to guess where one
+ends. The payload is a **byte** string, not words — a one-byte payload makes
+the record 37 bytes, and 37 is not a multiple of 4, so everything after it is
+out of word alignment. Reading these as aligned words silently reframes every
 field downstream.
+
+Steps live in a container that states how many there are:
+
+```
+[u32 total][u32 1][u32 owner_kind][u32 owner_id][u32 1][u32 0]
+[u32 step_count][step x step_count]
+```
+
+`total` counts from its own word to the end of the last step, so the container
+self-checks against the sum of its contents.
+
+A step whose node type is **8** is a delay, not a command, and has a different
+shape — a fixed 32 bytes with no payload length:
+
+```
+[u32 32][u32 8][owner_kind][owner_id][u32 1][step_id][value][unit]
+
+unit:  1 = tenths of a second    2 = seconds    3 = minutes
+```
+
+Each unit was confirmed against the editor rendering the same field as
+`5 (1/10ths sec.)`, `5 (sec.)` and `2 (min.)`.
+
+**Two corrections to earlier versions of this table.** Both were published
+here and both were wrong:
+
+* Offsets 8-16 were given as the constant `[10][1001][1]`. They are
+  `[owner_kind][owner_id][1]`, and only looked constant because the first list
+  measured had a single owner. A macro's steps carry `[9][macro_id]`. The
+  error had a visible consequence: a scan of a whole project for the supposed
+  constant found exactly one list, and this document concluded that macro and
+  keypad programming must be "stored in some other shape". It is not — the
+  scan was looking for the wrong thing.
+* Offset 20 was called a sequence, "1-based position in the list". It is a
+  **step id**. One macro's twelve steps carry ids 13, 2, 9, 1, 4, 5, 6, 7, 8,
+  12, 10, 11 in the order the editor displays them, so display order is file
+  order and the id is a creation tag. It read 1..n in the first list measured
+  only because those steps had been added in one sitting — a freshly built
+  example is the worst place to decide whether a number is an index or an id.
 
 So two id spaces exist and no static table joins them — searching `.rdata`,
 `.data` and `.text` for `5302` within 32 bytes of `1008` returns nothing. But
@@ -561,6 +601,35 @@ command. That was wrong. It is the command id, in a per-class enum based at
 record is the `[10][1001][1]` lead at offsets 8-16, and conflating the two
 produced the mistake. The useful half of the earlier claim stands: `1008` is
 not "off", and the state lives in the payload.
+
+### Macros
+
+The project's macros are named in a linked table:
+
+```
+[u32 total][u32 high_id][u32 count][u32 head_id]
+entry = [u32 name_len][name ][u32 id][u32 next_id]
+```
+
+`total` counts from the word after it to the end of the last entry, and each
+entry names the next by id, so the table self-checks twice over. Scanning a
+megabyte project for this shape finds the table and nothing else.
+
+Each macro's steps are a container owned by kind **9** with the macro's id.
+That pairing is what makes the steps safe to extract: the container check
+alone is strong for a list of several steps and weak for a list of one, and a
+raw scan of a real project throws up 171 structural candidates. Keeping only
+those owned by an id the table lists reduces that to exactly one container per
+macro, with no misses and no extras.
+
+**Two generic facts worth recording from reading real macros.** A step
+calling another macro targets the macro-manager object with a payload holding
+the called macro's id — which is also how the editor comes to display
+`Unknown` for a step: in one project a step called a macro id that the table
+no longer lists, so Landmark itself cannot name it. And a keypad-message step
+carries its text as a **plain null-terminated string at the end of its
+payload**, not length-prefixed like the rest of the format, preceded by a byte
+holding the message's clear-after delay in seconds.
 
 ### Astronomical Clock
 
@@ -723,14 +792,16 @@ There is no general "the id sits N words before the name" rule. That holds for
 some record types and not others; a device record and a variable record place
 their fields differently, and a rule read off one of them does not transfer.
 
-**What is established, and what is not.** The record framing is settled: the
-layout above parsed a list of eight commands end to end, every
-`record_len == 36 + payload_len`, every sequence number matching the editor's
-display order. Six load commands are named. What is *not* established is any
-other target class — a scene command in the same list used command `1011` with
-a four-byte payload, and one sample names nothing. Since these enums are
-per-class, a command number carries no meaning until the target object's class
-is resolved first.
+**What is established, and what is not.** The framing is settled: containers,
+command steps and delay steps all parse end to end, checked against the
+editor's own display for every macro in a project. What is *not* established
+is the command vocabulary beyond loads. A command number carries no meaning
+until the target object's class is resolved, and the same project shows why:
+`1002` is "turn on to last setting" on a load while the editor renders it
+"Turn ... Off" on a gas fireplace, and `1000` selects a scene on one object
+and calls a macro on another. An IR device's command field does not even hold
+a small enum — one reads `0x01DC9A07`. Naming a command from the one table
+available would invent a meaning rather than extend one.
 
 ### What the Landmark executable says about the format
 
