@@ -738,6 +738,39 @@ def generate(macros_path: str, devices_path: str, output_path: str) -> None:
         all_automations.extend(unmeasured)
         all_automations.append('')
 
+    # Buttons the extractor would not identify.  A name matches many records
+    # in a .ppj -- once per page, menu reference and label mentioning it --
+    # and when those candidates disagree about the scene ids, parse_ppj_macros
+    # reports the disagreement instead of picking by file offset.  Such names
+    # never reach `buttons`, so reading only `buttons` drops them silently:
+    # the same failure as the empty section above, one level up.  An output
+    # that is quietly short reads as "no such button here", when the truth is
+    # "dozens of candidate records and no way yet to tell them apart".
+    ambiguous = macros_data.get('ambiguous_buttons', [])
+    if ambiguous:
+        all_automations.append(
+            '# Not generated -- the project holds several records for each of these'
+        )
+        all_automations.append(
+            '# names and they disagree about the scene id, so which one a keypad'
+        )
+        all_automations.append(
+            '# uses is unknown.  Picking by file position would be a guess wearing'
+        )
+        all_automations.append(
+            '# the clothes of a measurement.  Resolving this needs the'
+        )
+        all_automations.append(
+            '# button-to-keypad binding, which is not decoded:'
+        )
+        for amb in sorted(ambiguous, key=lambda b: b['name']):
+            ids = ', '.join(str(i) for i in amb.get('scene_ids', []))
+            all_automations.append(
+                f"#   {amb['name']} -- {amb.get('resolving_count')} of "
+                f"{amb.get('candidate_count')} records resolve, to scenes {ids}"
+            )
+        all_automations.append('')
+
     # Write output
     content = HEADER + '\n'.join(all_automations) + '\n'
 

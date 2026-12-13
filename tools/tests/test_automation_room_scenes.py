@@ -26,8 +26,9 @@ import pytest
 import generate_automations as G
 
 
-def _macros(buttons, scenes=None):
-    return {'buttons': buttons, 'scenes': scenes or {}}
+def _macros(buttons, scenes=None, ambiguous=None):
+    return {'buttons': buttons, 'scenes': scenes or {},
+            'ambiguous_buttons': ambiguous or []}
 
 
 def _button(name, press=None, hold=None):
@@ -222,3 +223,74 @@ class TestTheDeadKeysAreGone:
             pattern = r"(?:\.get\(\s*|\[)\s*['\"]" + key + r"['\"]"
             reads = re.findall(pattern, src)
             assert not reads, f'{key} is still read: {reads}'
+
+
+class TestAmbiguousButtonsAreReported:
+    """A button the extractor refused to identify must still be visible.
+
+    `parse_ppj_macros` reports a name under ``ambiguous_buttons`` when its
+    candidate records disagree about the scene ids -- it will not pick one,
+    because file offset is not evidence of which record a keypad uses. Those
+    names are therefore absent from ``buttons``, and a generator that reads
+    only ``buttons`` drops them without a word.
+
+    That is the same defect as the empty section this file was written for,
+    one level up: output that is silently short reads as "this installation
+    has no such button", when the truth is "the extractor found many
+    candidate records for it and would not guess between them".
+    """
+
+    def _amb(self, name, candidates, resolving, ids):
+        return {'name': name, 'candidate_count': candidates,
+                'resolving_count': resolving, 'scene_ids': ids,
+                'offsets_hex': ['0x0'] * resolving}
+
+    def test_an_ambiguous_button_is_named_in_the_output(self, tmp_path):
+        out = _run(tmp_path, _macros(
+            [], ambiguous=[self._amb('ROOM OFF', 9, 7, [141, 161])]))
+        assert 'ROOM OFF' in _section(out)
+
+    def test_the_candidate_census_is_given_not_just_the_name(self, tmp_path):
+        """The numbers are the whole point: they say why no id was chosen."""
+        section = _section(_run(tmp_path, _macros(
+            [], ambiguous=[self._amb('ROOM OFF', 9, 7, [141, 161])])))
+        line = [ln for ln in section.splitlines() if 'ROOM OFF' in ln]
+        assert line, 'ROOM OFF must appear on its own line'
+        joined = ' '.join(line)
+        assert '7' in joined and '9' in joined, (
+            'the resolving/candidate counts must be reported: ' + joined
+        )
+
+    def test_the_conflicting_scene_ids_are_listed(self, tmp_path):
+        section = _section(_run(tmp_path, _macros(
+            [], ambiguous=[self._amb('ROOM OFF', 9, 7, [141, 161])])))
+        line = ' '.join(ln for ln in section.splitlines() if 'ROOM OFF' in ln)
+        assert '141' in line and '161' in line
+
+    def test_no_automation_is_generated_for_an_ambiguous_button(self, tmp_path):
+        """Reporting it must not become acting on it."""
+        out = _run(tmp_path, _macros(
+            [], ambiguous=[self._amb('ROOM OFF', 9, 7, [141, 161])]))
+        section = _section(out)
+        assert '- id:' not in section, (
+            'an ambiguous button has no known scene id; generating an '
+            'automation for it would act on a guess'
+        )
+
+    def test_a_measured_button_still_generates_alongside(self, tmp_path):
+        """The new reporting must not displace the existing output."""
+        macros = _macros(
+            [_button('Hall', press=141)],
+            scenes={'141': {'id': 141, 'action': 'set_level',
+                            'level_pct': 60, 'room': 'Hall'}},
+            ambiguous=[self._amb('EXIT', 20, 4, [141, 142])])
+        section = _section(_run(tmp_path, macros))
+        assert '- id:' in section, 'the measured Hall button must still generate'
+        assert 'EXIT' in section, 'the ambiguous EXIT button must still be named'
+
+    def test_an_absent_key_is_not_an_error(self, tmp_path):
+        """Older extractions have no ambiguous_buttons key at all."""
+        out = _run(tmp_path, {'buttons': [_button('Hall', press=141)],
+                              'scenes': {}})
+        assert 'Hall' in _section(out)
+

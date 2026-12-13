@@ -610,12 +610,19 @@ The project's macros are named in a linked table:
 
 ```
 [u32 total][u32 high_id][u32 count][u32 head_id]
-entry = [u32 name_len][name ][u32 id][u32 next_id]
+entry = [u32 name_len][name + NUL][u32 id][u32 next_id]
 ```
 
 `total` counts from the word after it to the end of the last entry, and each
 entry names the next by id, so the table self-checks twice over. Scanning a
 megabyte project for this shape finds the table and nothing else.
+
+**The chain is not known to terminate.** Checking that each entry's
+`next_id` matches the next entry in the table never examines the *last*
+entry's `next_id`, and in a real project that tail field names an entry
+earlier in the list. Whether it is a stale field, a free-list pointer or a
+real wrap is unmeasured, so read a passing chain check as "stored in
+forward-chain order from `head_id`" and nothing more.
 
 Each macro's steps are a container owned by kind **9** with the macro's id.
 That pairing is what makes the steps safe to extract: the container check
@@ -632,6 +639,39 @@ no longer lists, so Landmark itself cannot name it. And a keypad-message step
 carries its text as a **plain null-terminated string at the end of its
 payload**, not length-prefixed like the rest of the format, preceded by a byte
 holding the message's clear-after delay in seconds.
+
+### Keypad button names, and why a match is not a button
+
+Button names are stored in the same length-prefixed shape as everything
+else, followed by eight fields that carry the scene references and some
+layout data:
+
+```
+[u32 name_len][name + NUL][8 x u32]
+```
+
+`name_len` counts the null terminator. Which of the eight fields holds the
+press and hold scene ids depends on the first field, which acts as a button
+type; the scene ids themselves fall in a narrow range, which is what makes
+a candidate field recognisable at all.
+
+**A name that parses is a place to look, not a button.** This is the trap
+in the whole structure: a project stores a button name once per keypad
+page, menu reference and label that mentions it, so scanning a megabyte
+project for one generic name such as `EXIT` or `VOLUME` returns matches in
+the tens or hundreds, spread across the entire file rather than gathered
+into a single button table. Many of them parse cleanly and yield a
+plausible scene id, and they do not agree with each other.
+
+So file position decides nothing. An extractor that keeps the first match
+per name is choosing by offset, which is evidence of nothing, and the
+record it keeps can sit hundreds of kilobytes from the one a keypad
+references. Identifying the real record needs the button-to-keypad
+binding, which is **not decoded**; until it is, the honest output is the
+candidate census per name, with the disagreement reported rather than
+resolved. `tools/parse_landmark.py --macros` does that: a name whose
+candidates agree is reported as a button, a name whose candidates disagree
+is reported as ambiguous with its candidate count, and neither is guessed.
 
 ### Astronomical Clock
 
