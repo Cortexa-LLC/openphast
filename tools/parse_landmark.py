@@ -1320,9 +1320,9 @@ SCENE_ZONE_MAX = 0xb5   # 181
 # installation's.  House controls, navigation and AV transport are what the
 # editor and its keypad templates call these functions everywhere.
 #
-# A ROOM LIST USED TO SIT HERE and has been removed: sixteen names --
-# bedrooms, a mud room, a breakfast nook and so on -- describing the rooms of
-# the installation they were read from.  A comment claimed they came from
+# A ROOM LIST USED TO SIT HERE and has been removed: sixteen names
+# describing the rooms of the installation they were read from.  A comment
+# claimed they came from
 # "binary analysis of example.ppj", but no such file is in this repo and none
 # of them appear in the bundled example device cache, while they do match a
 # real project's device tree.  Room lists are named in CLAUDE.md as site data
@@ -1741,11 +1741,16 @@ def parse_ppj_events(data: bytes) -> dict:
       - events:       one record per event, in file order
       - metadata:     what was measured, and what is left uninterpreted
 
-    Two fields are reported rather than interpreted, because the evidence does
-    not reach that far.  ``days`` is only named for a full mask, since every
-    event measured so far runs on all seven days and the file therefore cannot
-    say which bit is Monday.  ``last_modified`` is present only on the first
-    record of a table and is null elsewhere.
+    ``days`` names the weekdays for ANY mask, not just a full one.  This
+    docstring used to say the opposite -- that the bit order was unknowable
+    because every event measured ran all seven days -- and that stopped being
+    true earlier in this branch, when a controlled change measured it: one
+    event was saved Monday-only and then Tuesday-only, and the mask byte read
+    0x7f, 0x02, 0x04.  See ``_WEEKDAYS`` and ``metadata['day_mask_bit_order']``,
+    which have said so since.
+
+    ``last_modified`` is still reported rather than interpreted: it is present
+    only on the first record of a table and is null elsewhere.
     """
     _require_file_content(data, 'parse_ppj_events')
     if data[8:12] != PPJ_MAGIC:

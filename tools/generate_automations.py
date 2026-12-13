@@ -668,22 +668,59 @@ def generate(macros_path: str, devices_path: str, output_path: str) -> None:
     all_automations.append(
         '# ── Room Lighting Scenes ────────────────────────────────────────────────────'
     )
+    # Select every button that actually points at a scene.  The filter here
+    # used to read `press_scene_info` / `hold_scene_info`, keys the extractor
+    # stopped writing when the invented SCENE_SEMANTICS table was removed --
+    # so it matched nothing, every time, and this heading was printed over an
+    # empty section.  That reads as "no room lighting buttons here", which is
+    # false: the buttons are in the extraction with real scene ids.  What is
+    # missing is what a scene DOES, which a .ppj never says.
     room_buttons = [
         b for b in buttons
-        if b.get('press_scene_info', {}).get('type') == 'lighting'
-        or b.get('hold_scene_info', {}).get('type') == 'lighting'
+        if b.get('press_scene') is not None or b.get('hold_scene') is not None
     ]
+    unmeasured: list[str] = []
     for btn in sorted(room_buttons, key=lambda b: b['name']):
-        automations = build_room_lighting_scene(
-            button_name=btn['name'],
-            press_scene_id=btn.get('press_scene'),
-            hold_scene_id=btn.get('hold_scene'),
-            scenes=scenes,
-            room_lighting_map=room_lighting_map,
-        )
+        try:
+            automations = build_room_lighting_scene(
+                button_name=btn['name'],
+                press_scene_id=btn.get('press_scene'),
+                hold_scene_id=btn.get('hold_scene'),
+                scenes=scenes,
+                room_lighting_map=room_lighting_map,
+            )
+        except UnknownSceneAction:
+            # Report it rather than skipping it.  A button silently absent
+            # from the output is indistinguishable from a button that does
+            # not exist.  Only the button and its scene ids go here: the
+            # exception explains itself at length, and repeating that
+            # paragraph once per button would bury the list it introduces.
+            ids = ', '.join(
+                f'{trigger} {sid}'
+                for trigger, sid in (('press', btn.get('press_scene')),
+                                     ('hold', btn.get('hold_scene')))
+                if sid is not None
+            )
+            unmeasured.append(f"#   {btn['name']} -- scene {ids}")
+            continue
         for auto in automations:
             all_automations.append(auto)
             all_automations.append('')
+    if unmeasured:
+        all_automations.append(
+            '# Not generated -- a .ppj records a scene as a bare id and never says'
+        )
+        all_automations.append(
+            '# what the scene does.  Recovering that needs a controlled change in'
+        )
+        all_automations.append(
+            '# Landmark (set one scene to a distinctive level, save, diff), not a'
+        )
+        all_automations.append(
+            '# lookup table.  Until then these buttons are listed, not guessed:'
+        )
+        all_automations.extend(unmeasured)
+        all_automations.append('')
 
     # Write output
     content = HEADER + '\n'.join(all_automations) + '\n'
