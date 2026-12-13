@@ -30,6 +30,18 @@ from _project import project_dir
 # HA entity naming helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
+class UnknownSceneAction(Exception):
+    """Raised when a scene's behaviour is not known and must not be guessed.
+
+    Generating automations from a Landmark project can only be as specific as
+    the project file. The file records which button references which scene id;
+    it does not record what that scene does. Emitting a plausible default here
+    produced automations that set real devices to brightnesses no one had
+    measured, indistinguishable from extracted ones. Failing loudly keeps the
+    gap visible and names the experiment that closes it.
+    """
+
+
 def slugify(name: str) -> str:
     """Convert a display name to a snake_case HA entity slug."""
     return (name.lower()
@@ -493,8 +505,31 @@ def build_room_lighting_scene(
         if scene_id is None:
             continue
         scene_info = scenes.get(str(scene_id), {})
-        action_type = scene_info.get('action', 'set_level')
-        level_pct = scene_info.get('level_pct', 50)
+        # A scene id is a bare number in the .ppj: the file does not say what
+        # the scene does or how bright it is. This used to default to
+        # set_level at 50%, which emitted a confident brightness nobody had
+        # measured -- an invented value that looked extracted once it reached
+        # a Home Assistant automation. Refuse instead.
+        why = None
+        if 'action' not in scene_info:
+            why = 'no measured action'
+        elif scene_info['action'] == 'set_level' and 'level_pct' not in scene_info:
+            # Only a level-setting scene needs a level: demanding one for an
+            # off action would reject a scene that is fully specified.
+            why = 'a set_level action but no measured level'
+        if why is not None:
+            raise UnknownSceneAction(
+                f'scene {scene_id} (0x{scene_id:02x}), referenced by the '
+                f'"{button_name}" button on {trigger_type}, has {why}. '
+                f'Extraction reports which button reaches a scene, not what '
+                f'the scene does. Determine it by controlled change -- set '
+                f'that scene to a distinctive level in Landmark, save, and '
+                f'diff the two project files -- then put the measured value '
+                f'in the macros file. Guessing it here would set real lights '
+                f'to a made-up brightness.'
+            )
+        action_type = scene_info['action']
+        level_pct = scene_info.get('level_pct')
         scene_name = scene_info.get('name', f'Scene {scene_id}')
 
         entities = all_lights_in_rooms(rooms, room_lighting_map)
@@ -633,22 +668,66 @@ def generate(macros_path: str, devices_path: str, output_path: str) -> None:
     all_automations.append(
         '# ── Room Lighting Scenes ────────────────────────────────────────────────────'
     )
+    # Select every button that actually points at a scene.  The filter here
+    # used to read `press_scene_info` / `hold_scene_info`, keys the extractor
+    # stopped writing when the invented SCENE_SEMANTICS table was removed --
+    # so it matched nothing, every time, and this heading was printed over an
+    # empty section.  That reads as "no room lighting buttons here", which is
+    # false: the buttons are in the extraction with real scene ids.  What is
+    # missing is what a scene DOES, which a .ppj never says.
     room_buttons = [
         b for b in buttons
-        if b.get('press_scene_info', {}).get('type') == 'lighting'
-        or b.get('hold_scene_info', {}).get('type') == 'lighting'
+        if b.get('press_scene') is not None or b.get('hold_scene') is not None
     ]
+    unmeasured: list[str] = []
     for btn in sorted(room_buttons, key=lambda b: b['name']):
-        automations = build_room_lighting_scene(
-            button_name=btn['name'],
-            press_scene_id=btn.get('press_scene'),
-            hold_scene_id=btn.get('hold_scene'),
-            scenes=scenes,
-            room_lighting_map=room_lighting_map,
+        # ONE TRIGGER AT A TIME, deliberately.  build_room_lighting_scene
+        # builds press and hold in a single loop and raises as soon as either
+        # is unmeasured, discarding whatever it had already appended for the
+        # other.  Driving it once per button therefore threw away a fully
+        # measured press automation whenever the same button's hold was
+        # unmeasured, and then reported the whole button as unmeasured,
+        # listing both scene ids -- the same "silently absent" failure this
+        # block exists to prevent, one trigger over.
+        for trigger, scene_id in (('press', btn.get('press_scene')),
+                                  ('hold', btn.get('hold_scene'))):
+            if scene_id is None:
+                continue
+            try:
+                automations = build_room_lighting_scene(
+                    button_name=btn['name'],
+                    press_scene_id=scene_id if trigger == 'press' else None,
+                    hold_scene_id=scene_id if trigger == 'hold' else None,
+                    scenes=scenes,
+                    room_lighting_map=room_lighting_map,
+                )
+            except UnknownSceneAction:
+                # Report it rather than skipping it.  A trigger silently
+                # absent from the output is indistinguishable from one that
+                # does not exist.  Only the button, the trigger and its scene
+                # id go here: the exception explains itself at length, and
+                # repeating that paragraph once per line would bury the list.
+                unmeasured.append(
+                    f"#   {btn['name']} -- {trigger} scene {scene_id}")
+                continue
+            for auto in automations:
+                all_automations.append(auto)
+                all_automations.append('')
+    if unmeasured:
+        all_automations.append(
+            '# Not generated -- a .ppj records a scene as a bare id and never says'
         )
-        for auto in automations:
-            all_automations.append(auto)
-            all_automations.append('')
+        all_automations.append(
+            '# what the scene does.  Recovering that needs a controlled change in'
+        )
+        all_automations.append(
+            '# Landmark (set one scene to a distinctive level, save, diff), not a'
+        )
+        all_automations.append(
+            '# lookup table.  Until then these buttons are listed, not guessed:'
+        )
+        all_automations.extend(unmeasured)
+        all_automations.append('')
 
     # Write output
     content = HEADER + '\n'.join(all_automations) + '\n'
