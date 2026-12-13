@@ -496,8 +496,9 @@ def build_room_lighting_scene(
     """Build the automations for ONE trigger of a room lighting button.
 
     The signature takes both ``press_scene_id`` and ``hold_scene_id``, and
-    the body still loops over the pair, so passing both is well defined and
-    the tests exercise it.  The only caller does not: it passes exactly one
+    the body still loops over the pair, so passing both is well defined;
+    ``TestCallingWithBothTriggers`` in ``test_automation_room_scenes.py``
+    drives it that way.  The only caller does not: it passes exactly one
     per call, because this function raises ``UnknownSceneAction`` as soon as
     EITHER trigger is unmeasured, past its own ``return`` -- so a call given
     both loses a fully measured trigger whenever its sibling is unmeasured.
