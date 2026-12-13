@@ -493,7 +493,19 @@ def build_room_lighting_scene(
     scenes: dict,
     room_lighting_map: dict,
 ) -> list[str]:
-    """Generate press + hold automations for a room lighting button."""
+    """Build the automations for ONE trigger of a room lighting button.
+
+    The signature takes both ``press_scene_id`` and ``hold_scene_id``, and
+    the body still loops over the pair, so passing both is well defined and
+    the tests exercise it.  The only caller does not: it passes exactly one
+    per call, because this function raises ``UnknownSceneAction`` as soon as
+    EITHER trigger is unmeasured, past its own ``return`` -- so a call given
+    both loses a fully measured trigger whenever its sibling is unmeasured.
+
+    Keep that in mind before calling it with both set.  The docstring used to
+    say "press + hold automations", which described the signature rather than
+    how it can safely be used.
+    """
     automations = []
     rooms = ROOM_LIGHT_SCOPE.get(button_name, [button_name])
     slug = slugify(button_name)
