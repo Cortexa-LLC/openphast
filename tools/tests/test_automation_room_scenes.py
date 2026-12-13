@@ -106,6 +106,47 @@ class TestMeasuredScenes:
         assert 'not measured' not in section.lower()
 
 
+class TestTriggersAreIndependent:
+    """A measured trigger must not be lost because its sibling is unmeasured.
+
+    `build_room_lighting_scene` builds press and hold in one loop and raises
+    as soon as *either* is unmeasured, discarding whatever it had already
+    appended for the other.  Driving it once per button therefore threw away
+    a fully measured press automation whenever the same button's hold was
+    unmeasured -- and then reported the whole button as unmeasured, listing
+    both scene ids.  That is the same "silently absent" failure this file
+    exists to prevent, one trigger over.
+    """
+
+    def _mixed(self):
+        """press 141 is measured; hold 142 is not."""
+        return _macros(
+            [_button('Hall', press=141, hold=142)],
+            {'141': {'scene_id': 141, 'action': 'set_level', 'level_pct': 60,
+                     'rooms': ['Hall']}},
+        )
+
+    def test_the_measured_trigger_still_generates(self, tmp_path):
+        section = _section(_run(tmp_path, self._mixed()))
+        assert 'alias' in section or 'automation' in section
+
+    def test_only_the_unmeasured_trigger_is_reported(self, tmp_path):
+        section = _section(_run(tmp_path, self._mixed()))
+        reported = [ln for ln in section.splitlines()
+                    if ln.lstrip().startswith('#') and 'Hall' in ln
+                    and 'scene' in ln]
+        assert reported, 'the unmeasured hold was not reported at all'
+        joined = ' '.join(reported)
+        assert '142' in joined, 'the unmeasured hold scene id is missing'
+        assert '141' not in joined, (
+            'the measured press scene id is listed as unmeasured: ' + joined)
+
+    def test_both_unmeasured_triggers_are_both_reported(self, tmp_path):
+        macros = _macros([_button('Hall', press=141, hold=142)])
+        section = _section(_run(tmp_path, macros))
+        assert '141' in section and '142' in section
+
+
 class TestTheDeadKeysAreGone:
 
     def test_the_orphaned_scene_info_keys_are_no_longer_read(self):

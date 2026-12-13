@@ -681,31 +681,38 @@ def generate(macros_path: str, devices_path: str, output_path: str) -> None:
     ]
     unmeasured: list[str] = []
     for btn in sorted(room_buttons, key=lambda b: b['name']):
-        try:
-            automations = build_room_lighting_scene(
-                button_name=btn['name'],
-                press_scene_id=btn.get('press_scene'),
-                hold_scene_id=btn.get('hold_scene'),
-                scenes=scenes,
-                room_lighting_map=room_lighting_map,
-            )
-        except UnknownSceneAction:
-            # Report it rather than skipping it.  A button silently absent
-            # from the output is indistinguishable from a button that does
-            # not exist.  Only the button and its scene ids go here: the
-            # exception explains itself at length, and repeating that
-            # paragraph once per button would bury the list it introduces.
-            ids = ', '.join(
-                f'{trigger} {sid}'
-                for trigger, sid in (('press', btn.get('press_scene')),
-                                     ('hold', btn.get('hold_scene')))
-                if sid is not None
-            )
-            unmeasured.append(f"#   {btn['name']} -- scene {ids}")
-            continue
-        for auto in automations:
-            all_automations.append(auto)
-            all_automations.append('')
+        # ONE TRIGGER AT A TIME, deliberately.  build_room_lighting_scene
+        # builds press and hold in a single loop and raises as soon as either
+        # is unmeasured, discarding whatever it had already appended for the
+        # other.  Driving it once per button therefore threw away a fully
+        # measured press automation whenever the same button's hold was
+        # unmeasured, and then reported the whole button as unmeasured,
+        # listing both scene ids -- the same "silently absent" failure this
+        # block exists to prevent, one trigger over.
+        for trigger, scene_id in (('press', btn.get('press_scene')),
+                                  ('hold', btn.get('hold_scene'))):
+            if scene_id is None:
+                continue
+            try:
+                automations = build_room_lighting_scene(
+                    button_name=btn['name'],
+                    press_scene_id=scene_id if trigger == 'press' else None,
+                    hold_scene_id=scene_id if trigger == 'hold' else None,
+                    scenes=scenes,
+                    room_lighting_map=room_lighting_map,
+                )
+            except UnknownSceneAction:
+                # Report it rather than skipping it.  A trigger silently
+                # absent from the output is indistinguishable from one that
+                # does not exist.  Only the button, the trigger and its scene
+                # id go here: the exception explains itself at length, and
+                # repeating that paragraph once per line would bury the list.
+                unmeasured.append(
+                    f"#   {btn['name']} -- {trigger} scene {scene_id}")
+                continue
+            for auto in automations:
+                all_automations.append(auto)
+                all_automations.append('')
     if unmeasured:
         all_automations.append(
             '# Not generated -- a .ppj records a scene as a bare id and never says'
