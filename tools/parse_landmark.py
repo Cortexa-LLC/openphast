@@ -1609,6 +1609,20 @@ def parse_ppj_macros(data: bytes) -> dict:
         # Whether a choice is needed at all is decided by the answers, not by
         # the number of records: many candidates that all report the same
         # (press, hold) pair make the selection irrelevant.
+        #
+        # The answer is the WHOLE (press, hold) tuple, deliberately. Comparing
+        # the two fields independently would resolve more names, and it is the
+        # obvious-looking "fix" to make here -- don't make it without first
+        # decoding what a differing field means. `_parse_button_record` leaves
+        # `hold_scene` as None for an action_type it has no hold path for
+        # (0x02 is one), so a name whose candidates are a 0x02 record and a
+        # 0x8e record can disagree on the tuple while agreeing on press.
+        # Calling that unanimous reads the None as "this button has no hold
+        # action", when it can equally mean "this record type's hold field is
+        # not decoded" -- and if the two records describe different buttons,
+        # the agreeing press id is a coincidence, not a measurement. So this
+        # under-resolves on purpose: a name sent to `ambiguous_buttons`
+        # carries its offsets and is reported, never dropped.
         answers = {(rec['press_scene'], rec['hold_scene'])
                    for _, rec in resolving}
         if len(answers) > 1:

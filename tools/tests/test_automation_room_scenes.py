@@ -20,6 +20,7 @@ When a scene's action *is* measured, generate the automation as before.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -257,8 +258,10 @@ class TestAmbiguousButtonsAreReported:
         line = [ln for ln in section.splitlines() if 'ROOM OFF' in ln]
         assert line, 'ROOM OFF must appear on its own line'
         joined = ' '.join(line)
-        assert '7' in joined and '9' in joined, (
-            'the resolving/candidate counts must be reported: ' + joined
+        assert re.search(r'\b7 of 9 records resolve\b', joined), (
+            'the resolving/candidate counts must be reported as counts, not '
+            'merely as digits occurring somewhere on the line (an offset or '
+            'a scene id would satisfy that): ' + joined
         )
 
     def test_the_conflicting_scene_ids_are_listed(self, tmp_path):
