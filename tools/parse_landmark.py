@@ -1525,54 +1525,122 @@ def _parse_button_record(data: bytes, pos: int) -> dict | None:
 
 
 def parse_ppj_macros(data: bytes) -> dict:
-    """Extract all button→scene zone mappings from a PPJ project file.
+    """Census the known button names in a PPJ, and the scene ids they reach.
 
-    Scans the entire PPJ for known button name strings, parses their
-    associated scene zone IDs, and annotates each with semantic meaning.
+    Scans every byte offset for a length-prefixed known button name. That
+    search is not selective: a project stores the same name once per keypad
+    page, menu reference and label mentioning it, so one name routinely
+    matches tens or hundreds of times. A match is a candidate, not an
+    identified button, and nothing here reports which record a keypad uses --
+    that needs the button-to-keypad binding, which is not decoded.
+
+    Nothing is annotated with semantic meaning: a scene id is a bare number
+    in the file, and what the scene DOES is not recorded in a .ppj at all.
 
     Returns a dict with:
-      - metadata: extraction info
-      - buttons:  list of button records with press/hold scene IDs
-      - scenes:   dict of scene_id → semantic definition
+      - metadata:           extraction info, including what this cannot say
+      - buttons:            names whose candidates agree on the scene ids,
+                            each with the candidate_count behind it
+      - ambiguous_buttons:  names whose candidates disagree; no id is chosen
+      - unresolved_buttons: names found from which no candidate yielded an id
+      - scenes:             scene_id → which unambiguous button reaches it
     """
     _require_file_content(data, 'parse_ppj_macros')
     if data[8:12] != PPJ_MAGIC:
         raise ValueError(f"Not a valid PPJ file (bad magic at offset 8: {data[8:12].hex()})")
 
-    # Find all button records (keeping first occurrence of each name)
-    found_names: set[str] = set()
-    buttons: list[dict] = []
-
-    # Buttons whose name record parses but from which no scene id could be
-    # read. These used to be dropped silently, which hid a real gap: MUSIC
-    # carries a scene id in a field position no branch of
-    # _parse_button_record inspects, so it vanished from the output with
-    # nothing to say it had been seen. A silently short list looks complete.
-    unresolved: dict[str, dict] = {}
+    # Every candidate for every name, in file order.
+    #
+    # A name match is a place to look, not an identified button. This scan
+    # tries all 1-byte offsets for a length-prefixed known name, and a real
+    # project stores the same name once per keypad page, menu reference and
+    # label that mentions it -- so one generic name matches tens or hundreds
+    # of times, scattered across the whole file.
+    #
+    # This loop used to keep the FIRST match per name and drop the rest with
+    # no trace, for resolved and unresolved names alike. Two defects came out
+    # of that. The pick was arbitrary: lowest file offset is evidence of
+    # nothing, and the winner can sit hundreds of kilobytes from the record a
+    # keypad references. And the drop was silent: one record per name reads
+    # as "the buttons of this installation" when it is really "one candidate
+    # per name, out of however many there were".
+    #
+    # There is no measured rule that picks the real record out of a name's
+    # candidates -- finding one needs the button-to-keypad binding, which is
+    # not decoded. So this does not tie-break harder. It counts every
+    # candidate, and declines to name a button unless the choice is forced.
+    candidates: dict[str, list[tuple[int, dict | None]]] = {}
 
     pos = 0
     while pos < len(data) - 8:
-        rec = _parse_button_record(data, pos)
-        if rec is not None and rec['name'] not in found_names:
-            found_names.add(rec['name'])
-            # No scene annotation: the id is the whole of what the file says.
-            buttons.append(rec)
-        elif rec is None:
-            seen = _button_name_at(data, pos)
-            if seen is not None and seen not in unresolved:
-                vals = _button_vals_at(data, pos, len(seen) + 1)
-                unresolved[seen] = {
-                    'name': seen,
-                    'offset_hex': f'0x{pos:x}',
-                    'raw_vals': vals,
-                    'scene_range_values': [
-                        v for v in vals if _is_scene_id(v)
-                    ],
-                }
+        name = _button_name_at(data, pos)
+        if name is not None:
+            candidates.setdefault(name, []).append(
+                (pos, _parse_button_record(data, pos)))
         pos += 1
 
-    for name in found_names:
-        unresolved.pop(name, None)
+    buttons: list[dict] = []
+
+    # Names whose candidates disagree about the scene ids. Reporting either
+    # one as "the" button would assert a fact the file does not support, so
+    # the disagreement is the finding.
+    ambiguous: list[dict] = []
+
+    # Names found in the file from which no candidate yielded a scene id.
+    # Non-empty means extraction is incomplete, not that the project is.
+    unresolved: list[dict] = []
+
+    for name, cands in sorted(candidates.items()):
+        resolving = [(at, rec) for at, rec in cands if rec is not None]
+
+        if not resolving:
+            first = cands[0][0]
+            vals = _button_vals_at(data, first, len(name) + 1)
+            unresolved.append({
+                'name': name,
+                'offset_hex': f'0x{first:x}',
+                'candidate_count': len(cands),
+                'resolving_count': 0,
+                'raw_vals': vals,
+                'scene_range_values': [v for v in vals if _is_scene_id(v)],
+            })
+            continue
+
+        # Whether a choice is needed at all is decided by the answers, not by
+        # the number of records: many candidates that all report the same
+        # (press, hold) pair make the selection irrelevant.
+        #
+        # The answer is the WHOLE (press, hold) tuple, deliberately. Comparing
+        # the two fields independently would resolve more names, and it is the
+        # obvious-looking "fix" to make here -- don't make it without first
+        # decoding what a differing field means. `_parse_button_record` leaves
+        # `hold_scene` as None for an action_type it has no hold path for
+        # (0x02 is one), so a name whose candidates are a 0x02 record and a
+        # 0x8e record can disagree on the tuple while agreeing on press.
+        # Calling that unanimous reads the None as "this button has no hold
+        # action", when it can equally mean "this record type's hold field is
+        # not decoded" -- and if the two records describe different buttons,
+        # the agreeing press id is a coincidence, not a measurement. So this
+        # under-resolves on purpose: a name sent to `ambiguous_buttons`
+        # carries its offsets and is reported, never dropped.
+        answers = {(rec['press_scene'], rec['hold_scene'])
+                   for _, rec in resolving}
+        if len(answers) > 1:
+            ambiguous.append({
+                'name': name,
+                'candidate_count': len(cands),
+                'resolving_count': len(resolving),
+                'offsets_hex': [f'0x{at:x}' for at, _ in resolving],
+                'scene_ids': sorted({sid for pair in answers for sid in pair
+                                     if sid is not None}),
+            })
+            continue
+
+        # One answer: report it, with the census that produced it.
+        rec = dict(resolving[0][1])
+        rec['candidate_count'] = len(cands)
+        rec['resolving_count'] = len(resolving)
+        buttons.append(rec)
 
     # Collect all referenced scene IDs
     referenced_ids: set[int] = set()
@@ -1613,14 +1681,22 @@ def parse_ppj_macros(data: bytes) -> dict:
                 "project programmed it to mean, and nothing about any other "
                 "site.",
                 "PPJ internal scene zone ids differ from PPD device zone ids.",
+                "Which record a keypad actually uses. A button name occurs "
+                "many times in a project -- once per page, menu reference "
+                "and label that mentions it -- and a matched name is a "
+                "candidate, not an identified button. candidate_count says "
+                "how many were found; a name whose candidates disagree is "
+                "reported under ambiguous_buttons rather than resolved by "
+                "guessing.",
             ],
         },
         "buttons": buttons,
         "scenes": scenes,
-        # Named buttons found in the file that yielded no scene id. Non-empty
-        # means extraction is incomplete, not that the project is.
-        "unresolved_buttons": sorted(unresolved.values(),
-                                     key=lambda b: b['name']),
+        # Names whose candidates resolve to different scene ids. The file
+        # does not say which record a keypad uses, so none is reported as
+        # the button -- the disagreement is what was measured.
+        "ambiguous_buttons": ambiguous,
+        "unresolved_buttons": unresolved,
     }
 
 
@@ -2343,6 +2419,13 @@ def _read_macro_table_at(data: bytes, pos: int) -> dict | None:
         at += 4 + nlen + 8
     if at != pos + 4 + total:
         return None
+    # NOT a termination check. This compares each entry's next_id against the
+    # NEXT ENTRY IN THE TABLE, so the final entry's next_id is never read: a
+    # tail pointing back into the middle of the list leaves chain True. What
+    # it asserts is "the table is stored in forward-chain order from
+    # head_id", and nothing about where the chain ends. Real projects do have
+    # a tail next_id naming an earlier entry; whether that is a stale field,
+    # a free-list pointer or a real wrap is unmeasured.
     chain = all(macros[i]['next_id'] == macros[i + 1]['id']
                 for i in range(len(macros) - 1))
     return {
@@ -2360,6 +2443,10 @@ def parse_ppj_macro_table(data: bytes) -> dict:
 
     Returns the macros with their ids. An absent or unreadable table gives an
     empty list rather than raising: a project need not define a macro.
+
+    ``chain_consistent`` means "stored in forward-chain order from head_id".
+    It is not a termination check -- the last entry's ``next_id`` is never
+    examined -- so do not read the result as a linked list that ends.
     """
     empty = {'offset': None, 'count': None, 'high_id': None, 'head_id': None,
              'chain_consistent': None, 'macros': []}
@@ -2453,6 +2540,19 @@ def main():
             result.update(macro_result)
             print(f"[PPJ] Extracted {len(macro_result['buttons'])} button→scene mappings",
                   file=sys.stderr)
+            # Report the names NOT resolved as loudly as the ones that were.
+            # A count of what was extracted, printed alone, reads as a count
+            # of what the project holds.
+            if macro_result['ambiguous_buttons']:
+                amb = macro_result['ambiguous_buttons']
+                print(f"[PPJ] WARNING: {len(amb)} known button name(s) matched "
+                      f"several records that disagree about the scene id, so "
+                      f"none was chosen -- a name is a candidate, not a "
+                      f"button, see ambiguous_buttons:", file=sys.stderr)
+                for b in amb:
+                    print(f"       {b['name']}: {b['resolving_count']} of "
+                          f"{b['candidate_count']} records resolve, to scenes "
+                          f"{b['scene_ids']}", file=sys.stderr)
             if macro_result['unresolved_buttons']:
                 print(f"[PPJ] WARNING: "
                       f"{len(macro_result['unresolved_buttons'])} known "
