@@ -873,23 +873,26 @@ jobs:
           # back, which is the direction fixes normally travel between these
           # two copies.
           #
-          # Verified here by extracting this scanner out of the PARSED YAML --
-          # so what ran is what GitHub hands to bash -- and running it over
-          # thirteen bodies: six real reviews from this repo and the overlay,
-          # plus seven hand-written cases (security-only CRITICAL, HIGH and
-          # MEDIUM with a plain label; a bold label, `**Severity**: CRITICAL`;
-          # an underscore label, `__Severity__: HIGH`; and two approved bodies
-          # that quote the severity tokens in backticks, one plain and one
-          # bolded). 13/13 as intended, and the six real bodies were re-run
-          # against the previous version of this step to confirm the change
-          # regresses none of them.
+          # Verified by extracting this scanner out of the PARSED YAML -- so what
+          # ran is what GitHub hands to bash -- and running it over every review
+          # body this repo has posted: 86 of them, each also run against the
+          # previous version of this step. Result: 43 block, 43 pass, 0 errors,
+          # and 12 bodies changed verdict, all of them APPROVED reviews that had
+          # been blocking their own PR. All 37 APPROVED bodies now pass (was 25),
+          # all 27 CHANGES_REQUESTED still block, and the 22 COMMENTED split 16/6
+          # exactly as before -- so nothing that should block stopped blocking.
+          # Plus 7 hand-written cases for the section-walk paths and 7 for the
+          # security-severity paths, all unchanged by this rewrite.
           #
-          # Honest coverage note: all six real bodies carry populated Major
-          # sections, so they exercise the heading path and the
-          # no-false-positive-from-MEDIUM path. Every security-only path --
-          # including both emphasis forms -- rests entirely on the
-          # hand-written cases: no real review has yet reported a Critical
-          # only under Security Findings, in any spelling.
+          # Honest coverage note, and it matters here: the nesting and no-space
+          # heading rules above are PREVENTIVE. Of those 86 real bodies, none
+          # carries a no-space heading and none titles a finding with a `###` and
+          # a locator, so both rules rest entirely on hand-written cases -- they
+          # were fixed because the shapes are reachable and the reviewer prompt
+          # mandates the audit tiers that produce one, not because this repo has
+          # observed them. Every security-only path rests on hand-written cases
+          # too: no real review here has yet reported a Critical only under
+          # Security Findings, in any spelling.
           if [ ! -s /tmp/review-body.md ]; then
             echo "no review body for this head — nothing to scan"
             exit 0
@@ -899,10 +902,28 @@ jobs:
 
           body = pathlib.Path('/tmp/review-body.md').read_text(encoding='utf-8')
 
-          SECTION = re.compile(
-              r'^\s{0,3}#{1,4}\s*(?P<name>[^\n]*?)\s*$(?P<body>.*?)'
-              r'(?=^\s{0,3}#{1,4}\s|\Z)',
-              re.MULTILINE | re.DOTALL)
+          # A heading, recognised in ONE place so the rule that OPENS a section and
+          # the rule that CLOSES it cannot disagree. CommonMark wants a space after
+          # the hashes; this reviewer also writes `##Critical Issues`, so text that is
+          # neither a digit nor `!` opens a heading too. That exclusion is what keeps
+          # `#46 introduced this` and `#!/usr/bin/env bash` from reading as headings
+          # and ending a section early.
+          #
+          # Recognising it in two places was a reproduced fail-CLOSED: the previous
+          # pattern opened a section on `##Critical Issues` (hashes then `\s*`) but
+          # required a space to close one, so `##Minor Issues` could not end the
+          # Critical section and every nit below it counted as a blocking finding.
+          # The spaced form of the same body passed, which is what isolated the cause.
+          HEADING = re.compile(r'^\s{0,3}(#{1,6})([^\n]*)$')
+          
+          def heading(line):
+              m = HEADING.match(line)
+              if not m:
+                  return None
+              rest = m.group(2)
+              if rest[:1].isspace() or (rest[:1] and rest[0] not in '0123456789!'):
+                  return len(m.group(1)), rest.strip()
+              return None
           BLOCKING = re.compile(r'\b(critical|major)\b', re.IGNORECASE)
           SECURITY = re.compile(r'securit', re.IGNORECASE)
           # Emphasis markers are allowed on BOTH sides of the colon. Bolding
@@ -917,15 +938,101 @@ jobs:
               re.IGNORECASE)
           CODE = re.compile(r'```.*?```|`[^`\n]*`', re.DOTALL)
           ITEM = re.compile(r'^\s{0,3}[-*+]\s+\S', re.MULTILINE)
+          # A file:line citation, used ONLY to decide whether a sub-heading is a
+          # finding (see the walk below). URLs are stripped first because a URL
+          # authority carries a colon-digit of its own, so `https://host:8443/x`
+          # would otherwise read as a citation.
+          URL = re.compile(r'[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s)]+')
+          LOCATOR = re.compile(r'\S:[0-9]')
+          # An explicit none-marker as a section's FIRST content line means the section
+          # is DECLARING it has no findings, so stop reading it there. Everything after
+          # is commentary, and commentary about a fixed issue quotes that issue's
+          # file:line -- which IS a citation, lifted from the finding it describes, so
+          # no formatting rule can separate it from a live one. Only the marker can,
+          # because the reviewer wrote it on purpose.
+          #
+          # Measured over this repo's 86 real review bodies: 12 of the 37 APPROVED ones
+          # blocked their own PR, every one on a section that declared itself empty --
+          # nine on a bare bulleted `- None.`, counted as a finding because "populated"
+          # meant "holds a list item", and three on a recap that followed the marker and
+          # quoted the fixed issue's line numbers.
+          #
+          # Two holes are declared on purpose, both resolved towards passing, because
+          # red-gating a clean PR blocks merges while this step only declines to
+          # second-guess a verdict the step above already checked:
+          #   - a section that says `None.` and then lists a real finding. That body
+          #     contradicts itself, and the request-changes verdict remains the
+          #     primary gate.
+          #   - a genuine finding whose title OPENS with the marker word, as in
+          #     "None of the callers check the return value (`app/x.py:12`)". An
+          #     earlier draft exempted any line carrying a locator, which is what
+          #     separates that title from a marker -- but the exemption also
+          #     un-suppressed three real approving reviews whose marker line recaps a
+          #     fixed issue and quotes its line numbers. Frequency decided it: the
+          #     recap shape appears 3 times in this repo's 86 real bodies, the
+          #     None-prefixed finding title 0 times.
+          NONE_FIRST = re.compile(
+              r'^\s{0,3}(?:[-*+]\s+)?[_*`(]*(?:none|n/?a|nothing)\b', re.IGNORECASE)
+          
+          def declares_empty(section):
+              for line in section.split('\n'):
+                  if line.strip():
+                      return bool(NONE_FIRST.match(line))
+              return False
+          
+          def findings(section):
+              if declares_empty(section):
+                  return []
+              return [l for l in section.split('\n') if ITEM.match(l)]
 
+          # Sections are walked with a STACK, so a DEEPER heading nests inside the
+          # severity section it appears under instead of ending it. Walking flat was a
+          # reproduced fail-OPEN: this reviewer titles a finding with its own locator
+          # (`### `app/api.py:12` -- unchecked index`), and under the previous pattern
+          # that heading closed the Critical section and became a section of its own
+          # whose name holds neither "critical" nor "major", so the finding was
+          # dropped entirely. The same shape arrives from the reviewer prompt's AUDIT
+          # MODE, which mandates `### Reproduced` / `### Read-only` tiers and so puts
+          # every audit finding one level below its severity heading.
+          #
+          # A sub-heading title counts as a finding only when it carries a file:line
+          # locator. Those mandated tier headings are headings too, and counting them
+          # would populate an empty section and block every audit review; the locator
+          # is the evidence that separates a titled finding from a structural heading.
+          # A title carrying one is appended to its section as a synthetic list item,
+          # so the item count and the severity scan below both see it unchanged.
+          #
+          # A severity-named sub-heading is BOTH: its title feeds the section above it
+          # and it opens a section of its own, because such a heading names a finding
+          # while its body is prose that would count nothing.
+          groups, stack, seq = [], [], 0
+          for line in body.split('\n'):
+              h = heading(line)
+              if h is None:
+                  if stack:
+                      stack[-1]['text'].append(line)
+                  continue
+              depth, name = h
+              while stack and depth <= stack[-1]['depth']:
+                  groups.append(stack.pop())
+              if stack and LOCATOR.search(URL.sub('', name)):
+                  stack[-1]['text'].append('- ' + name)
+              if BLOCKING.search(name) or SECURITY.search(name):
+                  stack.append({'name': name, 'depth': depth, 'text': [], 'seq': seq})
+                  seq += 1
+          groups.extend(reversed(stack))
+          # Report in document order; the stack closes innermost-first.
+          groups.sort(key=lambda g: g['seq'])
+          
           hits = []
-          for m in SECTION.finditer(body):
-              name = m.group('name').strip()
-              section = m.group('body')
-              if not ITEM.search(section):
+          for g in groups:
+              name = g['name']
+              section = '\n'.join(g['text'])
+              found_items = findings(section)
+              if not found_items:
                   continue
               if BLOCKING.search(name):
-                  hits.append((name, len(ITEM.findall(section))))
+                  hits.append((name, len(found_items)))
                   continue
               if SECURITY.search(name):
                   found = SEVERITY.findall(CODE.sub(' ', section))
