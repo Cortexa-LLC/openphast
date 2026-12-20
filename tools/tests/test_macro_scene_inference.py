@@ -33,6 +33,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import generate_automations as G
 import parse_landmark as P
 
 REPO = Path(__file__).resolve().parents[2]
@@ -89,42 +90,114 @@ def test_no_fabricated_scene_name_survives_as_data():
         )
 
 
-def test_generator_refuses_to_invent_a_brightness():
-    """generate_automations must fail loudly rather than default to 50%.
+def test_generator_invents_no_brightness():
+    """No automation may carry a brightness nobody measured.
 
-    A silent default is the failure mode this whole change exists to remove:
-    it produces a confident, wrong brightness that looks extracted.
+    A silent default is the failure this guards: a confident, wrong brightness
+    that looks extracted. The assertion used to read
+
+        assert "level_pct" not in src or 'UnknownSceneAction' in src
+
+    which an orphaned exception class satisfied on its own -- it passed while
+    the only code that raised it was being deleted, because the name still
+    occurred in the source. `UnknownSceneAction` is now gone, and this asserts
+    on the generated output instead of on the presence of a name.
     """
     src = (REPO / 'tools' / 'generate_automations.py').read_text(
         encoding='utf-8')
     assert "get('level_pct', 50)" not in src, (
         'a defaulted brightness is an invented brightness'
     )
-    assert "level_pct" not in src or 'UnknownSceneAction' in src, (
-        'any remaining level_pct use must go through the explicit '
-        'unknown-scene path'
+    assert 'UnknownSceneAction' not in src, (
+        'the exception had no raiser left; an orphaned "refuse to guess" class '
+        'is an invitation for a future caller to reach for it'
     )
 
 
-def test_extracted_scene_entry_reports_only_measured_fields():
-    """A scene entry carries its id and who references it. Nothing else."""
-    scene = P._scene_entry(149, [{'button': 'X', 'trigger': 'press'}])
-    assert set(scene) == {'scene_id', 'referenced_by'}
-    for invented in ('level_pct', 'action', 'name', 'type'):
-        assert invented not in scene
+def test_no_generated_automation_carries_an_unmeasured_brightness(tmp_path):
+    """The behavioural half: run the generator and read what it emitted."""
+    macros = tmp_path / 'macros.json'
+    macros.write_text(json.dumps({
+        'metadata': {'what_this_does_not_say': []},
+        'button_name_occurrences': {
+            'LIGHTS': {'count': 3, 'offsets_hex': ['0x10'],
+                       'offsets_truncated': False, 'raw_vals_first': [0] * 8},
+        },
+    }))
+    devices = tmp_path / 'devices.json'
+    devices.write_text(json.dumps({'devices': []}))
+    out = tmp_path / 'automations.yaml'
+    G.generate(str(macros), str(devices), str(out))
+
+    text = out.read_text()
+    emitted = [ln for ln in text.splitlines()
+               if 'brightness_pct' in ln and not ln.lstrip().startswith('#')]
+    assert emitted == [], (
+        'a brightness in generated output can only have come from a scene '
+        f'whose behaviour the .ppj does not record: {emitted}'
+    )
 
 
-def test_referenced_by_records_both_triggers():
-    """Press and hold are different macros; collapsing them loses a mapping."""
-    scene = P._scene_entry(161, [
-        {'button': 'ROOM OFF', 'trigger': 'press'},
-        {'button': '-EXIT-', 'trigger': 'hold'},
-    ])
-    assert scene['referenced_by'] == [
-        {'button': 'ROOM OFF', 'trigger': 'press'},
-        {'button': '-EXIT-', 'trigger': 'hold'},
-    ]
+def _run_generator(tmp_path, occurrences):
+    """Run generate() over a census of button names and return the output."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    macros = tmp_path / 'macros.json'
+    macros.write_text(json.dumps({'button_name_occurrences': occurrences}))
+    devices = tmp_path / 'devices.json'
+    devices.write_text(json.dumps({'devices': []}))
+    out = tmp_path / 'automations.yaml'
+    G.generate(str(macros), str(devices), str(out))
+    return macros, devices, out.read_text()
 
+
+def test_the_button_name_census_generates_no_automations(tmp_path):
+    '''The room-lighting section is gone, so a bigger census must not grow the
+    output.  Before the withdrawal this section emitted one automation per
+    scene id read beside a button name, which is what made the count scale
+    with the census; a count that still scaled would mean it had come back.
+    '''
+    few = {'LIGHTS': {'count': 1, 'offsets_hex': ['0x10'],
+                      'offsets_truncated': False, 'raw_vals_first': [0] * 8}}
+    many = {name: {'count': 7, 'offsets_hex': ['0x10'],
+                   'offsets_truncated': False, 'raw_vals_first': [0] * 8}
+            for name in ('LIGHTS', 'MUSIC', 'ROOM OFF', 'INTERCOM', 'EXIT')}
+
+    _, _, small = _run_generator(tmp_path / 'a', few)
+    _, _, large = _run_generator(tmp_path / 'b', many)
+
+    def ids(text):
+        return [ln for ln in text.splitlines() if ln.startswith('- id:')]
+
+    assert ids(small) == ids(large), (
+        'the number of automations must not depend on the name census: '
+        f'{len(ids(small))} vs {len(ids(large))}'
+    )
+    assert len(ids(small)) == 5, (
+        'generate() emits exactly the five house-level automations; '
+        'automation-migration.md quotes this count, so update it too: '
+        f'{ids(small)}'
+    )
+    # The census itself must still reach the output, as comments.
+    assert 'MUSIC -- 7 occurrence(s)' in large
+
+
+def test_the_header_names_the_inputs_actually_read(tmp_path):
+    '''The header used to hardcode tools/example_macros.json whatever was read.
+
+    That file does not exist, so the one provenance line in every generated
+    output named a path the run had not opened.
+    '''
+    occurrences = {'EXIT': {'count': 2, 'offsets_hex': ['0x10'],
+                            'offsets_truncated': False,
+                            'raw_vals_first': [0] * 8}}
+    macros, devices, text = _run_generator(tmp_path, occurrences)
+    header = text.split('# Migration notes:', 1)[0]
+
+    assert str(macros) in header, header
+    assert str(devices) in header, header
+    assert 'example_macros.json' not in header, (
+        'the header still names a default input the run did not read'
+    )
 
 # ---------------------------------------------------------------------------
 # End-to-end, on a synthetic project
@@ -140,32 +213,33 @@ def _button_ppj(name: bytes, vals: list[int]) -> bytes:
     return bytes(head) + rec
 
 
-def test_parse_ppj_macros_runs_and_annotates_nothing():
+def test_parse_ppj_macros_runs_and_reports_only_occurrences():
     """Exercise the whole extractor, not just its helpers.
 
-    The first cut of this change removed the semantics table but left two
-    lookups against it inside parse_ppj_macros. Every unit test passed,
-    because none of them called the function -- the failure only appeared
-    when the extractor was run against a real project. This test closes that
-    gap: it asserts on the shape of a full extraction.
+    The first cut of an earlier change removed the semantics table but left
+    two lookups against it inside parse_ppj_macros. Every unit test passed,
+    because none of them called the function -- the failure only appeared when
+    the extractor was run against a real project. This test closes that gap:
+    it asserts on the shape of a full extraction.
     """
     name = next(iter(P.KNOWN_BUTTON_NAMES)).encode()
-    # action_type 0x04 with a scene id in vals[2]: the House All Off shape.
+    # The shape that used to resolve to "press_scene 161" via action_type 0x04.
     data = _button_ppj(name, [0x04, 0, 161, 0, 0, 0, 0, 0])
 
     out = P.parse_ppj_macros(data)
 
-    assert out['buttons'], 'the synthetic button should parse'
-    btn = out['buttons'][0]
-    assert btn['press_scene'] == 161
-    for annotation in ('press_scene_info', 'hold_scene_info'):
-        assert annotation not in btn, (
-            f'{annotation} carried invented scene semantics onto the button'
-        )
-    assert out['scenes']['161'] == {
-        'scene_id': 161,
-        'referenced_by': [{'button': name.decode(), 'trigger': 'press'}],
-    }
+    assert set(out) == {'metadata', 'button_name_occurrences'}, (
+        'the extractor publishes a name census and its own limits, nothing '
+        f'else: {sorted(out)}')
+    entry = out['button_name_occurrences'][name.decode()]
+    assert entry['count'] == 1
+    assert 161 in entry['raw_vals_first'], (
+        'the raw fields are still reported as raw fields -- withdrawing the '
+        'decode must not hide the bytes it was read from')
+    for withdrawn in ('press_scene', 'hold_scene', 'press_scene_info',
+                      'hold_scene_info', 'scene_ids'):
+        assert withdrawn not in entry, (
+            f'{withdrawn} asserts an action this record does not carry')
 
 
 def test_metadata_states_what_it_cannot_say():
@@ -179,36 +253,25 @@ def test_metadata_states_what_it_cannot_say():
     )
 
 
-def test_a_known_button_with_no_readable_scene_is_reported_not_dropped():
+def test_a_known_name_is_reported_whatever_its_fields_hold():
     """Silent omission is the failure this guards against.
 
-    The type-to-field-position mapping in _parse_button_record is itself
-    heuristic, fitted to a handful of named buttons. A real project contains
-    a button (MUSIC) whose scene id sits at a field position no branch
-    inspects, so it was dropped with nothing recording that it had been seen
-    -- and a short list of buttons looks exactly like a complete one.
+    The old decode routed by `action_type`, so a record whose scene-range
+    value sat at a field position no branch inspected was dropped with nothing
+    recording that it had been seen -- and a short list of buttons looks
+    exactly like a complete one. The census cannot reproduce that defect,
+    because it reports occurrences and never filters on what the fields hold;
+    this test pins that property rather than trusting it.
     """
-    import struct
     name = next(iter(P.KNOWN_BUTTON_NAMES)).encode()
-    # action_type 1 routes to vals[1]/vals[4]; put the scene id at vals[2],
-    # where that branch does not look. This is the MUSIC shape.
+    # Was the "MUSIC shape": action_type 1 with the in-range value at vals[2],
+    # a position the 0x01 branch did not read.
     data = _button_ppj(name, [1, 12, 161, 2, 2, 0, 0, 0])
 
     out = P.parse_ppj_macros(data)
 
-    assert out['buttons'] == [], 'this record should not resolve'
-    unresolved = {b['name']: b for b in out['unresolved_buttons']}
-    assert name.decode() in unresolved, (
-        'a known button that yielded no scene id must be reported'
-    )
-    entry = unresolved[name.decode()]
-    assert entry['raw_vals'][:3] == [1, 12, 161]
-    # The in-range value is surfaced so the gap is actionable, not just noted.
-    assert entry['scene_range_values'] == [161]
-
-
-def test_a_resolved_button_is_not_also_listed_unresolved():
-    name = next(iter(P.KNOWN_BUTTON_NAMES)).encode()
-    out = P.parse_ppj_macros(_button_ppj(name, [0x04, 0, 161, 0, 0, 0, 0, 0]))
-    assert out['buttons'], 'precondition: this shape resolves'
-    assert out['unresolved_buttons'] == []
+    occ = out['button_name_occurrences']
+    assert name.decode() in occ, 'a known name found in the file must be reported'
+    assert occ[name.decode()]['count'] == 1
+    assert occ[name.decode()]['raw_vals_first'][:3] == [1, 12, 161], (
+        'the fields are surfaced so the record stays inspectable')

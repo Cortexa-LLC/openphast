@@ -30,18 +30,6 @@ from _project import project_dir
 # HA entity naming helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
-class UnknownSceneAction(Exception):
-    """Raised when a scene's behaviour is not known and must not be guessed.
-
-    Generating automations from a Landmark project can only be as specific as
-    the project file. The file records which button references which scene id;
-    it does not record what that scene does. Emitting a plausible default here
-    produced automations that set real devices to brightnesses no one had
-    measured, indistinguishable from extracted ones. Failing loudly keeps the
-    gap visible and names the experiment that closes it.
-    """
-
-
 def slugify(name: str) -> str:
     """Convert a display name to a snake_case HA entity slug."""
     return (name.lower()
@@ -334,28 +322,6 @@ def generate_area_off_action(area: str) -> str:
     )
 
 
-def generate_area_on_action(area: str, brightness_pct: int) -> str:
-    """Set an area's lighting level, in both domains.
-
-    A switch has no brightness, so the level is interpreted for it exactly as
-    generate_light_on_action() does for a switch entity: above zero is on,
-    zero is off. brightness_pct is passed only to the light call, because a
-    switch service rejects it and a rejected service call fails the whole
-    action.
-    """
-    switch_service = 'switch.turn_on' if brightness_pct > 0 else 'switch.turn_off'
-    return (
-        f'- service: light.turn_on\n'
-        f'  target:\n'
-        f'    area_id: {area}\n'
-        f'  data:\n'
-        f'    brightness_pct: {brightness_pct}\n'
-        f'- service: {switch_service}\n'
-        f'  target:\n'
-        f'    area_id: {area}'
-    )
-
-
 def generate_automation(
     automation_id: str,
     alias: str,
@@ -406,7 +372,7 @@ def all_lights_in_rooms(
 # ──────────────────────────────────────────────────────────────────────────────
 
 def build_house_all_off(room_lighting_map: dict) -> str:
-    """macro_id=142 — Turn off every light in the house."""
+    """Turn off every light in the house (keypad "House All Off")."""
     all_lights = []
     for lights in room_lighting_map.values():
         for e in lights:
@@ -424,7 +390,6 @@ def build_house_all_off(room_lighting_map: dict) -> str:
         automation_id='landmark_house_all_off',
         alias='Landmark — House All Off',
         description=(
-            'Migrated from Landmark macro 142 (0x8e). '
             'Turns off all lighting and audio throughout the house. '
             'Triggered by keypad "House All Off" button.'
         ),
@@ -435,7 +400,7 @@ def build_house_all_off(room_lighting_map: dict) -> str:
 
 
 def build_room_off(room_lighting_map: dict, audio_map: dict) -> str:
-    """macro_id=161 — Turn off current room's devices."""
+    """Turn off the current room's devices (keypad "ROOM OFF")."""
     # Room-off resolves the room at runtime from the MQTT payload, so it
     # cannot use an entity list and must target the area instead. That makes
     # it domain-specific: see generate_area_off_action for why one call per
@@ -452,7 +417,6 @@ def build_room_off(room_lighting_map: dict, audio_map: dict) -> str:
         automation_id='landmark_room_off',
         alias='Landmark — Room Off',
         description=(
-            'Migrated from Landmark macro 161 (0xa1). '
             'Turns off all lights and audio in the room whose area_id is sent as the MQTT payload. '
             'Triggered by any keypad "ROOM OFF" button press.'
         ),
@@ -463,7 +427,7 @@ def build_room_off(room_lighting_map: dict, audio_map: dict) -> str:
 
 
 def build_intercom() -> str:
-    """macro_id=143 — Activate house intercom."""
+    """Activate the house intercom (keypad "INTERCOM")."""
     action = dedent("""\
         - service: script.example_intercom_activate
           data: {}
@@ -477,7 +441,6 @@ def build_intercom() -> str:
         automation_id='landmark_intercom',
         alias='Landmark — Intercom Activate',
         description=(
-            'Migrated from Landmark macro 143 (0x8f). '
             'Activates house intercom when keypad INTERCOM button is pressed.'
         ),
         trigger=button_trigger('intercom'),
@@ -486,100 +449,8 @@ def build_intercom() -> str:
     )
 
 
-def build_room_lighting_scene(
-    button_name: str,
-    press_scene_id: int | None,
-    hold_scene_id: int | None,
-    scenes: dict,
-    room_lighting_map: dict,
-) -> list[str]:
-    """Build the automations for whichever of press/hold are set.
-
-    Call it with one at a time. Passing both is well defined -- the body
-    loops over the pair, and this module's tests cover a direct call with
-    both set -- but it is a trap: this function raises
-    ``UnknownSceneAction`` as soon as EITHER trigger is unmeasured, past its
-    own ``return``, so a call given both silently loses a fully measured
-    trigger whenever its sibling is unmeasured. That is why the only caller
-    passes one per call.
-    """
-    automations = []
-    rooms = ROOM_LIGHT_SCOPE.get(button_name, [button_name])
-    slug = slugify(button_name)
-
-    for scene_id, trigger_type, trigger_topic in [
-        (press_scene_id, 'short press', f'example/keypad/{slug}/single'),
-        (hold_scene_id,  'hold',        f'example/keypad/{slug}/hold'),
-    ]:
-        if scene_id is None:
-            continue
-        scene_info = scenes.get(str(scene_id), {})
-        # A scene id is a bare number in the .ppj: the file does not say what
-        # the scene does or how bright it is. This used to default to
-        # set_level at 50%, which emitted a confident brightness nobody had
-        # measured -- an invented value that looked extracted once it reached
-        # a Home Assistant automation. Refuse instead.
-        why = None
-        if 'action' not in scene_info:
-            why = 'no measured action'
-        elif scene_info['action'] == 'set_level' and 'level_pct' not in scene_info:
-            # Only a level-setting scene needs a level: demanding one for an
-            # off action would reject a scene that is fully specified.
-            why = 'a set_level action but no measured level'
-        if why is not None:
-            raise UnknownSceneAction(
-                f'scene {scene_id} (0x{scene_id:02x}), referenced by the '
-                f'"{button_name}" button on {trigger_type}, has {why}. '
-                f'Extraction reports which button reaches a scene, not what '
-                f'the scene does. Determine it by controlled change -- set '
-                f'that scene to a distinctive level in Landmark, save, and '
-                f'diff the two project files -- then put the measured value '
-                f'in the macros file. Guessing it here would set real lights '
-                f'to a made-up brightness.'
-            )
-        action_type = scene_info['action']
-        level_pct = scene_info.get('level_pct')
-        scene_name = scene_info.get('name', f'Scene {scene_id}')
-
-        entities = all_lights_in_rooms(rooms, room_lighting_map)
-        if not entities:
-            # Fallback: use area-based targeting
-            area_entities_yaml = f'target:\n  area_id: {slug}'
-
-        automation_id = f'landmark_{slug}_{trigger_type.replace(" ", "_")}'
-        alias = f'Landmark — {button_name} ({trigger_type})'
-        description = (
-            f'Migrated from Landmark macro {scene_id} (0x{scene_id:02x}). '
-            f'{scene_name}. Triggered by {trigger_type} of keypad "{button_name}" button.'
-        )
-
-        if action_type in ('set_level',):
-            if entities:
-                action = generate_light_on_action(entities, level_pct)
-            else:
-                action = generate_area_on_action(slug, level_pct)
-        elif action_type in ('room_off', 'all_off'):
-            if entities:
-                action = generate_light_off_action(entities)
-            else:
-                action = generate_area_off_action(slug)
-        else:
-            continue   # Skip non-lighting scenes in this pass
-
-        automations.append(generate_automation(
-            automation_id=automation_id,
-            alias=alias,
-            description=description,
-            trigger=mqtt_trigger(trigger_topic),
-            condition='',
-            action=action,
-        ))
-
-    return automations
-
-
 def build_fireplace_automation() -> str:
-    """Fireplace toggle — macro_id=180/181."""
+    """Toggle the family room fireplace relay (keypad "FIREPLACE")."""
     action = (
         '- service: switch.toggle\n'
         f'  entity_id: {FIREPLACE_SWITCH}'
@@ -588,7 +459,6 @@ def build_fireplace_automation() -> str:
         automation_id='landmark_fireplace_toggle',
         alias='Landmark — Fireplace Toggle',
         description=(
-            'Migrated from Landmark macro 180/181. '
             'Toggles the family room fireplace relay.'
         ),
         trigger=button_trigger('fireplace'),
@@ -598,7 +468,7 @@ def build_fireplace_automation() -> str:
 
 
 def build_audio_off_automation(audio_map: dict) -> str:
-    """Audio Off — macro_id=157."""
+    """Turn off every audio zone (keypad "AUDIO OFF")."""
     all_audio = list(ALL_AUDIO_ENTITIES)
     action_parts = []
     for e in all_audio:
@@ -608,7 +478,6 @@ def build_audio_off_automation(audio_map: dict) -> str:
         automation_id='landmark_audio_off',
         alias='Landmark — Audio Off',
         description=(
-            'Migrated from Landmark macro 157 (0x9d). '
             'Turns off all audio zones throughout the house.'
         ),
         trigger=button_trigger('audio_off'),
@@ -621,20 +490,23 @@ def build_audio_off_automation(audio_map: dict) -> str:
 # Main entry
 # ──────────────────────────────────────────────────────────────────────────────
 
-HEADER = """\
+HEADER_TEMPLATE = """\
 # ══════════════════════════════════════════════════════════════════════════════
 # example Home — HA Automations  (migrated from Landmark)
 # Generated by tools/generate_automations.py
 #
-# Source:   Landmark/Projects/example/example.ppj
-# Macros:   tools/example_macros.json
-# Devices:  tools/example_devices.json
+# Inputs:   {macros}
+#           {devices}
 #
 # Migration notes:
-#   • Macro IDs 142, 143, 161 are confirmed from binary anchor analysis.
-#   • Light brightness levels (30%, 100%) are inferred from Landmark button
-#     press/hold semantics (short-press = dim, hold = full/alt scene).
-#     Tune brightness_pct values to match original Landmark presets.
+#   • These automations are keyed on keypad BUTTON NAMES, not on decoded
+#     Landmark programming. No scene id, macro id or light level here was
+#     read out of a project file: the button->scene decode that once claimed
+#     to supply them was refuted by controlled change and withdrawn. See
+#     docs/architecture/landmark-file-format.md.
+#   • So nothing below reproduces what your Landmark system actually did.
+#     Treat every entity list and service call as a starting point to be
+#     checked against the original behaviour, not as a migration of it.
 #   • MQTT topics follow: example/keypad/<button_slug>/<press_type>
 #     Integrate with HA MQTT broker or adapt to your keypad integration.
 #   • Audio entity IDs use the HA Speaker Pair convention; update to match
@@ -653,8 +525,7 @@ def generate(macros_path: str, devices_path: str, output_path: str) -> None:
     devices = devices_data.get('devices', devices_data)  # handle both formats
     room_lighting_map = build_room_lighting_map(devices)
     audio_map = build_room_audio_map(devices)
-    scenes = macros_data.get('scenes', {})
-    buttons = macros_data.get('buttons', [])
+    occurrences = macros_data.get('button_name_occurrences', {})
 
     all_automations: list[str] = []
 
@@ -672,107 +543,68 @@ def generate(macros_path: str, devices_path: str, output_path: str) -> None:
     all_automations.append('')
     all_automations.append(build_fireplace_automation())
 
-    # ── 2. Room lighting scenes ──────────────────────────────────────────────
+    # ── 2. Room lighting scenes ──────────────────────────────────
+    #
+    # There are none to generate, and the heading stays so that the absence is
+    # stated rather than merely present.  This section has now failed twice in
+    # the same direction, and both failures printed a heading over nothing:
+    # once because the filter read keys the extractor had stopped writing, and
+    # once because the scene ids it filtered on were never scene ids.
+    #
+    # parse_ppj_macros used to report a press and a hold scene per button,
+    # read from the DWORDs beside the button's name.  A controlled change in
+    # the Landmark editor refuted that: adding one push action to a named menu
+    # left every name-adjacent record byte-identical, while the action was
+    # written elsewhere as a command frame (owner container, object id,
+    # command, payload).  So the inputs this section consumed were not
+    # button->scene bindings, and the automations built from them pointed real
+    # devices at ids that meant something else.
+    #
+    # What would make this section real: resolve a command frame's owner
+    # container to a physical keypad.  The frames themselves already decode.
     all_automations.append('')
     all_automations.append(
-        '# ── Room Lighting Scenes ────────────────────────────────────────────────────'
+        '# ── Room Lighting Scenes ──────────────────────────────────'
     )
-    # Select every button that actually points at a scene.  The filter here
-    # used to read `press_scene_info` / `hold_scene_info`, keys the extractor
-    # stopped writing when the invented SCENE_SEMANTICS table was removed --
-    # so it matched nothing, every time, and this heading was printed over an
-    # empty section.  That reads as "no room lighting buttons here", which is
-    # false: the buttons are in the extraction with real scene ids.  What is
-    # missing is what a scene DOES, which a .ppj never says.
-    room_buttons = [
-        b for b in buttons
-        if b.get('press_scene') is not None or b.get('hold_scene') is not None
-    ]
-    unmeasured: list[str] = []
-    for btn in sorted(room_buttons, key=lambda b: b['name']):
-        # ONE TRIGGER AT A TIME, deliberately.  build_room_lighting_scene
-        # builds press and hold in a single loop and raises as soon as either
-        # is unmeasured, discarding whatever it had already appended for the
-        # other.  Driving it once per button therefore threw away a fully
-        # measured press automation whenever the same button's hold was
-        # unmeasured, and then reported the whole button as unmeasured,
-        # listing both scene ids -- the same "silently absent" failure this
-        # block exists to prevent, one trigger over.
-        for trigger, scene_id in (('press', btn.get('press_scene')),
-                                  ('hold', btn.get('hold_scene'))):
-            if scene_id is None:
-                continue
-            try:
-                automations = build_room_lighting_scene(
-                    button_name=btn['name'],
-                    press_scene_id=scene_id if trigger == 'press' else None,
-                    hold_scene_id=scene_id if trigger == 'hold' else None,
-                    scenes=scenes,
-                    room_lighting_map=room_lighting_map,
-                )
-            except UnknownSceneAction:
-                # Report it rather than skipping it.  A trigger silently
-                # absent from the output is indistinguishable from one that
-                # does not exist.  Only the button, the trigger and its scene
-                # id go here: the exception explains itself at length, and
-                # repeating that paragraph once per line would bury the list.
-                unmeasured.append(
-                    f"#   {btn['name']} -- {trigger} scene {scene_id}")
-                continue
-            for auto in automations:
-                all_automations.append(auto)
-                all_automations.append('')
-    if unmeasured:
+    all_automations.append(
+        '# Not generated -- NO button automation can be generated from a .ppj yet.'
+    )
+    all_automations.append(
+        '# A button name occurs many times in a project (once per page, menu'
+    )
+    all_automations.append(
+        '# reference and label mentioning it), and the fields beside a name do'
+    )
+    all_automations.append(
+        "# NOT hold that button's action: a controlled change in Landmark left"
+    )
+    all_automations.append(
+        '# every such record byte-identical while the new action was written'
+    )
+    all_automations.append(
+        '# elsewhere as a command frame.  Earlier versions of this file did'
+    )
+    all_automations.append(
+        '# generate automations here, pointing real devices at numbers read out'
+    )
+    all_automations.append(
+        '# of those fields.  Those were wrong, not merely unverified.'
+    )
+    all_automations.append(
+        '#'
+    )
+    all_automations.append(
+        '# The names the project does contain, with how often each occurs:'
+    )
+    for name in sorted(occurrences, key=lambda n: (-occurrences[n]['count'], n)):
         all_automations.append(
-            '# Not generated -- a .ppj records a scene as a bare id and never says'
+            f"#   {name} -- {occurrences[name]['count']} occurrence(s)"
         )
-        all_automations.append(
-            '# what the scene does.  Recovering that needs a controlled change in'
-        )
-        all_automations.append(
-            '# Landmark (set one scene to a distinctive level, save, diff), not a'
-        )
-        all_automations.append(
-            '# lookup table.  Until then these buttons are listed, not guessed:'
-        )
-        all_automations.extend(unmeasured)
-        all_automations.append('')
-
-    # Buttons the extractor would not identify.  A name matches many records
-    # in a .ppj -- once per page, menu reference and label mentioning it --
-    # and when those candidates disagree about the scene ids, parse_ppj_macros
-    # reports the disagreement instead of picking by file offset.  Such names
-    # never reach `buttons`, so reading only `buttons` drops them silently:
-    # the same failure as the empty section above, one level up.  An output
-    # that is quietly short reads as "no such button here", when the truth is
-    # "dozens of candidate records and no way yet to tell them apart".
-    ambiguous = macros_data.get('ambiguous_buttons', [])
-    if ambiguous:
-        all_automations.append(
-            '# Not generated -- the project holds several records for each of these'
-        )
-        all_automations.append(
-            '# names and they disagree about the scene id, so which one a keypad'
-        )
-        all_automations.append(
-            '# uses is unknown.  Picking by file position would be a guess wearing'
-        )
-        all_automations.append(
-            '# the clothes of a measurement.  Resolving this needs the'
-        )
-        all_automations.append(
-            '# button-to-keypad binding, which is not decoded:'
-        )
-        for amb in sorted(ambiguous, key=lambda b: b['name']):
-            ids = ', '.join(str(i) for i in amb.get('scene_ids', []))
-            all_automations.append(
-                f"#   {amb['name']} -- {amb.get('resolving_count')} of "
-                f"{amb.get('candidate_count')} records resolve, to scenes {ids}"
-            )
-        all_automations.append('')
+    all_automations.append('')
 
     # Write output
-    content = HEADER + '\n'.join(all_automations) + '\n'
+    header = HEADER_TEMPLATE.format(macros=macros_path, devices=devices_path)
+    content = header + '\n'.join(all_automations) + '\n'
 
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)

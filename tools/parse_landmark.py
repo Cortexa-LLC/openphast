@@ -1402,19 +1402,6 @@ _load_project_buttons()
 # distinctive level, save, and diff -- not a lookup table.
 
 
-def _scene_entry(scene_id: int, referenced_by: list[dict]) -> dict:
-    """Build a scene record carrying only what the project file states."""
-    return {
-        'scene_id': scene_id,
-        'referenced_by': referenced_by,
-    }
-
-
-def _is_scene_id(val: int) -> bool:
-    """Return True if val falls in the Landmark scene zone ID range."""
-    return SCENE_ZONE_MIN <= val <= SCENE_ZONE_MAX
-
-
 def _button_name_at(data: bytes, pos: int) -> str | None:
     """Return the known button name whose record starts at pos, if any."""
     if pos + 8 > len(data):
@@ -1442,108 +1429,33 @@ def _button_vals_at(data: bytes, pos: int, name_len: int) -> list[int]:
         return []
 
 
-def _parse_button_record(data: bytes, pos: int) -> dict | None:
-    """Parse a single button record at the given offset.
-
-    Button record format:
-      [name_len u32]  — length of name including null terminator
-      [name bytes]    — name string + null byte
-      [vals DWORDs]   — 8+ fields containing scene zone refs and layout data
-
-    Button structure (8 fields after name):
-      Context-based buttons (context=0x8e): [ctx, 0, press_scene, hold_scene, ctx, ...]
-      Action buttons (ROOM OFF, type=0x04):  [action, 0, 0, scene, action, ...]
-      Single-tap (INTERCOM, type=0x01):      [action, scene, action, hold_t, hold_s, ...]
-      Navigation buttons (type=0x03):        [type, 0, press, hold, ...]
-    Returns a dict with name, offset_hex, press_scene, hold_scene, raw_vals,
-    or None if the record is not a valid known button.
-    """
-    if pos + 8 > len(data):
-        return None
-    try:
-        name_len = struct.unpack_from('<I', data, pos)[0]
-        if not (3 <= name_len <= 30):
-            return None
-        name_bytes = data[pos + 4: pos + 4 + name_len]
-        if len(name_bytes) != name_len or name_bytes[-1] != 0:
-            return None
-        name = name_bytes[:-1].decode('ascii')
-    except (struct.error, UnicodeDecodeError):
-        return None
-
-    if name not in KNOWN_BUTTON_NAMES:
-        return None
-
-    after = pos + 4 + name_len
-    try:
-        vals = [struct.unpack_from('<I', data, after + i * 4)[0] for i in range(8)]
-    except struct.error:
-        return None
-
-    # Determine press and hold scenes based on button type (first field)
-    action_type = vals[0]
-    press_scene: int | None = None
-    hold_scene: int | None = None
-
-    if action_type == 0x8e:       # Room navigation context button
-        press_scene = vals[2] if _is_scene_id(vals[2]) else None
-        hold_scene  = vals[3] if _is_scene_id(vals[3]) else None
-    elif action_type == 0x04:     # Single action button (ROOM OFF / House All Off pattern)
-        # Field[2] takes priority when non-zero (House All Off: [4,0,142,143,...])
-        # Fall back to field[3] when field[2] is zero (ROOM OFF: [4,0,0,161,...])
-        if _is_scene_id(vals[2]):
-            press_scene = vals[2]
-            hold_scene  = vals[3] if _is_scene_id(vals[3]) else None
-        else:
-            press_scene = vals[3] if _is_scene_id(vals[3]) else None
-    elif action_type == 0x01:     # Single-tap (INTERCOM pattern)
-        press_scene = vals[1] if _is_scene_id(vals[1]) else None
-        hold_scene  = vals[4] if _is_scene_id(vals[4]) else None
-    elif action_type == 0x03:     # Navigation / AV
-        press_scene = vals[2] if _is_scene_id(vals[2]) else None
-        hold_scene  = vals[3] if _is_scene_id(vals[3]) else None
-    elif action_type == 0x02:     # Two-action button
-        press_scene = vals[3] if _is_scene_id(vals[3]) else None
-    else:
-        # Fallback: take first scene-range value
-        for v in vals:
-            if _is_scene_id(v):
-                press_scene = v
-                break
-
-    if press_scene is None and hold_scene is None:
-        return None
-
-    return {
-        "name": name,
-        "offset_hex": f"0x{pos:x}",
-        "action_type": action_type,
-        "press_scene": press_scene,
-        "hold_scene": hold_scene,
-        "raw_vals": vals,
-    }
+# How many offsets an occurrence entry lists before truncating. `count` always
+# carries the true total and `offsets_truncated` flags a short list, so this is
+# a display limit and never a silent drop.
+_MAX_REPORTED_OFFSETS = 64
 
 
 def parse_ppj_macros(data: bytes) -> dict:
-    """Census the known button names in a PPJ, and the scene ids they reach.
+    """Census where known button names occur in a PPJ. Nothing more.
 
     Scans every byte offset for a length-prefixed known button name. That
     search is not selective: a project stores the same name once per keypad
     page, menu reference and label mentioning it, so one name routinely
-    matches tens or hundreds of times. A match is a candidate, not an
-    identified button, and nothing here reports which record a keypad uses --
-    that needs the button-to-keypad binding, which is not decoded.
+    matches tens or hundreds of times. A match is a place in the file where
+    the string occurs -- not an identified button.
 
-    Nothing is annotated with semantic meaning: a scene id is a bare number
-    in the file, and what the scene DOES is not recorded in a .ppj at all.
+    **No button action is reported, by design.** A press or hold scene id used
+    to be decoded from the DWORDs beside the name; a controlled change in the
+    Landmark editor showed those fields do not hold the action, which is
+    written elsewhere as a command frame. The long comment in the body records
+    the measurement. Reading an action needs the owner container of a command
+    frame resolved to a keypad, which is not decoded.
 
     Returns a dict with:
-      - metadata:           extraction info, including what this cannot say
-      - buttons:            names whose candidates agree on the scene ids,
-                            each with the candidate_count behind it
-      - ambiguous_buttons:  names whose candidates disagree; no id is chosen
-      - unresolved_buttons: names found from which no candidate yielded an id
-      - scenes:             scene_id → which unambiguous button reaches it
+      - metadata:                  extraction info, including what this
+                                   cannot say
+      - button_name_occurrences:   name -> {count, offsets_hex,
+                                   offsets_truncated, raw_vals_first}
     """
     _require_file_content(data, 'parse_ppj_macros')
     if data[8:12] != PPJ_MAGIC:
@@ -1569,134 +1481,91 @@ def parse_ppj_macros(data: bytes) -> dict:
     # candidates -- finding one needs the button-to-keypad binding, which is
     # not decoded. So this does not tie-break harder. It counts every
     # candidate, and declines to name a button unless the choice is forced.
-    candidates: dict[str, list[tuple[int, dict | None]]] = {}
+    # Every occurrence of every known name, in file order.
+    #
+    # A name match is a place to look, not an identified button -- and that is
+    # now ALL this reports.  The scan tries every 1-byte offset for a
+    # length-prefixed known name, and a project stores the same name once per
+    # keypad page, menu reference and label that mentions it, so one generic
+    # name matches tens or hundreds of times across the whole file.
+    #
+    # WHAT A NAMED BUTTON DOES IS NOT READ HERE, and must not be re-added.
+    # Earlier versions decoded a press and a hold scene id from the DWORDs
+    # following the name, picking field positions by an `action_type` taken
+    # from the first DWORD.  A controlled change in the Landmark editor
+    # refuted the premise outright: adding one push action to a named menu and
+    # saving left every one of these records byte-identical, at identical
+    # offsets, while the action itself was written almost a megabyte away as a
+    # 37-byte command frame -- owner container, object id, command number and
+    # payload, the same shape `decode_ppj_step` already reads for macro steps
+    # and astronomical triggers.  Actions are not stored beside the name.
+    #
+    # Two further reasons the old decode could not have been sound, both
+    # visible without the editor:
+    #
+    #   * `_is_scene_id` (now deleted) was a RANGE test, not a type test.
+    #     It asked only whether a number fell in SCENE_ZONE_MIN..SCENE_ZONE_MAX,
+    #     a window that record ids, widget geometry and real scene zones
+    #     all occupy.
+    #   * Its `else` branch applied that test to records whose `action_type`
+    #     was not a recognised type at all, including values that decode as
+    #     Windows COLORREF palette entries -- records where the field holds a
+    #     UI colour, not a type.
+    #
+    # Reading a button's action means reading command frames and resolving the
+    # container that owns them to a keypad.  That binding is not decoded.
+    occurrences: dict[str, list[int]] = {}
 
     pos = 0
     while pos < len(data) - 8:
         name = _button_name_at(data, pos)
         if name is not None:
-            candidates.setdefault(name, []).append(
-                (pos, _parse_button_record(data, pos)))
+            occurrences.setdefault(name, []).append(pos)
         pos += 1
 
-    buttons: list[dict] = []
-
-    # Names whose candidates disagree about the scene ids. Reporting either
-    # one as "the" button would assert a fact the file does not support, so
-    # the disagreement is the finding.
-    ambiguous: list[dict] = []
-
-    # Names found in the file from which no candidate yielded a scene id.
-    # Non-empty means extraction is incomplete, not that the project is.
-    unresolved: list[dict] = []
-
-    for name, cands in sorted(candidates.items()):
-        resolving = [(at, rec) for at, rec in cands if rec is not None]
-
-        if not resolving:
-            first = cands[0][0]
-            vals = _button_vals_at(data, first, len(name) + 1)
-            unresolved.append({
-                'name': name,
-                'offset_hex': f'0x{first:x}',
-                'candidate_count': len(cands),
-                'resolving_count': 0,
-                'raw_vals': vals,
-                'scene_range_values': [v for v in vals if _is_scene_id(v)],
-            })
-            continue
-
-        # Whether a choice is needed at all is decided by the answers, not by
-        # the number of records: many candidates that all report the same
-        # (press, hold) pair make the selection irrelevant.
-        #
-        # The answer is the WHOLE (press, hold) tuple, deliberately. Comparing
-        # the two fields independently would resolve more names, and it is the
-        # obvious-looking "fix" to make here -- don't make it without first
-        # decoding what a differing field means. `_parse_button_record` leaves
-        # `hold_scene` as None for an action_type it has no hold path for
-        # (0x02 is one), so a name whose candidates are a 0x02 record and a
-        # 0x8e record can disagree on the tuple while agreeing on press.
-        # Calling that unanimous reads the None as "this button has no hold
-        # action", when it can equally mean "this record type's hold field is
-        # not decoded" -- and if the two records describe different buttons,
-        # the agreeing press id is a coincidence, not a measurement. So this
-        # under-resolves on purpose: a name sent to `ambiguous_buttons`
-        # carries its offsets and is reported, never dropped.
-        answers = {(rec['press_scene'], rec['hold_scene'])
-                   for _, rec in resolving}
-        if len(answers) > 1:
-            ambiguous.append({
-                'name': name,
-                'candidate_count': len(cands),
-                'resolving_count': len(resolving),
-                'offsets_hex': [f'0x{at:x}' for at, _ in resolving],
-                'scene_ids': sorted({sid for pair in answers for sid in pair
-                                     if sid is not None}),
-            })
-            continue
-
-        # One answer: report it, with the census that produced it.
-        rec = dict(resolving[0][1])
-        rec['candidate_count'] = len(cands)
-        rec['resolving_count'] = len(resolving)
-        buttons.append(rec)
-
-    # Collect all referenced scene IDs
-    referenced_ids: set[int] = set()
-    for btn in buttons:
-        if btn.get('press_scene'):
-            referenced_ids.add(btn['press_scene'])
-        if btn.get('hold_scene'):
-            referenced_ids.add(btn['hold_scene'])
-
-    # Which button reaches each scene, and how it is triggered. Press and
-    # hold are distinct macros, so both are recorded against the id.
-    refs: dict[int, list[dict]] = {}
-    for btn in buttons:
-        for key, trigger in (('press_scene', 'press'), ('hold_scene', 'hold')):
-            sid = btn.get(key)
-            if sid is not None:
-                refs.setdefault(sid, []).append(
-                    {'button': btn['name'], 'trigger': trigger})
-
-    scenes = {
-        str(sid): _scene_entry(sid, refs.get(sid, []))
-        for sid in sorted(referenced_ids)
-    }
-
-    buttons.sort(key=lambda b: b['name'])
+    # A name with hundreds of occurrences would bury the rest of the output, so
+    # the offset list is capped -- but `count` is always the true total, and
+    # `offsets_truncated` says so plainly whenever the list falls short of it.
+    # Dropping evidence silently is the original defect this function exists
+    # to undo; dropping it loudly is only a display limit.
+    names: dict[str, dict] = {}
+    for name, offs in sorted(occurrences.items()):
+        names[name] = {
+            'count': len(offs),
+            'offsets_hex': [f'0x{at:x}' for at in offs[:_MAX_REPORTED_OFFSETS]],
+            'offsets_truncated': len(offs) > _MAX_REPORTED_OFFSETS,
+            'raw_vals_first': _button_vals_at(data, offs[0], len(name) + 1),
+        }
 
     return {
         "metadata": {
             "source_format": "Landmark PPJ",
-            "scene_id_range": f"0x{SCENE_ZONE_MIN:02x}–0x{SCENE_ZONE_MAX:02x} ({SCENE_ZONE_MIN}–{SCENE_ZONE_MAX})",
+            "scene_id_range": f"0x{SCENE_ZONE_MIN:02x}-0x{SCENE_ZONE_MAX:02x} ({SCENE_ZONE_MIN}-{SCENE_ZONE_MAX})",
             "what_this_does_not_say": [
+                "What any named button DOES. This reports only where known "
+                "names occur. A button's action is stored as a command frame "
+                "-- owner container, object id, command number, payload -- "
+                "not in the fields beside its name, which was established by "
+                "controlled change: adding one push action to a named menu "
+                "left every name-adjacent record byte-identical.",
+                "Which keypad a command frame belongs to. The frames are "
+                "readable (see parse_ppj_macro_steps), but resolving an owner "
+                "container to a physical keypad is not decoded, so no button "
+                "here is tied to an action.",
                 "What a scene DOES. A scene id is a bare number in the file; "
-                "its name, action and brightness are not recorded here and "
-                "cannot be read from the project. Recovering one needs a "
-                "controlled change: set a scene to a distinctive level, save, "
-                "and diff the two files.",
+                "its name, action and brightness are not recorded and cannot "
+                "be read from the project. Recovering one needs a controlled "
+                "change: set a scene to a distinctive level, save, and diff.",
                 "Scene ids are per-installation. An id means whatever this "
                 "project programmed it to mean, and nothing about any other "
                 "site.",
                 "PPJ internal scene zone ids differ from PPD device zone ids.",
-                "Which record a keypad actually uses. A button name occurs "
-                "many times in a project -- once per page, menu reference "
-                "and label that mentions it -- and a matched name is a "
-                "candidate, not an identified button. candidate_count says "
-                "how many were found; a name whose candidates disagree is "
-                "reported under ambiguous_buttons rather than resolved by "
-                "guessing.",
+                "That a name's occurrence count is a count of buttons. It is "
+                "a count of places the string appears, pages and labels "
+                "included.",
             ],
         },
-        "buttons": buttons,
-        "scenes": scenes,
-        # Names whose candidates resolve to different scene ids. The file
-        # does not say which record a keypad uses, so none is reported as
-        # the button -- the disagreement is what was measured.
-        "ambiguous_buttons": ambiguous,
-        "unresolved_buttons": unresolved,
+        "button_name_occurrences": names,
     }
 
 
@@ -2538,34 +2407,26 @@ def main():
             # Macro extraction mode
             macro_result = parse_ppj_macros(data)
             result.update(macro_result)
-            print(f"[PPJ] Extracted {len(macro_result['buttons'])} button→scene mappings",
+            occ = macro_result['button_name_occurrences']
+            total = sum(e['count'] for e in occ.values())
+            # Report the shape of the result, not a tally that flatters it.
+            # "Extracted N button->scene mappings" was the old line here, and
+            # it read as "this project has N buttons" when it meant "N names
+            # survived a filter we have since withdrawn".
+            print(f"[PPJ] Found {len(occ)} known button name(s) in "
+                  f"{total} occurrence(s)", file=sys.stderr)
+            print(f"[PPJ] NOTE: no button action is decoded. A button's "
+                  f"action is a command frame elsewhere in the file, not the "
+                  f"fields beside its name -- see --macro-steps.",
                   file=sys.stderr)
-            # Report the names NOT resolved as loudly as the ones that were.
-            # A count of what was extracted, printed alone, reads as a count
-            # of what the project holds.
-            if macro_result['ambiguous_buttons']:
-                amb = macro_result['ambiguous_buttons']
-                print(f"[PPJ] WARNING: {len(amb)} known button name(s) matched "
-                      f"several records that disagree about the scene id, so "
-                      f"none was chosen -- a name is a candidate, not a "
-                      f"button, see ambiguous_buttons:", file=sys.stderr)
-                for b in amb:
-                    print(f"       {b['name']}: {b['resolving_count']} of "
-                          f"{b['candidate_count']} records resolve, to scenes "
-                          f"{b['scene_ids']}", file=sys.stderr)
-            if macro_result['unresolved_buttons']:
-                print(f"[PPJ] WARNING: "
-                      f"{len(macro_result['unresolved_buttons'])} known "
-                      f"button(s) yielded no scene id -- extraction is "
-                      f"incomplete, see unresolved_buttons:", file=sys.stderr)
-                for b in macro_result['unresolved_buttons']:
-                    inr = b['scene_range_values']
-                    hint = (f" (scene-range value(s) present at unread "
-                            f"positions: {inr})" if inr else '')
-                    print(f"       {b['name']} @{b['offset_hex']}"
-                          f" vals={b['raw_vals']}{hint}", file=sys.stderr)
-            print(f"[PPJ] Referenced {len(macro_result['scenes'])} unique scene zones",
-                  file=sys.stderr)
+            # A name that occurs once is a different kind of evidence from one
+            # that occurs hundreds of times; print the spread so the reader
+            # can see which is which without opening the JSON.
+            for name in sorted(occ, key=lambda n: (-occ[n]['count'], n)):
+                e = occ[name]
+                more = ' (list truncated)' if e['offsets_truncated'] else ''
+                print(f"       {name}: {e['count']} occurrence(s), first at "
+                      f"{e['offsets_hex'][0]}{more}", file=sys.stderr)
             # The macro table is a separate structure from the button/scene
             # mapping above: it names the project's macros, and anchors the
             # step lists that parse_ppj_macro_steps then reads.

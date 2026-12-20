@@ -7,6 +7,31 @@
 
 ---
 
+> ## ⚠ Withdrawn in part — the button→scene decode in this document is false
+>
+> **Everything below about reading a button's press and hold scene from the
+> DWORDs after its name is withdrawn**, including the field-interpretation
+> table, the "confirmed via direct binary analysis" claim, and every automation
+> generated from them.
+>
+> A controlled change in the Landmark editor refuted it: one push action was
+> added to a named menu and the project saved, and every record of that shape
+> stayed byte-identical at identical offsets while the action was written
+> almost a megabyte away as a command frame — owner container, object id,
+> command number, payload. **A button's action is not stored beside its name.**
+>
+> See `landmark-file-format.md` → *Keypad button names, and why a match is
+> neither a button nor an action* for the measurement and for what would
+> actually decode a button action (the container-to-keypad binding, which is
+> not decoded).
+>
+> This document is kept as the record of how the migration was first attempted.
+> Do not use its button tables as a specification, and do not regenerate
+> automations from them: they point real devices at numbers that were never
+> scene ids.
+
+---
+
 ## Overview
 
 This document describes the reverse-engineering and migration of automation
@@ -56,14 +81,13 @@ Offset  Size   Field
 +name_len+4  32+  8 DWORD fields containing action types and scene zone IDs
 ```
 
-**Field interpretation (8 DWORDs after name):**
+**Field interpretation (8 DWORDs after name): WITHDRAWN.**
 
-| Button type    | Field[0]  | Field[1]     | Field[2]     | Field[3]    |
-|---------------|-----------|--------------|--------------|-------------|
-| Room nav       | `0x8e` (ctx) | `0`       | short-press scene | hold scene |
-| Action (ROOM OFF) | `0x04` | `0`       | `0`          | press scene |
-| Single-tap (INTERCOM) | `0x01` | press scene | `0x04` | hold type  | hold scene |
-| AV/Navigation  | `0x03`    | `0`          | press scene  | hold scene  |
+The table that stood here mapped a "button type" in field[0] to the field
+positions holding the press and hold scene. It was refuted by controlled
+change (see the banner at the top of this document) and has been removed
+rather than left to be read as a specification. What those eight fields do
+hold is not known.
 
 ### Scene Zone ID Scheme
 
@@ -81,85 +105,51 @@ PPD hardware address space and the PPJ programming zone space:
 
 ---
 
-## Confirmed Binary Anchors
+## Confirmed Binary Anchors — WITHDRAWN
 
-Three button→scene mappings were confirmed via direct binary analysis
-(task brief + binary offsets):
+Three button→scene mappings were listed here as "confirmed via direct binary
+analysis". They were not. Every row's own evidence column read *"Confirmed from
+task brief"* — that is, confirmed against the document that asserted them,
+which is circular. The scene ids came from the withdrawn decode (see the banner
+at the top), and the offsets were first-match-by-file-position, which the
+extractor itself no longer treats as meaningful: a generic button name occurs
+in the tens or hundreds across a project.
 
-| Button        | PPJ Offset | Scene ID | Hex    | Notes |
-|--------------|-----------|---------|--------|-------|
-| ROOM OFF     | `0x19B2`   | 161      | `0xa1` | Confirmed from task brief |
-| INTERCOM     | `0x1A3F`   | 143      | `0x8f` | Confirmed from task brief |
-| House All Off| `0x10055`  | 142      | `0x8e` | Confirmed from task brief |
-
----
-
-## Macro/Scene Zone Mapping
-
-Scene zones extracted from button records across all keypads:
-
-> Scene IDs are assigned per Landmark project, so only the rows marked
-> Confirmed are fixed across installations. The Inferred rows are listed by
-> ID rather than by name: their names come from one site and do not
-> generalise. Read the names for your own system from its project file.
-
-| Scene ID | Name              | Type     | Action     | Level | Source |
-|---------|-------------------|----------|-----------|-------|--------|
-| 142     | House All Off     | lighting | all_off    | 0%    | ✅ Confirmed |
-| 143     | Intercom Activate | intercom | intercom   | —     | ✅ Confirmed |
-| 144     | Scene 144         | lighting | set_level  | 100%  | Inferred (hold) |
-| 145     | Scene 145         | lighting | set_level  | 30%   | Inferred (press) |
-| 146     | Scene 146         | lighting | set_level  | 30%   | Inferred (hold) |
-| 147     | Scene 147         | lighting | set_level  | 30%   | Inferred (press) |
-| 148     | Scene 148         | lighting | set_level  | 30%   | Inferred (press) |
-| 150     | Scene 150         | lighting | set_level  | 30%   | Inferred (press) |
-| 151     | Scene 151         | lighting | set_level  | 100%  | Inferred (hold) |
-| 152     | Scene 152         | lighting | set_level  | 60%   | Inferred (press) |
-| 153     | Scene 153         | lighting | set_level  | 100%  | Inferred (hold) |
-| 154     | Scene 154         | lighting | set_level  | 100%  | Inferred (press) |
-| 155     | Low Scene         | lighting | set_level  | 10%   | Inferred |
-| 156     | Scene 156         | lighting | set_level  | 30%   | Inferred (press) |
-| 157     | Audio Off         | audio    | audio_off  | —     | Inferred (button) |
-| 161     | Room Off          | lighting | room_off   | 0%    | ✅ Confirmed |
-| 165     | Full Bright       | lighting | set_level  | 100%  | Inferred (hold) |
-| 166     | Audio Play        | audio    | media_play | —     | Inferred |
-| 167     | Audio Mute        | audio    | media_mute | —     | Inferred |
-| 180     | Fireplace Toggle  | relay    | relay_toggle| —    | Inferred (button) |
-
-> **Note on light levels:** The `level_pct` values (30%, 100%, 10%, 60%) are
-> inferred from the Landmark button press/hold convention:
-> - Short press → moderate ("dim") scene
-> - Hold → full bright or alternate scene
->
-> Landmark stores actual light levels in device-side programming that requires
-> the commercial Landmark PC software to decode precisely. The inferred levels
-> provide a functional starting point; calibrate against the original system.
+None of the three is restated here as confirmed. What a button does is
+recoverable only by reading the command frames an action list holds and
+resolving the container that owns them back to a keypad — a binding that is
+not decoded. The frame format itself is in `landmark-file-format.md`.
 
 ---
 
-## Button → Scene → HA Automation Mapping
+## Macro/Scene Zone Mapping — WITHDRAWN
 
-### House-Level
+A table of scene ids stood here, twenty rows giving each id a name, a type, an
+action and a level percentage — seventeen marked *Inferred*, three marked
+✅ Confirmed. Every row came from the withdrawn decode. The ids were read out
+of the DWORDs following a button name, and the percentages from the press/hold
+convention that the controlled change in the banner above refuted. The three
+Confirmed rows were the binary anchors struck in the section above, whose
+evidence column cited the brief that asserted them.
 
-| Button         | Press Scene | Hold Scene | HA Automation ID |
-|----------------|------------|-----------|-----------------|
-| House All Off  | 142 (all_off) | — | `landmark_house_all_off` |
-| ROOM OFF       | 161 (room_off) | — | `landmark_room_off` |
-| INTERCOM       | 143 (intercom) | 142 | `landmark_intercom` |
-| AUDIO OFF      | 157 (audio_off) | — | `landmark_audio_off` |
-| FIREPLACE      | 181/180 (relay) | — | `landmark_fireplace_toggle` |
+Nothing replaces it. A scene id is assigned per Landmark project, and what a
+scene does is recoverable only by controlled change: set one scene to a
+distinctive level in Landmark, save, and diff the project file.
 
-### Room Lighting
+---
 
-Each room keypad binds two scenes to a button: a short press and a hold.
-Which scene IDs a given room uses is assigned per Landmark project, so the
-real mapping is per-installation and is not reproduced here -- read it from
-your own project file. The shape is:
+## Button → Scene → HA Automation Mapping — WITHDRAWN
 
-| Button        | Short Press (Scene) | Hold (Scene)         |
-|---------------|---------------------|----------------------|
-| a room keypad | nnn -- Dim 30%      | nnn -- Full 100%     |
-| another       | nnn -- Full 100%    | nnn -- Dim 30%       |
+Two tables stood here: a house-level one pairing each keypad button with a
+press scene and a hold scene, and a room-lighting one giving the shape of a
+per-room press/hold pair. Both state the button→scene binding this document
+withdraws, so both are struck.
+
+`tools/generate_automations.py` still emits automations named for these
+buttons, but it keys them on the **button name** alone and asserts nothing
+about scenes or levels — see the header it writes into its output. The binding
+from a button to what Landmark actually ran is not decoded;
+`landmark-file-format.md` records what would decode it.
 
 ---
 
@@ -266,22 +256,26 @@ Verify the relay entity ID in HA Devices & Entities.
 
 ## Known Limitations
 
-1. **Exact light levels:** Landmark stores actual preset brightness values in
-   device-side configuration requiring the commercial PC software to decode.
-   The 30%/60%/100% levels are reasoned estimates; calibrate after testing.
+1. **What a button or a scene does is not decoded.** That is the gap the
+   withdrawn decode claimed to close. Reading a button's action means reading
+   the command frames an action list holds and resolving the container that
+   owns them back to a keypad; that binding is undecoded, so no scene id,
+   level or button→scene row in this repo rests on a measurement. See
+   `landmark-file-format.md`.
 
-2. **Scene ID 141:** Context/padding scene with no confirmed device targets.
+2. **Exact light levels:** Landmark stores preset brightness in device-side
+   programming that the commercial PC software decodes and this repo cannot.
+   No percentage here was read out of a project file.
 
-3. **AV transport scenes** (166–174 PLAY/PAUSE/STOP/MUTE): Mapped to
-   `media_player.*` services but specific source-selection logic (which APEX
-   source/disc) is not recoverable from PPJ without full AV zone mapping.
+3. **Multi-keypad same-button:** a known button name occurs at many offsets in
+   one project, one per keypad that carries it and more besides.
+   `parse_ppj_macros` reports **every** occurrence — a count and the offsets,
+   per name, under `button_name_occurrences` — and makes no claim about which
+   occurrence belongs to which keypad. It once kept only the first, which
+   dropped the rest silently; resolving an occurrence to a keypad needs the
+   container binding in item 1.
 
-4. **Multi-keypad same-button:** Some buttons appear at multiple PPJ offsets
-   (different keypads). The parser deduplicates on first occurrence. If
-   different keypads should trigger different automations, extend the parser
-   to include keypad context in the record key.
-
-5. **Audio zone routing:** The Landmark audio switcher matrix (16×16) mapping
+4. **Audio zone routing:** The Landmark audio switcher matrix (16×16) mapping
    cannot be recovered without the AV zone definition section, which requires
    further binary analysis of offsets 0x400–0x2700 in the PPJ.
 
@@ -292,7 +286,7 @@ Verify the relay entity ID in HA Devices & Entities.
 | File | Description |
 |------|-------------|
 | `tools/parse_landmark.py` | Extended with `--macros` flag and PPJ scene extraction |
-| `tools/example_macros.json` | Extracted button→scene mappings (35 buttons, 23 scenes) |
+| `tools/example_macros.json` | **Does not exist.** It held the withdrawn button→scene mappings; the extractor now reports only where known button names occur. |
 | `tools/generate_automations.py` | New tool: converts macros + devices → HA YAML |
-| `ha_component/automations/example_automations.yaml` | Generated HA automations (37 automations) |
+| `ha_component/automations/example_automations.yaml` | **Not in the repo** — the default path the tool writes to. It holds 5 automations: the five house-level ones. The 37 this row claimed counted the room-lighting scenes, which came from the withdrawn decode and are no longer generated at all. |
 | `docs/architecture/automation-migration.md` | This document |
