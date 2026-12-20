@@ -288,5 +288,5 @@ Verify the relay entity ID in HA Devices & Entities.
 | `tools/parse_landmark.py` | Extended with `--macros` flag and PPJ scene extraction |
 | `tools/example_macros.json` | **Does not exist.** It held the withdrawn button→scene mappings; the extractor now reports only where known button names occur. |
 | `tools/generate_automations.py` | New tool: converts macros + devices → HA YAML |
-| `ha_component/automations/example_automations.yaml` | Generated HA automations (37 automations) |
+| `ha_component/automations/example_automations.yaml` | **Not in the repo** — the default path the tool writes to. It holds 5 automations: the five house-level ones. The 37 this row claimed counted the room-lighting scenes, which came from the withdrawn decode and are no longer generated at all. |
 | `docs/architecture/automation-migration.md` | This document |

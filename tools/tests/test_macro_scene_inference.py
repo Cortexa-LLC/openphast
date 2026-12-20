@@ -138,6 +138,67 @@ def test_no_generated_automation_carries_an_unmeasured_brightness(tmp_path):
     )
 
 
+def _run_generator(tmp_path, occurrences):
+    """Run generate() over a census of button names and return the output."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    macros = tmp_path / 'macros.json'
+    macros.write_text(json.dumps({'button_name_occurrences': occurrences}))
+    devices = tmp_path / 'devices.json'
+    devices.write_text(json.dumps({'devices': []}))
+    out = tmp_path / 'automations.yaml'
+    G.generate(str(macros), str(devices), str(out))
+    return macros, devices, out.read_text()
+
+
+def test_the_button_name_census_generates_no_automations(tmp_path):
+    '''The room-lighting section is gone, so a bigger census must not grow the
+    output.  Before the withdrawal this section emitted one automation per
+    scene id read beside a button name, which is what made the count scale
+    with the census; a count that still scaled would mean it had come back.
+    '''
+    few = {'LIGHTS': {'count': 1, 'offsets_hex': ['0x10'],
+                      'offsets_truncated': False, 'raw_vals_first': [0] * 8}}
+    many = {name: {'count': 7, 'offsets_hex': ['0x10'],
+                   'offsets_truncated': False, 'raw_vals_first': [0] * 8}
+            for name in ('LIGHTS', 'MUSIC', 'ROOM OFF', 'INTERCOM', 'EXIT')}
+
+    _, _, small = _run_generator(tmp_path / 'a', few)
+    _, _, large = _run_generator(tmp_path / 'b', many)
+
+    def ids(text):
+        return [ln for ln in text.splitlines() if ln.startswith('- id:')]
+
+    assert ids(small) == ids(large), (
+        'the number of automations must not depend on the name census: '
+        f'{len(ids(small))} vs {len(ids(large))}'
+    )
+    assert len(ids(small)) == 5, (
+        'generate() emits exactly the five house-level automations; '
+        'automation-migration.md quotes this count, so update it too: '
+        f'{ids(small)}'
+    )
+    # The census itself must still reach the output, as comments.
+    assert 'MUSIC -- 7 occurrence(s)' in large
+
+
+def test_the_header_names_the_inputs_actually_read(tmp_path):
+    '''The header used to hardcode tools/example_macros.json whatever was read.
+
+    That file does not exist, so the one provenance line in every generated
+    output named a path the run had not opened.
+    '''
+    occurrences = {'EXIT': {'count': 2, 'offsets_hex': ['0x10'],
+                            'offsets_truncated': False,
+                            'raw_vals_first': [0] * 8}}
+    macros, devices, text = _run_generator(tmp_path, occurrences)
+    header = text.split('# Migration notes:', 1)[0]
+
+    assert str(macros) in header, header
+    assert str(devices) in header, header
+    assert 'example_macros.json' not in header, (
+        'the header still names a default input the run did not read'
+    )
+
 # ---------------------------------------------------------------------------
 # End-to-end, on a synthetic project
 # ---------------------------------------------------------------------------
