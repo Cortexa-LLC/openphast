@@ -1504,7 +1504,7 @@ def parse_ppj_macros(data: bytes) -> dict:
     # visible without the editor:
     #
     #   * `_is_scene_id` (now deleted) was a RANGE test, not a type test.
-    #     It asked only whether a number fell in SCENE_ZONE_MIN..SCENE_ZONE_MAX, a window
+    #     It asked only whether a number fell in SCENE_ZONE_MIN..SCENE_ZONE_MAX,
     #     a window that record ids, widget geometry and real scene zones
     #     all occupy.
     #   * Its `else` branch applied that test to records whose `action_type`

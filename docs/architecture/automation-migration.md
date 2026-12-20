@@ -117,9 +117,10 @@ at the top), and the offsets were first-match-by-file-position, which the
 extractor itself no longer treats as meaningful: a generic button name occurs
 in the tens or hundreds across a project.
 
-One of the three can be stated accurately: `LIGHTS` was later checked against
-the Landmark UI directly. That is a different kind of claim from the other two,
-and it is recorded where it belongs, in `landmark-file-format.md`.
+None of the three is restated here as confirmed. What a button does is
+recoverable only by reading the command frames an action list holds and
+resolving the container that owns them back to a keypad — a binding that is
+not decoded. The frame format itself is in `landmark-file-format.md`.
 
 ---
 
