@@ -640,38 +640,60 @@ carries its text as a **plain null-terminated string at the end of its
 payload**, not length-prefixed like the rest of the format, preceded by a byte
 holding the message's clear-after delay in seconds.
 
-### Keypad button names, and why a match is not a button
+### Keypad button names, and why a match is neither a button nor an action
 
 Button names are stored in the same length-prefixed shape as everything
-else, followed by eight fields that carry the scene references and some
-layout data:
+else, followed by eight fields:
 
 ```
 [u32 name_len][name + NUL][8 x u32]
 ```
 
-`name_len` counts the null terminator. Which of the eight fields holds the
-press and hold scene ids depends on the first field, which acts as a button
-type; the scene ids themselves fall in a narrow range, which is what makes
-a candidate field recognisable at all.
+`name_len` counts the null terminator. **What those eight fields mean is not
+known, and they do not hold the button's action.**
 
-**A name that parses is a place to look, not a button.** This is the trap
-in the whole structure: a project stores a button name once per keypad
-page, menu reference and label that mentions it, so scanning a megabyte
-project for one generic name such as `EXIT` or `VOLUME` returns matches in
-the tens or hundreds, spread across the entire file rather than gathered
-into a single button table. Many of them parse cleanly and yield a
-plausible scene id, and they do not agree with each other.
+An earlier reading of this structure took the first field as a button type
+and, depending on its value, read a press and a hold scene id out of two of
+the others. That reading is **withdrawn**, refuted by controlled change:
 
-So file position decides nothing. An extractor that keeps the first match
-per name is choosing by offset, which is evidence of nothing, and the
-record it keeps can sit hundreds of kilobytes from the one a keypad
-references. Identifying the real record needs the button-to-keypad
-binding, which is **not decoded**; until it is, the honest output is the
-candidate census per name, with the disagreement reported rather than
-resolved. `tools/parse_landmark.py --macros` does that: a name whose
-candidates agree is reported as a button, a name whose candidates disagree
-is reported as ambiguous with its candidate count, and neither is guessed.
+> One push action was added to a named menu in the Landmark editor and the
+> project saved. Every record of this shape stayed byte-identical, at
+> identical offsets. The action was written almost a megabyte away, as a
+> 37-byte command frame — owner container, object id, command number and
+> payload, the same shape documented under *Action lists* above and read by
+> `decode_ppj_step`.
+
+Two further reasons it could not have been sound, both visible without the
+editor:
+
+- **The test was a range test, not a type test.** It asked only whether a
+  number fell inside the scene-zone range. That window is also occupied by
+  record ids and by widget geometry, so a number passing it says nothing
+  about what the number is.
+- **It had a fallback for unrecognised types.** Where the first field was
+  not a recognised type, it scanned all eight for any number in range and
+  took the first. Some of those first-field values decode as Windows
+  `COLORREF` palette entries (`0x008080` olive, `0x800000` navy,
+  `0x800080` purple, `0x00ffff` aqua) — in those records the field is a UI
+  colour, and the harvested "scene ids" were geometry.
+
+**A name that parses is a place to look, nothing more.** A project stores a
+button name once per keypad page, menu reference and label that mentions
+it, so scanning a megabyte project for one generic name such as `EXIT` or
+`VOLUME` returns matches in the tens or hundreds, spread across the whole
+file rather than gathered into a button table. File position decides
+nothing between them: an extractor keeping the first match per name is
+choosing by offset, and the record it keeps can sit hundreds of kilobytes
+from the one a keypad references.
+
+So `tools/parse_landmark.py --macros` reports **only where known names
+occur** — a count per name, the offsets, and the raw fields — and makes no
+claim about what any of them does.
+
+**What would decode a button action.** The command frames are already
+readable. What is missing is the binding from a frame's *owner container*
+to a physical keypad and button, which is **not decoded**. That is the gap
+to close; a name-adjacent field is not a shortcut around it.
 
 ### Astronomical Clock
 

@@ -67,77 +67,66 @@ class TestRoomOffReachesSwitchLoads:
         assert "media_player.turn_off" in services
 
 
-class TestAreaFallbackReachesSwitchLoads:
-    """The fallback taken when a room resolves to no known entities."""
+class TestAnAreaTargetedOffCallReachesSwitchLoads:
+    """Home Assistant resolves an area target only within the called domain.
 
-    @staticmethod
-    def _fallback(action: str, level_pct: int = 50) -> str:
-        """Emit a scene automation through the no-entities fallback path."""
-        scenes = {"7": {"action": action, "level_pct": level_pct,
-                        "name": "Test Scene"}}
-        out = G.build_room_lighting_scene(
-            button_name="Nowhere",       # resolves to no room entities
-            press_scene_id=7,
-            hold_scene_id=None,
-            scenes=scenes,
-            room_lighting_map={},        # forces the area fallback
-        )
-        assert out, "fallback produced no automation at all"
-        return "\n".join(out)
+    These tests used to reach this behaviour through
+    ``build_room_lighting_scene``, driving a whole scene automation to observe
+    two service calls. That builder is gone -- its inputs were the withdrawn
+    press/hold scene ids -- so they now address the function that owns the
+    behaviour directly, which is what they should always have done: a test
+    routed through a vehicle fails when the vehicle changes, and says nothing
+    about whether the property itself still holds.
 
-    def test_the_fallback_is_actually_being_exercised(self) -> None:
-        """Guard the test: if entities resolved, these tests prove nothing."""
-        yaml_text = self._fallback("room_off")
-        assert "area_id:" in yaml_text, (
-            "expected the area-targeted fallback, but got an entity list -- "
-            "this test is no longer testing the fallback"
-        )
+    ``generate_area_on_action`` was deleted alongside the builder, its only
+    caller; the on-path equivalent of this property is covered for entity
+    lists by generate_light_on_action's own tests.
+    """
 
-    def test_turning_a_room_off_reaches_switches(self) -> None:
-        services = _services(self._fallback("room_off"))
-        assert "switch.turn_off" in services
+    def test_an_area_off_call_turns_off_both_domains(self) -> None:
+        out = G.generate_area_off_action('nowhere')
+        services = _services(out)
+        assert 'light.turn_off' in services, out
+        assert 'switch.turn_off' in services, (
+            'light.turn_off on an area leaves that area switch-configured '
+            f'loads on; the switch call is the fix: {out!r}')
 
-    def test_all_off_reaches_switches(self) -> None:
-        services = _services(self._fallback("all_off"))
-        assert "switch.turn_off" in services
-
-    def test_setting_a_level_above_zero_turns_switches_on(self) -> None:
-        """A switch has no brightness, so a level becomes on/off."""
-        services = _services(self._fallback("set_level", level_pct=60))
-        assert "switch.turn_on" in services
-
-    def test_setting_a_level_of_zero_turns_switches_off(self) -> None:
-        services = _services(self._fallback("set_level", level_pct=0))
-        assert "switch.turn_off" in services
-        assert "switch.turn_on" not in services
+    def test_both_calls_name_the_same_area(self) -> None:
+        out = G.generate_area_off_action('nowhere')
+        assert out.count('area_id: nowhere') == 2, (
+            'a switch call aimed at a different area than the light call '
+            f'would silently miss the loads it exists to reach: {out!r}')
 
     def test_a_switch_never_receives_brightness(self) -> None:
-        """brightness_pct on a switch service fails the call in HA."""
-        yaml_text = self._fallback("set_level", level_pct=60)
-        for name, block in _blocks_by_service(yaml_text).items():
-            if name.startswith("switch."):
-                assert "brightness_pct" not in block, (
-                    f"{name} was given brightness_pct, which a switch cannot "
-                    f"accept: {block!r}"
-                )
+        out = G.generate_area_off_action('nowhere')
+        switch_block = out[out.index('switch.turn_off'):]
+        assert 'brightness_pct' not in switch_block, (
+            'a switch service rejects brightness_pct, and a rejected call '
+            f'fails the whole action: {switch_block!r}')
 
-    def test_lights_keep_their_brightness(self) -> None:
-        yaml_text = self._fallback("set_level", level_pct=60)
-        block = _blocks_by_service(yaml_text).get("light.turn_on", "")
-        assert "brightness_pct: 60" in block
+    def test_a_template_area_is_inserted_as_written(self) -> None:
+        # The docstring promises this, and the runtime-resolved room path
+        # depends on it.
+        out = G.generate_area_off_action("\"{{ trigger.payload }}\"")
+        assert out.count('area_id: "{{ trigger.payload }}"') == 2, out
 
 
 class TestNoAreaTargetedLightCallStandsAlone:
     """A sweep, so a fourth site added later cannot reintroduce the defect."""
 
+    # Two cases here drove build_room_lighting_scene, whose inputs were the
+    # withdrawn press/hold scene ids; the builder is gone. The sweep keeps its
+    # purpose by covering the emitters that remain and can still target an
+    # area -- shrinking it to one case would quietly end the sweep.
+    # build_house_all_off is deliberately not a member: it emits no
+    # area-targeted light call, so it would skip every run and pad the
+    # sweep with a case that proves nothing.
     @pytest.mark.parametrize("emitted", [
         G.build_room_off({}, {}),
-        "\n".join(G.build_room_lighting_scene(
-            "Nowhere", 7, None,
-            {"7": {"action": "room_off", "name": "s"}}, {})),
-        "\n".join(G.build_room_lighting_scene(
-            "Nowhere", 7, None,
-            {"7": {"action": "set_level", "level_pct": 40, "name": "s"}}, {})),
+        G.generate_area_off_action('nowhere'),
+        G.build_room_off(
+            {"Nowhere": [{"entity_id": "light.nowhere",
+                          "area_id": "nowhere"}]}, {}),
     ])
     def test_an_area_targeted_light_call_has_a_switch_counterpart(
         self, emitted: str
