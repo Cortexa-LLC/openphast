@@ -7,8 +7,6 @@
 
 ---
 
----
-
 > ## ⚠ Withdrawn in part — the button→scene decode in this document is false
 >
 > **Everything below about reading a button's press and hold scene from the
@@ -124,72 +122,34 @@ not decoded. The frame format itself is in `landmark-file-format.md`.
 
 ---
 
-## Macro/Scene Zone Mapping
+## Macro/Scene Zone Mapping — WITHDRAWN
 
-Scene zones extracted from button records across all keypads:
+A table of scene ids stood here, twenty rows giving each id a name, a type, an
+action and a level percentage — seventeen marked *Inferred*, three marked
+✅ Confirmed. Every row came from the withdrawn decode. The ids were read out
+of the DWORDs following a button name, and the percentages from the press/hold
+convention that the controlled change in the banner above refuted. The three
+Confirmed rows were the binary anchors struck in the section above, whose
+evidence column cited the brief that asserted them.
 
-> Scene IDs are assigned per Landmark project, so only the rows marked
-> Confirmed are fixed across installations. The Inferred rows are listed by
-> ID rather than by name: their names come from one site and do not
-> generalise. Read the names for your own system from its project file.
-
-| Scene ID | Name              | Type     | Action     | Level | Source |
-|---------|-------------------|----------|-----------|-------|--------|
-| 142     | House All Off     | lighting | all_off    | 0%    | ✅ Confirmed |
-| 143     | Intercom Activate | intercom | intercom   | —     | ✅ Confirmed |
-| 144     | Scene 144         | lighting | set_level  | 100%  | Inferred (hold) |
-| 145     | Scene 145         | lighting | set_level  | 30%   | Inferred (press) |
-| 146     | Scene 146         | lighting | set_level  | 30%   | Inferred (hold) |
-| 147     | Scene 147         | lighting | set_level  | 30%   | Inferred (press) |
-| 148     | Scene 148         | lighting | set_level  | 30%   | Inferred (press) |
-| 150     | Scene 150         | lighting | set_level  | 30%   | Inferred (press) |
-| 151     | Scene 151         | lighting | set_level  | 100%  | Inferred (hold) |
-| 152     | Scene 152         | lighting | set_level  | 60%   | Inferred (press) |
-| 153     | Scene 153         | lighting | set_level  | 100%  | Inferred (hold) |
-| 154     | Scene 154         | lighting | set_level  | 100%  | Inferred (press) |
-| 155     | Low Scene         | lighting | set_level  | 10%   | Inferred |
-| 156     | Scene 156         | lighting | set_level  | 30%   | Inferred (press) |
-| 157     | Audio Off         | audio    | audio_off  | —     | Inferred (button) |
-| 161     | Room Off          | lighting | room_off   | 0%    | ✅ Confirmed |
-| 165     | Full Bright       | lighting | set_level  | 100%  | Inferred (hold) |
-| 166     | Audio Play        | audio    | media_play | —     | Inferred |
-| 167     | Audio Mute        | audio    | media_mute | —     | Inferred |
-| 180     | Fireplace Toggle  | relay    | relay_toggle| —    | Inferred (button) |
-
-> **Note on light levels:** The `level_pct` values (30%, 100%, 10%, 60%) are
-> inferred from the Landmark button press/hold convention:
-> - Short press → moderate ("dim") scene
-> - Hold → full bright or alternate scene
->
-> Landmark stores actual light levels in device-side programming that requires
-> the commercial Landmark PC software to decode precisely. The inferred levels
-> provide a functional starting point; calibrate against the original system.
+Nothing replaces it. A scene id is assigned per Landmark project, and what a
+scene does is recoverable only by controlled change: set one scene to a
+distinctive level in Landmark, save, and diff the project file.
 
 ---
 
-## Button → Scene → HA Automation Mapping
+## Button → Scene → HA Automation Mapping — WITHDRAWN
 
-### House-Level
+Two tables stood here: a house-level one pairing each keypad button with a
+press scene and a hold scene, and a room-lighting one giving the shape of a
+per-room press/hold pair. Both state the button→scene binding this document
+withdraws, so both are struck.
 
-| Button         | Press Scene | Hold Scene | HA Automation ID |
-|----------------|------------|-----------|-----------------|
-| House All Off  | 142 (all_off) | — | `landmark_house_all_off` |
-| ROOM OFF       | 161 (room_off) | — | `landmark_room_off` |
-| INTERCOM       | 143 (intercom) | 142 | `landmark_intercom` |
-| AUDIO OFF      | 157 (audio_off) | — | `landmark_audio_off` |
-| FIREPLACE      | 181/180 (relay) | — | `landmark_fireplace_toggle` |
-
-### Room Lighting
-
-Each room keypad binds two scenes to a button: a short press and a hold.
-Which scene IDs a given room uses is assigned per Landmark project, so the
-real mapping is per-installation and is not reproduced here -- read it from
-your own project file. The shape is:
-
-| Button        | Short Press (Scene) | Hold (Scene)         |
-|---------------|---------------------|----------------------|
-| a room keypad | nnn -- Dim 30%      | nnn -- Full 100%     |
-| another       | nnn -- Full 100%    | nnn -- Dim 30%       |
+`tools/generate_automations.py` still emits automations named for these
+buttons, but it keys them on the **button name** alone and asserts nothing
+about scenes or levels — see the header it writes into its output. The binding
+from a button to what Landmark actually ran is not decoded;
+`landmark-file-format.md` records what would decode it.
 
 ---
 
@@ -296,22 +256,26 @@ Verify the relay entity ID in HA Devices & Entities.
 
 ## Known Limitations
 
-1. **Exact light levels:** Landmark stores actual preset brightness values in
-   device-side configuration requiring the commercial PC software to decode.
-   The 30%/60%/100% levels are reasoned estimates; calibrate after testing.
+1. **What a button or a scene does is not decoded.** That is the gap the
+   withdrawn decode claimed to close. Reading a button's action means reading
+   the command frames an action list holds and resolving the container that
+   owns them back to a keypad; that binding is undecoded, so no scene id,
+   level or button→scene row in this repo rests on a measurement. See
+   `landmark-file-format.md`.
 
-2. **Scene ID 141:** Context/padding scene with no confirmed device targets.
+2. **Exact light levels:** Landmark stores preset brightness in device-side
+   programming that the commercial PC software decodes and this repo cannot.
+   No percentage here was read out of a project file.
 
-3. **AV transport scenes** (166–174 PLAY/PAUSE/STOP/MUTE): Mapped to
-   `media_player.*` services but specific source-selection logic (which APEX
-   source/disc) is not recoverable from PPJ without full AV zone mapping.
+3. **Multi-keypad same-button:** a known button name occurs at many offsets in
+   one project, one per keypad that carries it and more besides.
+   `parse_ppj_macros` reports **every** occurrence — a count and the offsets,
+   per name, under `button_name_occurrences` — and makes no claim about which
+   occurrence belongs to which keypad. It once kept only the first, which
+   dropped the rest silently; resolving an occurrence to a keypad needs the
+   container binding in item 1.
 
-4. **Multi-keypad same-button:** Some buttons appear at multiple PPJ offsets
-   (different keypads). The parser deduplicates on first occurrence. If
-   different keypads should trigger different automations, extend the parser
-   to include keypad context in the record key.
-
-5. **Audio zone routing:** The Landmark audio switcher matrix (16×16) mapping
+4. **Audio zone routing:** The Landmark audio switcher matrix (16×16) mapping
    cannot be recovered without the AV zone definition section, which requires
    further binary analysis of offsets 0x400–0x2700 in the PPJ.
 
