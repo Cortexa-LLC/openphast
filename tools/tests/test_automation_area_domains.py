@@ -44,7 +44,7 @@ def _blocks_by_service(yaml_text: str) -> dict[str, str]:
 
 
 class TestRoomOffReachesSwitchLoads:
-    """macro 161, the keypad ROOM OFF button."""
+    """The keypad ROOM OFF button."""
 
     def test_it_turns_off_the_areas_switches_too(self) -> None:
         yaml_text = G.build_room_off({}, {})

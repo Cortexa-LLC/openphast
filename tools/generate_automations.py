@@ -372,7 +372,7 @@ def all_lights_in_rooms(
 # ──────────────────────────────────────────────────────────────────────────────
 
 def build_house_all_off(room_lighting_map: dict) -> str:
-    """macro_id=142 — Turn off every light in the house."""
+    """Turn off every light in the house (keypad "House All Off")."""
     all_lights = []
     for lights in room_lighting_map.values():
         for e in lights:
@@ -390,7 +390,6 @@ def build_house_all_off(room_lighting_map: dict) -> str:
         automation_id='landmark_house_all_off',
         alias='Landmark — House All Off',
         description=(
-            'Migrated from Landmark macro 142 (0x8e). '
             'Turns off all lighting and audio throughout the house. '
             'Triggered by keypad "House All Off" button.'
         ),
@@ -401,7 +400,7 @@ def build_house_all_off(room_lighting_map: dict) -> str:
 
 
 def build_room_off(room_lighting_map: dict, audio_map: dict) -> str:
-    """macro_id=161 — Turn off current room's devices."""
+    """Turn off the current room's devices (keypad "ROOM OFF")."""
     # Room-off resolves the room at runtime from the MQTT payload, so it
     # cannot use an entity list and must target the area instead. That makes
     # it domain-specific: see generate_area_off_action for why one call per
@@ -418,7 +417,6 @@ def build_room_off(room_lighting_map: dict, audio_map: dict) -> str:
         automation_id='landmark_room_off',
         alias='Landmark — Room Off',
         description=(
-            'Migrated from Landmark macro 161 (0xa1). '
             'Turns off all lights and audio in the room whose area_id is sent as the MQTT payload. '
             'Triggered by any keypad "ROOM OFF" button press.'
         ),
@@ -429,7 +427,7 @@ def build_room_off(room_lighting_map: dict, audio_map: dict) -> str:
 
 
 def build_intercom() -> str:
-    """macro_id=143 — Activate house intercom."""
+    """Activate the house intercom (keypad "INTERCOM")."""
     action = dedent("""\
         - service: script.example_intercom_activate
           data: {}
@@ -443,7 +441,6 @@ def build_intercom() -> str:
         automation_id='landmark_intercom',
         alias='Landmark — Intercom Activate',
         description=(
-            'Migrated from Landmark macro 143 (0x8f). '
             'Activates house intercom when keypad INTERCOM button is pressed.'
         ),
         trigger=button_trigger('intercom'),
@@ -453,7 +450,7 @@ def build_intercom() -> str:
 
 
 def build_fireplace_automation() -> str:
-    """Fireplace toggle — macro_id=180/181."""
+    """Toggle the family room fireplace relay (keypad "FIREPLACE")."""
     action = (
         '- service: switch.toggle\n'
         f'  entity_id: {FIREPLACE_SWITCH}'
@@ -462,7 +459,6 @@ def build_fireplace_automation() -> str:
         automation_id='landmark_fireplace_toggle',
         alias='Landmark — Fireplace Toggle',
         description=(
-            'Migrated from Landmark macro 180/181. '
             'Toggles the family room fireplace relay.'
         ),
         trigger=button_trigger('fireplace'),
@@ -472,7 +468,7 @@ def build_fireplace_automation() -> str:
 
 
 def build_audio_off_automation(audio_map: dict) -> str:
-    """Audio Off — macro_id=157."""
+    """Turn off every audio zone (keypad "AUDIO OFF")."""
     all_audio = list(ALL_AUDIO_ENTITIES)
     action_parts = []
     for e in all_audio:
@@ -482,7 +478,6 @@ def build_audio_off_automation(audio_map: dict) -> str:
         automation_id='landmark_audio_off',
         alias='Landmark — Audio Off',
         description=(
-            'Migrated from Landmark macro 157 (0x9d). '
             'Turns off all audio zones throughout the house.'
         ),
         trigger=button_trigger('audio_off'),
@@ -505,10 +500,14 @@ HEADER = """\
 # Devices:  tools/example_devices.json
 #
 # Migration notes:
-#   • Macro IDs 142, 143, 161 are confirmed from binary anchor analysis.
-#   • Light brightness levels (30%, 100%) are inferred from Landmark button
-#     press/hold semantics (short-press = dim, hold = full/alt scene).
-#     Tune brightness_pct values to match original Landmark presets.
+#   • These automations are keyed on keypad BUTTON NAMES, not on decoded
+#     Landmark programming. No scene id, macro id or light level here was
+#     read out of a project file: the button->scene decode that once claimed
+#     to supply them was refuted by controlled change and withdrawn. See
+#     docs/architecture/landmark-file-format.md.
+#   • So nothing below reproduces what your Landmark system actually did.
+#     Treat every entity list and service call as a starting point to be
+#     checked against the original behaviour, not as a migration of it.
 #   • MQTT topics follow: example/keypad/<button_slug>/<press_type>
 #     Integrate with HA MQTT broker or adapt to your keypad integration.
 #   • Audio entity IDs use the HA Speaker Pair convention; update to match

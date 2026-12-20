@@ -971,6 +971,16 @@ jobs:
           #     fixed issue and quotes its line numbers. Frequency decided it: the
           #     recap shape appears 3 times in this repo's 86 real bodies, the
           #     None-prefixed finding title 0 times.
+          #
+          #     That 0-vs-3 is a measurement of ONE repo's reviewer, not a property
+          #     of the format, and this step ships to other repos. Re-measure before
+          #     trusting it elsewhere, and re-measure here if the reviewer prompt's
+          #     finding template changes: count bodies whose severity section opens
+          #     with a marker word followed by more sentence (`None of the ...`,
+          #     `Nothing validates ...`) against those whose marker line also recaps
+          #     a fixed issue. If the first shape stops being 0, the resolution has
+          #     to flip -- a swallowed Major is a fail-OPEN, and only the
+          #     request-changes verdict would still be holding the gate.
           NONE_FIRST = re.compile(
               r'^\s{0,3}(?:[-*+]\s+)?[_*`(]*(?:none|n/?a|nothing)\b', re.IGNORECASE)
           
