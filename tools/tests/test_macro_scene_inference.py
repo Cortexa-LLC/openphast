@@ -33,6 +33,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import generate_automations as G
 import parse_landmark as P
 
 REPO = Path(__file__).resolve().parents[2]
@@ -89,20 +90,51 @@ def test_no_fabricated_scene_name_survives_as_data():
         )
 
 
-def test_generator_refuses_to_invent_a_brightness():
-    """generate_automations must fail loudly rather than default to 50%.
+def test_generator_invents_no_brightness():
+    """No automation may carry a brightness nobody measured.
 
-    A silent default is the failure mode this whole change exists to remove:
-    it produces a confident, wrong brightness that looks extracted.
+    A silent default is the failure this guards: a confident, wrong brightness
+    that looks extracted. The assertion used to read
+
+        assert "level_pct" not in src or 'UnknownSceneAction' in src
+
+    which an orphaned exception class satisfied on its own -- it passed while
+    the only code that raised it was being deleted, because the name still
+    occurred in the source. `UnknownSceneAction` is now gone, and this asserts
+    on the generated output instead of on the presence of a name.
     """
     src = (REPO / 'tools' / 'generate_automations.py').read_text(
         encoding='utf-8')
     assert "get('level_pct', 50)" not in src, (
         'a defaulted brightness is an invented brightness'
     )
-    assert "level_pct" not in src or 'UnknownSceneAction' in src, (
-        'any remaining level_pct use must go through the explicit '
-        'unknown-scene path'
+    assert 'UnknownSceneAction' not in src, (
+        'the exception had no raiser left; an orphaned "refuse to guess" class '
+        'is an invitation for a future caller to reach for it'
+    )
+
+
+def test_no_generated_automation_carries_an_unmeasured_brightness(tmp_path):
+    """The behavioural half: run the generator and read what it emitted."""
+    macros = tmp_path / 'macros.json'
+    macros.write_text(json.dumps({
+        'metadata': {'what_this_does_not_say': []},
+        'button_name_occurrences': {
+            'LIGHTS': {'count': 3, 'offsets_hex': ['0x10'],
+                       'offsets_truncated': False, 'raw_vals_first': [0] * 8},
+        },
+    }))
+    devices = tmp_path / 'devices.json'
+    devices.write_text(json.dumps({'devices': []}))
+    out = tmp_path / 'automations.yaml'
+    G.generate(str(macros), str(devices), str(out))
+
+    text = out.read_text()
+    emitted = [ln for ln in text.splitlines()
+               if 'brightness_pct' in ln and not ln.lstrip().startswith('#')]
+    assert emitted == [], (
+        'a brightness in generated output can only have come from a scene '
+        f'whose behaviour the .ppj does not record: {emitted}'
     )
 
 

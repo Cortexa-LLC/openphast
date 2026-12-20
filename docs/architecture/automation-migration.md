@@ -7,6 +7,33 @@
 
 ---
 
+---
+
+> ## ⚠ Withdrawn in part — the button→scene decode in this document is false
+>
+> **Everything below about reading a button's press and hold scene from the
+> DWORDs after its name is withdrawn**, including the field-interpretation
+> table, the "confirmed via direct binary analysis" claim, and every automation
+> generated from them.
+>
+> A controlled change in the Landmark editor refuted it: one push action was
+> added to a named menu and the project saved, and every record of that shape
+> stayed byte-identical at identical offsets while the action was written
+> almost a megabyte away as a command frame — owner container, object id,
+> command number, payload. **A button's action is not stored beside its name.**
+>
+> See `landmark-file-format.md` → *Keypad button names, and why a match is
+> neither a button nor an action* for the measurement and for what would
+> actually decode a button action (the container-to-keypad binding, which is
+> not decoded).
+>
+> This document is kept as the record of how the migration was first attempted.
+> Do not use its button tables as a specification, and do not regenerate
+> automations from them: they point real devices at numbers that were never
+> scene ids.
+
+---
+
 ## Overview
 
 This document describes the reverse-engineering and migration of automation
@@ -56,14 +83,13 @@ Offset  Size   Field
 +name_len+4  32+  8 DWORD fields containing action types and scene zone IDs
 ```
 
-**Field interpretation (8 DWORDs after name):**
+**Field interpretation (8 DWORDs after name): WITHDRAWN.**
 
-| Button type    | Field[0]  | Field[1]     | Field[2]     | Field[3]    |
-|---------------|-----------|--------------|--------------|-------------|
-| Room nav       | `0x8e` (ctx) | `0`       | short-press scene | hold scene |
-| Action (ROOM OFF) | `0x04` | `0`       | `0`          | press scene |
-| Single-tap (INTERCOM) | `0x01` | press scene | `0x04` | hold type  | hold scene |
-| AV/Navigation  | `0x03`    | `0`          | press scene  | hold scene  |
+The table that stood here mapped a "button type" in field[0] to the field
+positions holding the press and hold scene. It was refuted by controlled
+change (see the banner at the top of this document) and has been removed
+rather than left to be read as a specification. What those eight fields do
+hold is not known.
 
 ### Scene Zone ID Scheme
 
@@ -81,16 +107,19 @@ PPD hardware address space and the PPJ programming zone space:
 
 ---
 
-## Confirmed Binary Anchors
+## Confirmed Binary Anchors — WITHDRAWN
 
-Three button→scene mappings were confirmed via direct binary analysis
-(task brief + binary offsets):
+Three button→scene mappings were listed here as "confirmed via direct binary
+analysis". They were not. Every row's own evidence column read *"Confirmed from
+task brief"* — that is, confirmed against the document that asserted them,
+which is circular. The scene ids came from the withdrawn decode (see the banner
+at the top), and the offsets were first-match-by-file-position, which the
+extractor itself no longer treats as meaningful: a generic button name occurs
+in the tens or hundreds across a project.
 
-| Button        | PPJ Offset | Scene ID | Hex    | Notes |
-|--------------|-----------|---------|--------|-------|
-| ROOM OFF     | `0x19B2`   | 161      | `0xa1` | Confirmed from task brief |
-| INTERCOM     | `0x1A3F`   | 143      | `0x8f` | Confirmed from task brief |
-| House All Off| `0x10055`  | 142      | `0x8e` | Confirmed from task brief |
+One of the three can be stated accurately: `LIGHTS` was later checked against
+the Landmark UI directly. That is a different kind of claim from the other two,
+and it is recorded where it belongs, in `landmark-file-format.md`.
 
 ---
 
@@ -292,7 +321,7 @@ Verify the relay entity ID in HA Devices & Entities.
 | File | Description |
 |------|-------------|
 | `tools/parse_landmark.py` | Extended with `--macros` flag and PPJ scene extraction |
-| `tools/example_macros.json` | Extracted button→scene mappings (35 buttons, 23 scenes) |
+| `tools/example_macros.json` | **Does not exist.** It held the withdrawn button→scene mappings; the extractor now reports only where known button names occur. |
 | `tools/generate_automations.py` | New tool: converts macros + devices → HA YAML |
 | `ha_component/automations/example_automations.yaml` | Generated HA automations (37 automations) |
 | `docs/architecture/automation-migration.md` | This document |

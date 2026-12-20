@@ -674,7 +674,7 @@ editor:
   not a recognised type, it scanned all eight for any number in range and
   took the first. Some of those first-field values decode as Windows
   `COLORREF` palette entries (`0x008080` olive, `0x800000` navy,
-  `0x800080` purple, `0x00ffff` aqua) — in those records the field is a UI
+  `0x800080` purple, `0xffff00` aqua) — in those records the field is a UI
   colour, and the harvested "scene ids" were geometry.
 
 **A name that parses is a place to look, nothing more.** A project stores a

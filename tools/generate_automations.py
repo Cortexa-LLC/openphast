@@ -30,18 +30,6 @@ from _project import project_dir
 # HA entity naming helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
-class UnknownSceneAction(Exception):
-    """Raised when a scene's behaviour is not known and must not be guessed.
-
-    Generating automations from a Landmark project can only be as specific as
-    the project file. The file records which button references which scene id;
-    it does not record what that scene does. Emitting a plausible default here
-    produced automations that set real devices to brightnesses no one had
-    measured, indistinguishable from extracted ones. Failing loudly keeps the
-    gap visible and names the experiment that closes it.
-    """
-
-
 def slugify(name: str) -> str:
     """Convert a display name to a snake_case HA entity slug."""
     return (name.lower()
